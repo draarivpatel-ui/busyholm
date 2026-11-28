@@ -35,7 +35,7 @@ jobs:
       - name: Run npm tests
         run: npm test
       - name: Run Rust workspace tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked -- --test-threads=1
       - name: Check privacy scanner contract
         run: |
           npm run privacy:check -- fixtures/contracts

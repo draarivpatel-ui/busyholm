@@ -40,8 +40,7 @@ jobs:
         run: |
           npm run privacy:check -- fixtures/contracts
           mkdir -p "$RUNNER_TEMP/leak"
-          printf 'BHCANARY_ci_planted_1
-' > "$RUNNER_TEMP/leak/out.log"
+          printf '%s\n' 'BHCANARY_ci_planted_1' > "$RUNNER_TEMP/leak/out.log"
           rc=0
           npm run privacy:check -- "$RUNNER_TEMP/leak" || rc=$?
           if [ "$rc" -ne 1 ]; then

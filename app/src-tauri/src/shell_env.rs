@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 pub const NAMES: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
 /// A start-up file that takes longer than this is not waited for; the default folders are used.
 const LIMIT: Duration = Duration::from_secs(5);
+/// Start-up files print a greeting, not a megabyte: reading stops there.
+const MAX_OUTPUT: usize = 1 << 20;
 const MARK: &str = "__BUSYHOLM_ENV__";
 
 type Found = Vec<(&'static str, String)>;
@@ -70,7 +72,7 @@ pub fn ask(shell: &Path, limit: Duration) -> Found {
         while let Ok(n) = out.read(&mut buf) {
             all.extend_from_slice(&buf[..n]);
             let text = String::from_utf8_lossy(&all);
-            if n == 0 || text.matches(MARK).count() >= NAMES.len() + 1 {
+            if n == 0 || all.len() > MAX_OUTPUT || text.matches(MARK).count() >= NAMES.len() + 1 {
                 let _ = tx.send(text.into_owned());
                 return;
             }

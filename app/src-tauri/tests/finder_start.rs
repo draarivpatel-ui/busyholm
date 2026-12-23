@@ -70,10 +70,19 @@ fn a_shell_that_hangs_or_fails_gives_no_answer_in_time() {
 }
 
 #[test]
+fn endless_output_is_not_collected_for_ever() {
+    let dir = temp("noise");
+    let start = Instant::now();
+    assert!(shell_env::ask(&script(&dir, "exec yes"), Duration::from_secs(60)).is_empty());
+    assert!(start.elapsed() < Duration::from_secs(30), "{:?}", start.elapsed());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_program_left_running_by_a_start_up_file_does_not_hold_the_answer_back() {
     let dir = temp("left");
     let start = Instant::now();
-    let sh = script(&dir, "sleep 20 &\nCLAUDE_CONFIG_DIR=/cfg/claude; export CLAUDE_CONFIG_DIR\neval \"$2\"");
+    let sh = script(&dir, "sleep 20 &\nunset CODEX_HOME\nCLAUDE_CONFIG_DIR=/cfg/claude; export CLAUDE_CONFIG_DIR\neval \"$2\"");
     assert_eq!(shell_env::ask(&sh, Duration::from_secs(10)), vec![("CLAUDE_CONFIG_DIR", "/cfg/claude".to_string())]);
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     std::fs::remove_dir_all(&dir).unwrap();

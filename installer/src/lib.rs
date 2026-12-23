@@ -657,6 +657,11 @@ impl Installer {
             // The new folder is a copy of the old one, with our entry in it. Only the old record knows what the
             // user had before that, and which saved status line to put back.
             if let Some(old) = moved.iter().find(|e| e.id == entry.id && !changed[i]) {
+                let written = |e: &ManifestEntry| e.owned.iter().flatten().map(|o| o.sha256.clone()).collect::<Vec<_>>();
+                if target == InstallTarget::ClaudeStatusline && written(old) != written(&entry) {
+                    let detail = "it already has a Busyholm status line from another install, and only that install knows your own; nothing was changed";
+                    return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
+                }
                 entry.before = old.before.clone();
                 entry.action = old.action;
                 if let (Some(new), Some(old)) = (&mut entry.owned, &old.owned) {

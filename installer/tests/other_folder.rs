@@ -99,6 +99,26 @@ fn a_folder_that_was_copied_or_moved_gives_the_status_line_back() {
 }
 
 #[test]
+fn a_status_line_left_by_another_install_is_not_taken_for_a_copy() {
+    let mut sb = sandbox();
+    let new = new_folder(&sb, Some(b"{ \"statusLine\": { \"type\": \"command\", \"command\": \"echo other\" } }\n"));
+    let first = sb.layout.claude_dir.clone();
+    let old = installed_then_moved_to(&mut sb, &new);
+    // The first folder is on a disk that is away while the second one is connected.
+    let away = sb.tmp.path().join("away.json");
+    std::fs::rename(&old, &away).unwrap();
+    sb.install(&BOTH);
+    std::fs::rename(&away, &old).unwrap();
+
+    let second = sb.settings();
+    sb.layout.claude_dir = first;
+    let before = (sb.manifest(), sb.read_settings(), std::fs::read(&second).unwrap());
+    let err = sb.installer().plan_install(&BOTH, &sb.sources).expect_err("only the first install knows this status line").to_string();
+    assert!(err.contains("another install"), "{err}");
+    assert_eq!((sb.manifest(), sb.read_settings(), std::fs::read(&second).unwrap()), before);
+}
+
+#[test]
 fn an_old_file_that_cannot_be_cleaned_stops_the_install_and_stays_recorded() {
     let mut sb = sandbox();
     let new = new_folder(&sb, Some(NEW));

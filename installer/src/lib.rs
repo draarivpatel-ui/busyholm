@@ -576,7 +576,7 @@ impl Installer {
                     // A wrapper without a record is a copy from another folder. Nothing here can put the user's own back.
                     let wraps = doc.root.last("statusLine").is_some_and(|(_, m)| src[m.value.start()..m.value.end()].contains("--prev-cmd"));
                     if si.changes.unchanged > 0 && wraps && !m.entries.iter().any(|e| e.target == InstallTarget::ClaudeStatusline) {
-                        let detail = "it already has a Busyholm status line around your own, copied from another folder; put your own back in this file first. Nothing was changed";
+                        let detail = "it already has a Busyholm status line around your own, that Busyholm has no record of; put your own back in this file first. Nothing was changed";
                         return Err(InstallError::StatusLineUnsupported { path: path.to_path_buf(), detail: detail.into() });
                     }
                     parts.push((spec, si.changes, si.replaced_text));

@@ -94,9 +94,8 @@ function renderParts() {
   const rows = PARTS.map((d) => {
     const st = byPart[d.part] || { available: false, connected: false, path: "" };
     const id = "part-" + d.part;
-    const elsewhere = st.connected && st.reconnect_path;
-    const disabled = !st.available || (st.connected && !elsewhere) || !(status && status.shim_available);
-    const note = elsewhere ? "Connected in another folder: " + st.path : st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
+    const disabled = !st.available || st.connected || !(status && status.shim_available);
+    const note = st.elsewhere ? st.elsewhere : st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
     return h(
       "label.ob-check",
       { for: id, dataset: { part: d.part } },

@@ -161,62 +161,41 @@ test('round trip: what was saved is what a reopened window shows', async () => {
 });
 
 // Issue 15: the agent's folder changed after the hooks were connected.
-const NOW_USED = '~/cfg/claude/settings.json';
-const elsewhere = (more = {}) => ({
+const SAID = 'Busyholm is still connected in ~/.claude/settings.json, so disconnect that before you connect ~/cfg/claude/settings.json.';
+const ELSEWHERE = {
   ...CONNECT,
-  parts: CONNECT.parts.map((x) => (x.part === 'claude_hooks' ? { ...x, connected: true, reconnect_path: NOW_USED, ...more } : x)),
+  parts: CONNECT.parts.map((x) => (x.part === 'claude_hooks' ? { ...x, connected: true, elsewhere: SAID } : x)),
   any_connected: true,
-});
+};
 
-test('hooks in another folder: Settings names both folders and reconnects', async () => {
-  const p = await h.page({ settings: START, connect: elsewhere(), surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+test('hooks in another folder: Settings says where they are and disconnects them', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
   await p.goto(h.base + 'settings.html');
   const row = '[data-row-part="claude_hooks"]';
   await p.waitForSelector(row);
-  assert.equal(await p.textContent(row + ' code.path'), '~/.claude/settings.json', 'where the hooks are');
-  assert.equal(await p.textContent(row + ' .status'), 'Connected in another folder. Now used: ' + NOW_USED);
+  assert.equal(await p.textContent(row + ' code.path'), '~/.claude/settings.json');
+  assert.equal(await p.textContent(row + ' .status'), SAID);
   assert.equal(await p.getAttribute(row + ' .cov-mark', 'data-state'), 'degraded');
-  assert.equal(await p.textContent(row + ' button'), 'Reconnect');
+  assert.equal(await p.textContent(row + ' button'), 'Disconnect');
   if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/settings-elsewhere.png' });
   assert.deepEqual(await axe(p), []);
   await p.click(row + ' button');
   await p.waitForSelector('dialog[open]');
-  const dialog = await p.textContent('dialog[open]');
-  assert.match(dialog, /Reconnect Claude Code hooks\?/);
-  assert.ok(dialog.indexOf('~/.claude/settings.json') < dialog.indexOf(NOW_USED), 'both files are shown, the old one first');
-  if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/settings-reconnect.png' });
+  assert.match(await p.textContent('dialog[open]'), /Disconnect Claude Code hooks\?/);
   await p.click('dialog[open] #confirm-ok');
   await p.waitForFunction(() => !document.querySelector('dialog[open]'));
-  assert.equal(await p.textContent(row + ' code.path'), NOW_USED);
-  assert.equal(await p.textContent(row + ' .status'), 'Connected');
-  assert.equal(await p.textContent(row + ' button'), 'Disconnect');
+  assert.equal(await p.textContent(row + ' .status'), 'Not connected');
+  assert.equal(await p.textContent(row + ' button'), 'Connect');
   assert.deepEqual(p.errors, []);
   await p.ctx.close();
 });
 
-test('hooks in another folder can only be disconnected when there is no folder to reconnect to', async () => {
-  const p = await h.page({ settings: START, connect: elsewhere({ available: false }), surface: 'settings' }, { viewport: { width: 560, height: 640 } });
-  await p.goto(h.base + 'settings.html');
-  const button = '[data-row-part="claude_hooks"] button';
-  await p.waitForSelector(button);
-  assert.equal(await p.textContent(button), 'Disconnect');
-  assert.equal(await p.isDisabled(button), false);
-  await p.click(button);
-  await p.waitForSelector('dialog[open]');
-  assert.ok(await p.evaluate(() => window.__fake.calls.some((c) => c.cmd === 'bh_disconnect_preview')));
-  await p.ctx.close();
-});
-
-test('hooks in another folder can be chosen in setup, connected ones cannot', async () => {
-  const connect = elsewhere();
-  connect.parts = connect.parts.map((x) => (x.part === 'codex_hooks' ? { ...x, connected: true } : x));
-  const p = await h.page({ settings: START, connect, surface: 'settings', onboarded: false }, { viewport: { width: 720, height: 640 } });
+test('hooks in another folder cannot be chosen in setup, which says why', async () => {
+  const p = await h.page({ settings: START, connect: ELSEWHERE, surface: 'settings', onboarded: false }, { viewport: { width: 720, height: 640 } });
   await p.goto(h.base + 'onboarding.html?step=choose');
   await p.waitForSelector('#part-claude_hooks');
-  assert.equal(await p.isDisabled('#part-claude_hooks'), false);
-  assert.equal(await p.textContent('[data-part="claude_hooks"] .ob-path'), 'Connected in another folder: ~/.claude/settings.json');
-  assert.equal(await p.isDisabled('#part-codex_hooks'), true);
-  assert.equal(await p.textContent('[data-part="codex_hooks"] .ob-path'), 'Already connected');
+  assert.equal(await p.isDisabled('#part-claude_hooks'), true);
+  assert.equal(await p.textContent('[data-part="claude_hooks"] .ob-path'), SAID);
   if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/setup-elsewhere.png' });
   assert.deepEqual(p.errors, []);
   await p.ctx.close();

@@ -26,13 +26,7 @@
     if (init.realPreview && !disconnect) return Object.assign(clone(init.realPreview), { token: state.token });
     const chosen = state.connect.parts.filter((p) => (parts.length ? parts.includes(p.part) : p.connected));
     const files = [];
-    const change = (path, sign) => { if (!files.some((f) => f.path === path)) files.push({ path, diff: sign + '  "Stop": [ busyholm entry ]\n', note: null, creates: false, deletes: false }); };
-    for (const p of chosen) {
-      // Entries in another folder come out there before they go into the one the agent uses now.
-      if (p.reconnect_path) change(p.path, '-');
-      if (!disconnect) change(p.reconnect_path || p.path, '+');
-      else if (!p.reconnect_path) change(p.path, '-');
-    }
+    for (const p of chosen) if (!files.some((f) => f.path === p.path)) files.push({ path: p.path, diff: (disconnect ? '-' : '+') + '  "Stop": [ busyholm entry ]\n', note: null, creates: false, deletes: false });
     return { token: state.token, files, notes: [], noop: files.length === 0 };
   }
   async function invoke(cmd, args) {
@@ -56,7 +50,7 @@
         for (const p of state.connect.parts) {
           if (state.pending.parts.length === 0 || state.pending.parts.includes(p.part)) {
             p.connected = !state.pending.disconnect;
-            if (p.reconnect_path) { p.path = p.reconnect_path; delete p.reconnect_path; }
+            delete p.elsewhere;
             p.pending_review = p.connected && p.part === 'codex_hooks';
           }
         }

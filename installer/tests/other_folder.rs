@@ -1,9 +1,8 @@
-//! The agent's folder changed after an install (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`). Installing again has to take
-//! our entries out of the old folder before it puts them in the new one, and must never lose track of the old
-//! ones on the way. Temp folders only.
+//! The agent's folder changed after an install (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`), and what the record says when an
+//! install fails. Temp folders only.
 mod common;
 use busyholm_contracts::install_manifest::InstallTarget;
-use busyholm_installer::{Component, InstallError, Installer};
+use busyholm_installer::Component;
 use common::*;
 use std::path::{Path, PathBuf};
 
@@ -11,203 +10,114 @@ const OLD: &[u8] = b"{\n  \"model\": \"stand-in\",\n  \"statusLine\": { \"type\"
 const NEW: &[u8] = b"{\n    \"theme\": \"dark\",\n    \"hooks\": { \"Stop\": [] }\n}\n";
 const BOTH: [Component; 2] = [Component::ClaudeHooks, Component::ClaudeStatusline];
 
-/// Claude's hooks and status line are installed in the first folder, then the layout names `new` instead.
-/// Returns the old settings file.
-fn installed_then_moved_to(sb: &mut Sandbox, new: &Path) -> PathBuf {
+/// `parts` are installed, then the agents use other folders. Returns the old Claude settings file.
+fn installed_then_moved(sb: &mut Sandbox, parts: &[Component]) -> PathBuf {
     sb.write_settings(OLD);
-    sb.install(&BOTH);
+    sb.install(parts);
     let old = sb.settings();
-    sb.layout.claude_dir = new.to_path_buf();
+    for (dir, name) in [(&mut sb.layout.claude_dir, "claude 2"), (&mut sb.layout.codex_dir, "codex 2"), (&mut sb.layout.opencode_dir, "opencode 2")] {
+        *dir = sb.tmp.path().join(name);
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    sb.write_settings(NEW);
     old
 }
 
-fn new_folder(sb: &Sandbox, settings: Option<&[u8]>) -> PathBuf {
-    let dir = sb.tmp.path().join("other");
-    std::fs::create_dir_all(&dir).unwrap();
-    if let Some(bytes) = settings {
-        std::fs::write(dir.join("settings.json"), bytes).unwrap();
-    }
-    dir
+fn refusal(sb: &Sandbox, parts: &[Component]) -> String {
+    let before = (sb.manifest(), sb.read_settings());
+    let err = sb.installer().plan_install(parts, &sb.sources).expect_err("this must be refused").to_string();
+    assert_eq!((sb.manifest(), sb.read_settings()), before);
+    err
 }
 
-/// Where each Claude part is recorded.
+/// Where each part is recorded.
 fn recorded(sb: &Sandbox) -> Vec<(InstallTarget, PathBuf)> {
     let m = sb.manifest();
     m.entries.iter().filter(|e| e.target != InstallTarget::ShimBinary).map(|e| (e.target, PathBuf::from(&e.path))).collect()
 }
 
-fn ours(bytes: &[u8], tag: &str) -> usize {
-    count_ours(&parse(bytes), tag)
-}
-
 #[test]
-fn installing_in_another_folder_cleans_the_old_one_first() {
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let tag = tag_of(&sb);
-    let connected = std::fs::read(&old).unwrap();
-
-    let plan = sb.installer().plan_install(&BOTH, &sb.sources).unwrap();
-    assert_eq!(std::fs::read(&old).unwrap(), connected, "a plan writes nothing");
-    let paths: Vec<&Path> = plan.files.iter().map(|f| f.path.as_path()).collect();
-    assert_eq!(paths, [old.as_path(), &sb.settings()], "the preview shows both files, the old one first");
-    sb.installer().apply(&plan).unwrap();
-
-    assert_eq!(std::fs::read(&old).unwrap(), OLD, "the old file is as the user had it");
-    assert_eq!(ours(&sb.read_settings(), &tag), CLAUDE_EVENTS.len());
-    assert_eq!(recorded(&sb), [(InstallTarget::ClaudeHooks, sb.settings()), (InstallTarget::ClaudeStatusline, sb.settings())]);
-
-    sb.disconnect(&[]);
-    assert_eq!(sb.read_settings(), NEW);
-    assert!(!sb.layout.manifest_path().exists() && !sb.layout.shim_path().exists() && !sb.layout.backups_dir().exists());
-}
-
-#[test]
-fn a_part_that_is_not_chosen_stays_recorded_in_the_old_folder() {
-    let mut sb = sandbox();
-    let new = new_folder(&sb, None);
-    let old = installed_then_moved_to(&mut sb, &new);
-    let tag = tag_of(&sb);
-    sb.install(&[Component::ClaudeHooks]);
-    assert_eq!(ours(&std::fs::read(&old).unwrap(), &tag), 0);
-    assert_eq!(recorded(&sb).iter().find(|r| r.0 == InstallTarget::ClaudeStatusline).unwrap().1, old);
-    sb.disconnect(&[]);
-    assert_eq!(std::fs::read(&old).unwrap(), OLD);
-    assert!(!sb.settings().exists(), "a file Busyholm created goes away again");
-}
-
-/// People move their folder and then set the variable, so the new file already has our entries in it.
-#[test]
-fn a_folder_that_was_copied_or_moved_gives_the_status_line_back() {
-    for gone in [false, true] {
+fn a_part_in_another_folder_has_to_be_disconnected_first() {
+    for part in [Component::ClaudeHooks, Component::ClaudeStatusline, Component::CodexHooks, Component::OpencodePlugin] {
         let mut sb = sandbox();
-        let new = new_folder(&sb, None);
-        let old = installed_then_moved_to(&mut sb, &new);
-        std::fs::copy(&old, sb.settings()).unwrap();
-        if gone {
-            std::fs::remove_file(&old).unwrap();
-        }
-        sb.install(&BOTH);
-        if !gone {
-            assert_eq!(std::fs::read(&old).unwrap(), OLD);
-        }
-        assert!(recorded(&sb).iter().all(|r| r.1 == sb.settings()));
+        let old = installed_then_moved(&mut sb, &[part]);
+        let connected = std::fs::read(&old).unwrap();
+        let old_file = recorded(&sb)[0].1.clone();
+        let err = refusal(&sb, &[part]);
+        assert!(err.contains(&format!("still connected in {}", old_file.display())) && err.contains("disconnect"), "{err}");
+        assert_eq!(std::fs::read(&old).unwrap(), connected);
+
+        sb.disconnect(&[part]);
+        assert_eq!(std::fs::read(&old).unwrap(), OLD, "the old file is as the user had it");
+        assert!(old_file == old || !old_file.exists());
+        sb.install(&[part]);
+        assert_ne!(recorded(&sb)[0].1, old_file);
         sb.disconnect(&[]);
-        assert_eq!(String::from_utf8(sb.read_settings()).unwrap(), String::from_utf8(OLD.to_vec()).unwrap(), "old file gone: {gone}");
+        assert_eq!(sb.read_settings(), NEW);
     }
 }
 
 #[test]
-fn a_status_line_left_by_another_install_is_not_taken_for_a_copy() {
+fn a_part_that_is_not_connected_anywhere_can_still_be_connected() {
     let mut sb = sandbox();
-    let new = new_folder(&sb, Some(b"{ \"statusLine\": { \"type\": \"command\", \"command\": \"echo other\" } }\n"));
-    let first = sb.layout.claude_dir.clone();
-    let old = installed_then_moved_to(&mut sb, &new);
-    // The first folder is on a disk that is away while the second one is connected.
-    let away = sb.tmp.path().join("away.json");
-    std::fs::rename(&old, &away).unwrap();
+    let old = installed_then_moved(&mut sb, &[Component::ClaudeHooks]);
+    sb.install(&[Component::ClaudeStatusline, Component::CodexHooks]);
+    assert_eq!(recorded(&sb).iter().map(|r| r.1.clone()).collect::<Vec<_>>(), [old.clone(), sb.settings(), sb.layout.codex_hooks()]);
+    sb.disconnect(&[]);
+    assert_eq!((std::fs::read(&old).unwrap(), sb.read_settings()), (OLD.to_vec(), NEW.to_vec()));
+}
+
+#[test]
+fn a_folder_that_is_away_can_be_disconnected_and_the_note_says_what_stays_there() {
+    let mut sb = sandbox();
+    let old = installed_then_moved(&mut sb, &BOTH);
+    let (dir, away) = (old.parent().unwrap(), sb.tmp.path().join("away"));
+    let connected = std::fs::read(&old).unwrap();
+    std::fs::rename(dir, &away).unwrap();
+    refusal(&sb, &BOTH);
+
+    let plan = sb.disconnect(&[]);
+    assert!(plan.notes.iter().any(|n| n.contains(old.to_str().unwrap()) && n.contains("still in it")), "{:?}", plan.notes);
+    assert_eq!(recorded(&sb), []);
     sb.install(&BOTH);
-    std::fs::rename(&away, &old).unwrap();
-
-    let second = sb.settings();
-    sb.layout.claude_dir = first;
-    let before = (sb.manifest(), sb.read_settings(), std::fs::read(&second).unwrap());
-    let err = sb.installer().plan_install(&BOTH, &sb.sources).expect_err("only the first install knows this status line").to_string();
-    assert!(err.contains("another install"), "{err}");
-    assert_eq!((sb.manifest(), sb.read_settings(), std::fs::read(&second).unwrap()), before);
+    sb.disconnect(&[]);
+    std::fs::rename(&away, dir).unwrap();
+    assert_eq!((std::fs::read(&old).unwrap(), sb.read_settings()), (connected, NEW.to_vec()));
 }
 
-#[test]
-fn an_old_file_that_cannot_be_cleaned_stops_the_install_and_stays_recorded() {
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let before = sb.manifest();
-    std::fs::write(&old, b"{ \"hooks\": ").unwrap();
-    let err = sb.installer().plan_install(&BOTH, &sb.sources).expect_err("the old entries are still there").to_string();
-    assert!(err.contains(old.to_str().unwrap()), "{err}");
-    assert_eq!(sb.manifest(), before);
-    assert_eq!(sb.read_settings(), NEW);
-
-    // The saved copy of the user's status line is lost: that part cannot come out, so it cannot move either.
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let before = sb.manifest();
-    std::fs::remove_dir_all(sb.layout.backups_dir()).unwrap();
-    let err = sb.installer().plan_install(&BOTH, &sb.sources).expect_err("the status line is still there").to_string();
-    assert!(err.contains("status line"), "{err}");
-    assert_eq!((sb.manifest(), sb.read_settings()), (before, NEW.to_vec()));
-    assert!(old.exists());
-}
-
-#[test]
-fn an_old_file_changed_after_the_preview_is_not_written() {
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let plan = sb.installer().plan_install(&BOTH, &sb.sources).unwrap();
-    let before = sb.manifest();
-    let mut edited = std::fs::read(&old).unwrap();
-    edited.push(b'\n');
-    std::fs::write(&old, &edited).unwrap();
-    assert!(matches!(sb.installer().apply(&plan), Err(InstallError::ChangedSincePreview { path }) if path == old));
-    assert_eq!((sb.manifest(), std::fs::read(&old).unwrap(), sb.read_settings()), (before, edited, NEW.to_vec()));
+#[cfg(unix)]
+fn failed_install(sb: &Sandbox, locked: &Path, parts: &[Component]) {
+    use std::os::unix::fs::PermissionsExt;
+    let lock = |mode: u32| std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    let plan = sb.installer().plan_install(parts, &sb.sources).unwrap();
+    lock(0o500);
+    let failed = sb.installer().apply(&plan);
+    lock(0o700);
+    assert!(failed.is_err());
 }
 
 #[cfg(unix)]
 #[test]
-fn a_write_that_fails_halfway_never_strands_an_entry() {
-    use std::os::unix::fs::PermissionsExt;
-    let lock = |dir: &Path, mode: u32| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+fn a_file_that_could_not_be_written_is_not_recorded() {
+    let sb = sandbox();
+    sb.write_settings(OLD);
+    failed_install(&sb, &sb.layout.claude_dir, &BOTH);
+    assert_eq!((recorded(&sb), sb.read_settings()), (vec![], OLD.to_vec()));
 
-    // The old folder cannot be written: nothing happens, and the old entries stay recorded.
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let before = sb.manifest();
-    let plan = sb.installer().plan_install(&BOTH, &sb.sources).unwrap();
-    lock(old.parent().unwrap(), 0o500);
-    let failed = sb.installer().apply(&plan);
-    lock(old.parent().unwrap(), 0o700);
-    assert!(failed.is_err());
-    assert_eq!((sb.manifest(), sb.read_settings()), (before, NEW.to_vec()));
+    // What was connected before stays recorded.
+    sb.install(&[Component::ClaudeHooks]);
+    failed_install(&sb, &sb.layout.claude_dir, &[Component::ClaudeStatusline]);
+    assert_eq!(recorded(&sb), [(InstallTarget::ClaudeHooks, sb.settings())]);
     sb.disconnect(&[]);
-    assert_eq!(std::fs::read(&old).unwrap(), OLD);
-
-    // The new folder cannot be written: the old one is clean by then.
-    let mut sb = sandbox();
-    let new = new_folder(&sb, Some(NEW));
-    let old = installed_then_moved_to(&mut sb, &new);
-    let plan = sb.installer().plan_install(&BOTH, &sb.sources).unwrap();
-    lock(&new, 0o500);
-    let failed = sb.installer().apply(&plan);
-    lock(&new, 0o700);
-    assert!(failed.is_err());
-    assert_eq!((std::fs::read(&old).unwrap(), sb.read_settings()), (OLD.to_vec(), NEW.to_vec()));
-    assert_eq!(recorded(&sb), [], "nothing is installed anywhere, and the record says so");
-    sb.install(&BOTH);
-    sb.disconnect(&[]);
-    assert_eq!((std::fs::read(&old).unwrap(), sb.read_settings()), (OLD.to_vec(), NEW.to_vec()));
+    assert_eq!(sb.read_settings(), OLD);
 }
 
+#[cfg(unix)]
 #[test]
-fn codex_hooks_and_the_opencode_plugin_move_too() {
-    let mut sb = sandbox();
-    let parts = [Component::CodexHooks, Component::OpencodePlugin];
-    sb.install(&parts);
-    let old: Installer = sb.installer();
-    sb.layout.codex_dir = sb.tmp.path().join("codex 2");
-    sb.layout.opencode_dir = sb.tmp.path().join("opencode 2");
-    std::fs::create_dir_all(&sb.layout.codex_dir).unwrap();
-    std::fs::create_dir_all(&sb.layout.opencode_dir).unwrap();
-    sb.install(&parts);
-    assert!(!old.layout.codex_hooks().exists() && !old.layout.opencode_plugin().exists());
-    assert_eq!(ours(&std::fs::read(sb.layout.codex_hooks()).unwrap(), &tag_of(&sb)), CODEX_EVENTS.len());
-    assert!(sb.layout.opencode_plugin().exists());
-    sb.disconnect(&[]);
-    assert!(!sb.layout.codex_hooks().exists() && !sb.layout.opencode_plugin().exists());
+fn a_file_whose_folder_could_not_be_made_is_not_recorded() {
+    let sb = sandbox();
+    failed_install(&sb, &sb.layout.opencode_dir, &[Component::OpencodePlugin]);
+    assert_eq!(recorded(&sb), []);
 }
 
 /// The same folder under another name is not another folder.

@@ -96,10 +96,10 @@ pub struct PartStatus {
     pub available: bool,
     /// Display path of the file this part is connected in, or would be connected in now.
     pub path: String,
-    /// Set when the part is connected in another folder than the one the agent uses now: display path of the
-    /// file a reconnect moves it to.
+    /// Set when the part is connected in another folder than the one the agent uses now: what to do about it,
+    /// in the words [`Connector::preview_connect`] refuses with.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reconnect_path: Option<String>,
+    pub elsewhere: Option<String>,
     /// Set when this build does not offer the part at all (it can still be disconnected if installed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable_reason: Option<String>,
@@ -188,15 +188,13 @@ impl Connector {
             .iter()
             .map(|&part| {
                 let entry = manifest.entries.iter().find(|e| e.target == part.target());
-                let now = self.display(&self.layout().path_of(part.component()));
-                let elsewhere = entry.is_some_and(|e| self.layout().is_elsewhere(part.component(), e));
                 PartStatus {
                     part,
                     connected: entry.is_some(),
                     pending_review: entry.is_some_and(|e| e.state == InstallState::PendingReview),
                     available: self.part_dir(part).is_dir() && self.offered(part),
-                    path: entry.map_or_else(|| now.clone(), |e| self.display(Path::new(&e.path))),
-                    reconnect_path: elsewhere.then_some(now),
+                    path: self.display(&entry.map_or_else(|| self.layout().path_of(part.component()), |e| PathBuf::from(&e.path))),
+                    elsewhere: self.layout().elsewhere(part.component(), &manifest).map(|e| self.err(e)),
                     unavailable_reason: (!self.offered(part)).then(|| OPENCODE_UNAVAILABLE.to_string()),
                 }
             })
@@ -206,8 +204,7 @@ impl Connector {
         Ok(Status { parts, any_connected, shim_available })
     }
 
-    /// Plan connecting `parts`. A part that is connected in another folder comes out of that one
-    /// first. Writes nothing. Keeps the plan under a fresh token, replacing any older one.
+    /// Plan connecting `parts`. Writes nothing. Keeps the plan under a fresh token, replacing any older one.
     pub fn preview_connect(&mut self, parts: &[Part]) -> Result<Preview, String> {
         if parts.is_empty() {
             return Err(NOTHING_CHOSEN.into());
@@ -274,11 +271,9 @@ impl Connector {
         if install && !self.sources.as_ref().is_some_and(|s| s.shim_binary.is_file()) {
             return Err(HELPER_MISSING.into());
         }
-        let applied = self.installer().apply(&plan);
-        // INT-2: connect, disconnect and disconnect all all end here, so the collector always hears. Also after a
-        // failure: a reconnect may have cleaned the old folder by then.
+        self.installer().apply(&plan).map_err(|e| self.err(e))?;
+        // INT-2: connect, disconnect and disconnect all all end here, so the collector always hears.
         self.report_hooks();
-        applied.map_err(|e| self.err(e))?;
         self.status()
     }
 

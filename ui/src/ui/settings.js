@@ -462,25 +462,16 @@ function renderConnect() {
     const r = partRows.get(p.part) || partRow(p.part);
     if (!r.row.isConnected) list.append(r.row);
     r.path.textContent = p.path || "";
-    // Connected, but in a folder the agent does not use any more (p.path is where the entries are).
-    const elsewhere = !!(p.connected && p.reconnect_path);
-    r.desc.textContent = p.part === "codex_hooks" && p.connected && p.pending_review && !elsewhere ? info.pending : info.desc;
+    r.desc.textContent = p.part === "codex_hooks" && p.connected && p.pending_review ? info.pending : info.desc;
     const missing = p.available === false && !p.connected;
-    r.status.textContent = elsewhere ? "Connected in another folder. Now used: " + p.reconnect_path : p.connected ? (p.pending_review ? "Waiting for approval in Codex" : "Connected") : p.unavailable_reason ? p.unavailable_reason : missing ? "Not found on this computer" : "Not connected";
-    r.mark.dataset.state = p.connected ? (p.pending_review || elsewhere ? "degraded" : "verified") : "unsupported";
-    const verb = partVerb(p);
-    r.button.textContent = verb;
-    r.button.dataset.action = verb.toLowerCase();
+    r.status.textContent = p.elsewhere ? p.elsewhere : p.connected ? (p.pending_review ? "Waiting for approval in Codex" : "Connected") : p.unavailable_reason ? p.unavailable_reason : missing ? "Not found on this computer" : "Not connected";
+    r.mark.dataset.state = p.connected ? (p.pending_review || p.elsewhere ? "degraded" : "verified") : "unsupported";
+    r.button.textContent = p.connected ? "Disconnect" : "Connect";
+    r.button.dataset.action = p.connected ? "disconnect" : "connect";
     r.button.disabled = p.connected ? false : missing || !shimOk;
   }
   $("disconnect-all").disabled = !connect.parts.some((p) => p.connected);
   $("shim-note").hidden = shimOk;
-}
-
-/** What the button of a part does. Without a folder or a helper to reconnect with, only Disconnect is left. */
-function partVerb(p) {
-  if (!p || !p.connected) return "Connect";
-  return p.reconnect_path && p.available && connect.shim_available !== false ? "Reconnect" : "Disconnect";
 }
 
 async function refreshConnect() {
@@ -504,8 +495,8 @@ async function startPartFlow(part, row, button) {
   clearRowError(row);
   const info = PARTS[part];
   const current = connect && connect.parts.find((p) => p.part === part);
-  const verb = partVerb(current);
-  const disconnecting = verb === "Disconnect";
+  const disconnecting = !!(current && current.connected);
+  const verb = disconnecting ? "Disconnect" : "Connect";
   let r;
   try {
     r = disconnecting ? await core.disconnectPreview([part]) : await core.connectPreview([part]);
@@ -532,13 +523,10 @@ async function startPartFlow(part, row, button) {
     opener: () => document.querySelector('[data-part="' + part + '"]'),
     onConfirm: async () => {
       const res = await core.connectApply(preview.token);
-      if (!res || !res.ok) {
-        await refreshConnect(); // a reconnect that failed halfway has already cleaned the old folder
-        return { ok: false, error: (res && res.error) || "Busyholm could not make these changes." };
-      }
+      if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not make these changes." };
       if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
       else await refreshConnect();
-      announce(info.title + " " + verb.toLowerCase() + "ed.");
+      announce(info.title + (disconnecting ? " disconnected." : " connected."));
       return { ok: true };
     },
   });

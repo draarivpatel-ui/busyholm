@@ -222,19 +222,17 @@ fn reports_cover_exactly_claude_codex_and_opencode() {
     assert_eq!(tools, vec![Tool::Claude, Tool::Codex, Tool::Opencode]);
 }
 
-/// The collector watches the folder the agent uses now. Hooks in another folder do not count for it.
+/// Sessions that still run in the old folder keep sending events, and "missing" would silence their alerts.
 #[test]
-fn hooks_in_another_folder_tell_missing_until_they_are_reconnected() {
+fn hooks_in_another_folder_are_still_told_as_installed() {
     let mut e = env();
     let (link, log) = recording_link();
     connect(&mut e.connector(&link), &[Part::ClaudeHooks, Part::CodexHooks]);
     e.layout.claude_dir = e.home.join("cfg").join("claude");
     e.layout.codex_dir = e.home.join("cfg").join("codex");
-    std::fs::create_dir_all(&e.layout.claude_dir).unwrap();
-    std::fs::create_dir_all(&e.layout.codex_dir).unwrap();
     let mut c = e.connector(&link);
     c.report_hooks();
-    assert_eq!((told(&log, Tool::Claude), told(&log, Tool::Codex)), (Some(H::Missing), Some(H::Missing)));
-    connect(&mut c, &[Part::ClaudeHooks, Part::CodexHooks]);
     assert_eq!((told(&log, Tool::Claude), told(&log, Tool::Codex)), (Some(H::Installed), Some(H::PendingReview)));
+    c.disconnect_all().unwrap();
+    assert_eq!((told(&log, Tool::Claude), told(&log, Tool::Codex)), (Some(H::Missing), Some(H::Missing)));
 }

@@ -72,11 +72,9 @@ fn send_all(reports: &[Report], sink: &mut Option<Sink>) {
 /// What the manifest says, as one report per tool that has an installable part, always in the order Claude,
 /// Codex, OpenCode. A tool whose part is not connected is `Missing`, which also ends a verification at once
 /// (collector/DECISIONS.md "INT-1"). Codex hooks stay `PendingReview` (as the manifest records them) until
-/// Codex trusts them. Hooks in another folder than the one the agent uses now are `Missing` too: the collector
-/// watches the folder in use. The Claude statusline is not hooks: wrapping it proves nothing about the alert hooks.
+/// Codex trusts them. The Claude statusline is not hooks: wrapping it proves nothing about the alert hooks.
 pub fn reports_from_status(status: &Status) -> Vec<Report> {
     let state = |part: Part| match status.parts.iter().find(|p| p.part == part) {
-        Some(p) if p.reconnect_path.is_some() => HooksStatus::Missing,
         Some(p) if p.connected && p.pending_review => HooksStatus::PendingReview,
         Some(p) if p.connected => HooksStatus::Installed,
         _ => HooksStatus::Missing,

@@ -43,6 +43,8 @@ pub enum InstallError {
     StatusLineUnsupported { path: PathBuf, detail: String },
     BackupMissing { what: String },
     Manifest { detail: String },
+    /// Our entries in the folder the agent used before cannot be taken out, so they cannot move either.
+    OldFolder { detail: String },
     ToolNotFound { dir: PathBuf },
     PluginSource { detail: String },
     Foreign { path: PathBuf, detail: String },
@@ -64,6 +66,7 @@ impl std::fmt::Display for InstallError {
             StatusLineUnsupported { path, detail } => write!(f, "{}: {detail}", path.display()),
             BackupMissing { what } => write!(f, "the saved copy of {what} is missing"),
             Manifest { detail } => write!(f, "install manifest: {detail}"),
+            OldFolder { detail } => write!(f, "the Busyholm entries in the old folder have to come out first, and that did not work: {detail}"),
             ToolNotFound { dir } => write!(f, "{} does not exist; is the tool installed?", dir.display()),
             PluginSource { detail } => write!(f, "plugin source: {detail}"),
             Foreign { path, detail } => write!(f, "{}: {detail}", path.display()),
@@ -125,6 +128,19 @@ impl Layout {
     pub fn opencode_plugin(&self) -> PathBuf {
         self.opencode_dir.join("plugins").join("busyholm.js")
     }
+    /// The file an install of `c` edits now.
+    pub fn path_of(&self, c: Component) -> PathBuf {
+        match c {
+            Component::ClaudeHooks | Component::ClaudeStatusline => self.claude_settings(),
+            Component::CodexHooks => self.codex_hooks(),
+            Component::OpencodePlugin => self.opencode_plugin(),
+        }
+    }
+    /// The entry of `c` is in another folder than the one the agent uses now. The same folder under another
+    /// name (a link to it) is not another folder.
+    pub fn is_elsewhere(&self, c: Component, entry: &ManifestEntry) -> bool {
+        !same_file(&entry.path, &self.path_of(c))
+    }
     pub fn shim_path(&self) -> PathBuf {
         self.data_dir.join("bin").join(if cfg!(windows) { "busyholm-hook.exe" } else { "busyholm-hook" })
     }
@@ -140,6 +156,12 @@ impl Layout {
     fn backup_path(&self, sha: &str) -> PathBuf {
         self.backups_dir().join(format!("{sha}.bak"))
     }
+}
+
+fn same_file(recorded: &str, path: &Path) -> bool {
+    let real = |p: &Path| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?));
+    let old = Path::new(recorded);
+    old == path || recorded == path_string(path) || real(old).is_some_and(|o| real(path) == Some(o))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -198,8 +220,9 @@ pub struct Plan {
     pub files: Vec<FilePlan>,
     /// Notes that do not belong to one file.
     pub notes: Vec<String>,
-    /// Install plans record ownership BEFORE touching a file; disconnect plans drop it AFTER.
-    install: bool,
+    /// The first `removals` files take our entries out, and ownership is dropped AFTER each write. The
+    /// files behind them put entries in, and ownership is recorded BEFORE each write.
+    removals: usize,
     manifest_before: InstallManifest,
     pub manifest_final: InstallManifest,
 }
@@ -433,6 +456,17 @@ impl Installer {
         let mut files: Vec<FilePlan> = Vec::new();
         let mut notes = Vec::new();
 
+        // The agent uses another folder now. The manifest has one entry per component, so what is in the old
+        // folder comes out first: from then on the entry can name the new one without losing track of anything.
+        let moving = |e: &ManifestEntry| comps.iter().any(|c| c.target() == e.target && self.layout.is_elsewhere(*c, e));
+        let moved: Vec<ManifestEntry> = m.entries.iter().filter(|e| moving(e)).cloned().collect();
+        self.plan_remove(&mut m, &moving, &mut files, &mut notes)?;
+        if m.entries.iter().any(|e| moving(e)) {
+            notes.extend(files.iter().filter_map(|f| f.note.clone()));
+            return Err(InstallError::OldFolder { detail: notes.join("; ") });
+        }
+        let removals = files.len();
+
         if !comps.is_empty() {
             self.plan_shim(&mut m, sources, &mut files)?;
         }
@@ -452,7 +486,10 @@ impl Installer {
             claude.push(Spec::Status { id: "claude-statusline" });
         }
         if !claude.is_empty() {
-            self.plan_config_install(&mut m, &tag, &self.layout.claude_settings(), &self.layout.claude_dir, claude, &mut files)?;
+            // Parts that share a file share its recorded name too.
+            let now = self.layout.claude_settings();
+            let path = m.entries.iter().find(|e| same_file(&e.path, &now)).map_or(now, |e| PathBuf::from(&e.path));
+            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &moved, &mut files)?;
         }
         if want(Component::CodexHooks) {
             let spec = Spec::Hooks {
@@ -462,7 +499,7 @@ impl Installer {
                 state: InstallState::PendingReview,
                 groups: self.codex_groups(&tag),
             };
-            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &mut files)?;
+            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &moved, &mut files)?;
         }
         if want(Component::OpencodePlugin) {
             self.plan_plugin_install(&mut m, sources, &mut files, &mut notes)?;
@@ -470,7 +507,7 @@ impl Installer {
         if m.entries.is_empty() {
             m.owner_tag = manifest_before.owner_tag.clone();
         }
-        Ok(Plan { files, notes, install: true, manifest_before, manifest_final: m })
+        Ok(Plan { files, notes, removals, manifest_before, manifest_final: m })
     }
 
     fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>) -> Result<(), InstallError> {
@@ -516,6 +553,7 @@ impl Installer {
         path: &Path,
         parent: &Path,
         specs: Vec<Spec>,
+        moved: &[ManifestEntry],
         files: &mut Vec<FilePlan>,
     ) -> Result<(), InstallError> {
         if !parent.is_dir() {
@@ -615,6 +653,17 @@ impl Installer {
             if let Some((before, action)) = origin {
                 entry.before = before;
                 entry.action = action;
+            }
+            // The new folder is a copy of the old one, with our entry in it. Only the old record knows what the
+            // user had before that, and which saved status line to put back.
+            if let Some(old) = moved.iter().find(|e| e.id == entry.id && !changed[i]) {
+                entry.before = old.before.clone();
+                entry.action = old.action;
+                if let (Some(new), Some(old)) = (&mut entry.owned, &old.owned) {
+                    for (n, o) in new.iter_mut().zip(old) {
+                        n.replaced_sha256 = o.replaced_sha256.clone();
+                    }
+                }
             }
             upsert(m, entry);
         }
@@ -743,10 +792,42 @@ impl Installer {
         let mut m = manifest_before.clone();
         let mut files: Vec<FilePlan> = Vec::new();
         let mut notes = Vec::new();
-        let tag = m.owner_tag.clone().unwrap_or_default();
         let selected = |e: &ManifestEntry| {
             e.target != InstallTarget::ShimBinary && (comps.is_empty() || comps.iter().any(|c| c.target() == e.target))
         };
+        self.plan_remove(&mut m, &selected, &mut files, &mut notes)?;
+
+        // the shim goes when nothing else needs it
+        if m.entries.iter().all(|e| e.target == InstallTarget::ShimBinary) {
+            if let Some(e) = m.entries.first().cloned() {
+                if is_symlink_entry(&self.layout.data_dir.join("bin")) {
+                    return Err(InstallError::Symlink { path: self.layout.data_dir.join("bin") });
+                }
+                let path = PathBuf::from(&e.path);
+                if let Some(bytes) = fsio::read_regular(&path)? {
+                    if fsio::sha256_hex(&bytes) == e.after.sha256 {
+                        m.entries.clear();
+                        let diff = format!("--- {}\n+++ /dev/null\n@@ binary file removed @@\n", e.path);
+                        files.push(FilePlan { path, target: InstallTarget::ShimBinary, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o755, backups: vec![], manifest_after: m.clone() });
+                    } else {
+                        notes.push(format!("{} was replaced after install; it is left in place", e.path));
+                        m.entries.clear();
+                    }
+                } else {
+                    m.entries.clear();
+                }
+            }
+        }
+        if m.entries.is_empty() {
+            m.owner_tag = None;
+        }
+        Ok(Plan { removals: files.len(), files, notes, manifest_before, manifest_final: m })
+    }
+
+    /// Plan taking the `selected` entries out of the files they are recorded in, and out of `m`. An entry that
+    /// cannot be taken out safely stays in `m`, and a note says why.
+    fn plan_remove(&self, m: &mut InstallManifest, selected: &dyn Fn(&ManifestEntry) -> bool, files: &mut Vec<FilePlan>, notes: &mut Vec<String>) -> Result<(), InstallError> {
+        let tag = m.owner_tag.clone().unwrap_or_default();
 
         // config files, grouped by path
         let mut paths: Vec<String> = Vec::new();
@@ -790,32 +871,7 @@ impl Installer {
             }
             m.entries.retain(|x| x.id != e.id);
         }
-
-        // the shim goes when nothing else needs it
-        if m.entries.iter().all(|e| e.target == InstallTarget::ShimBinary) {
-            if let Some(e) = m.entries.first().cloned() {
-                if is_symlink_entry(&self.layout.data_dir.join("bin")) {
-                    return Err(InstallError::Symlink { path: self.layout.data_dir.join("bin") });
-                }
-                let path = PathBuf::from(&e.path);
-                if let Some(bytes) = fsio::read_regular(&path)? {
-                    if fsio::sha256_hex(&bytes) == e.after.sha256 {
-                        m.entries.clear();
-                        let diff = format!("--- {}\n+++ /dev/null\n@@ binary file removed @@\n", e.path);
-                        files.push(FilePlan { path, target: InstallTarget::ShimBinary, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o755, backups: vec![], manifest_after: m.clone() });
-                    } else {
-                        notes.push(format!("{} was replaced after install; it is left in place", e.path));
-                        m.entries.clear();
-                    }
-                } else {
-                    m.entries.clear();
-                }
-            }
-        }
-        if m.entries.is_empty() {
-            m.owner_tag = None;
-        }
-        Ok(Plan { files, notes, install: false, manifest_before, manifest_final: m })
+        Ok(())
     }
 
     fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
@@ -1000,8 +1056,10 @@ impl Installer {
                 }
             }
         }
-        for f in &plan.files {
-            if plan.install {
+        let mut recorded = &plan.manifest_before;
+        for (i, f) in plan.files.iter().enumerate() {
+            let install = i >= plan.removals;
+            if install {
                 // ownership is recorded first: a crash can leave a record without an edit (harmless),
                 // never an edit without a record
                 self.save_manifest(&f.manifest_after)?;
@@ -1016,7 +1074,13 @@ impl Installer {
                             std::fs::create_dir_all(dir).map_err(|e| io_err(dir, e))?;
                         }
                     }
-                    fsio::write_atomic(&f.path, bytes, f.mode)?;
+                    if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
+                        if install {
+                            // the file is as it was, so the entry recorded for it above is not there
+                            let _ = self.save_manifest(recorded);
+                        }
+                        return Err(e);
+                    }
                 }
                 None => {
                     fsio::remove_file(&f.path)?;
@@ -1027,9 +1091,10 @@ impl Installer {
                     }
                 }
             }
-            if !plan.install {
+            if !install {
                 self.save_manifest(&f.manifest_after)?;
             }
+            recorded = &f.manifest_after;
         }
         if plan.manifest_final != plan.manifest_before || !plan.files.is_empty() {
             self.save_manifest(&plan.manifest_final)?;

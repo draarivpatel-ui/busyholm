@@ -697,3 +697,65 @@ fn p2_2_part1_delete_everything_refuses_before_touching_claude_when_codex_hooks_
 }
 
 
+
+// ---------------------------------------------------------------------------------------------
+// The agent's folder changed after connecting (issue 15)
+// ---------------------------------------------------------------------------------------------
+
+/// What the pages get for one part.
+fn row(s: &Status, p: Part) -> Value {
+    serde_json::to_value(part(s, p)).unwrap()
+}
+
+#[test]
+fn hooks_in_another_folder_are_shown_there_and_can_be_reconnected() {
+    let mut e = env();
+    write_case(&e, Some(&fixture("settings", "ok-indent2")), None);
+    let before = e.snapshot();
+    round(&mut e.connector(), &[Part::ClaudeHooks, Part::ClaudeStatusline, Part::CodexHooks]).unwrap();
+    let old = e.layout.clone();
+    e.layout.claude_dir = e.home.join("cfg").join("claude");
+    std::fs::create_dir_all(&e.layout.claude_dir).unwrap();
+
+    let mut c = e.connector();
+    let st = c.status().unwrap();
+    for p in [Part::ClaudeHooks, Part::ClaudeStatusline] {
+        let r = row(&st, p);
+        assert_eq!((&r["connected"], &r["path"]), (&json!(true), &json!("~/.claude/settings.json")), "{p:?}");
+        assert_eq!(r["reconnect_path"], "~/cfg/claude/settings.json", "{p:?}");
+    }
+    assert_eq!(row(&st, Part::CodexHooks)["path"], "~/.codex/hooks.json");
+    assert!(row(&st, Part::CodexHooks).get("reconnect_path").is_none(), "Codex did not move");
+
+    let pv = c.preview_connect(&[Part::ClaudeHooks, Part::ClaudeStatusline]).unwrap();
+    let paths: Vec<&str> = pv.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["~/.claude/settings.json", "~/cfg/claude/settings.json"]);
+    let st = c.apply(pv.token).unwrap();
+    for p in [Part::ClaudeHooks, Part::ClaudeStatusline] {
+        assert_eq!(row(&st, p)["path"], "~/cfg/claude/settings.json", "{p:?}");
+        assert!(row(&st, p).get("reconnect_path").is_none(), "{p:?}");
+    }
+    assert_eq!(std::fs::read(old.claude_settings()).unwrap(), fixture("settings", "ok-indent2"));
+
+    c.disconnect_all().unwrap();
+    assert!(!e.settings().exists());
+    e.layout = old;
+    assert_eq!(e.snapshot(), before);
+}
+
+#[test]
+fn hooks_in_another_folder_can_be_disconnected_without_reconnecting() {
+    let mut e = env();
+    let before = e.snapshot();
+    round(&mut e.connector(), &[Part::ClaudeHooks]).unwrap();
+    let old = e.layout.clone();
+    e.layout.claude_dir = e.home.join("not-there");
+    let mut c = e.connector();
+    let st = c.status().unwrap();
+    assert!(st.any_connected && !part(&st, Part::ClaudeHooks).available);
+    assert!(c.preview_connect(&[Part::ClaudeHooks]).is_err(), "there is no folder to connect");
+    let pv = c.preview_disconnect(&[Part::ClaudeHooks]).unwrap();
+    assert!(!c.apply(pv.token).unwrap().any_connected);
+    e.layout = old;
+    assert_eq!(e.snapshot(), before);
+}

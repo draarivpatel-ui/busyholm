@@ -85,6 +85,19 @@ fn a_folder_that_is_away_can_be_disconnected_and_the_note_says_what_stays_there(
     assert_eq!((std::fs::read(&old).unwrap(), sb.read_settings()), (connected, NEW.to_vec()));
 }
 
+/// The old folder was copied, so the new file runs our helper around the user's own command. After the disconnect
+/// nothing knows that command any more, and connecting would lose it at the next disconnect.
+#[test]
+fn a_copied_status_line_is_not_taken_for_ours() {
+    let mut sb = sandbox();
+    let old = installed_then_moved(&mut sb, &[Component::ClaudeHooks, Component::ClaudeStatusline, Component::CodexHooks]);
+    std::fs::copy(&old, sb.settings()).unwrap();
+    sb.disconnect(&BOTH);
+    assert_eq!(std::fs::read(&old).unwrap(), OLD);
+    let err = refusal(&sb, &[Component::ClaudeStatusline]);
+    assert!(err.contains(sb.settings().to_str().unwrap()) && err.contains("your own"), "{err}");
+}
+
 #[cfg(unix)]
 fn failed_install(sb: &Sandbox, locked: &Path, parts: &[Component]) {
     use std::os::unix::fs::PermissionsExt;

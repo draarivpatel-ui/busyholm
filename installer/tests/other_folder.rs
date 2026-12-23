@@ -151,3 +151,17 @@ fn a_link_to_the_same_folder_changes_nothing() {
     sb.disconnect(&[]);
     assert_eq!(std::fs::read(&old).unwrap(), OLD);
 }
+
+/// The OpenCode plugin has a folder of its own, which can be missing while the agent's folder is there.
+#[cfg(unix)]
+#[test]
+fn a_link_to_the_same_folder_counts_without_the_plugins_folder() {
+    let mut sb = sandbox();
+    let link = sb.tmp.path().join("link");
+    std::os::unix::fs::symlink(&sb.layout.opencode_dir, &link).unwrap();
+    sb.install(&[Component::OpencodePlugin]);
+    std::fs::remove_dir_all(sb.layout.opencode_dir.join("plugins")).unwrap();
+    sb.layout.opencode_dir = link;
+    sb.install(&[Component::OpencodePlugin]);
+    assert!(sb.layout.opencode_plugin().is_file());
+}

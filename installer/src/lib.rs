@@ -159,9 +159,9 @@ impl Layout {
     }
 }
 
-/// The same file, also when a folder on the way has another name (a link to it).
+/// The same file, also when a folder on the way has another name (a link to it) or the last ones do not exist yet.
 fn same_file(recorded: &str, path: &Path) -> bool {
-    let real = |p: &Path| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?));
+    let real = |p: &Path| p.ancestors().skip(1).find_map(|dir| Some(std::fs::canonicalize(dir).ok()?.join(p.strip_prefix(dir).ok()?)));
     let old = Path::new(recorded);
     old == path || real(old).is_some_and(|o| real(path) == Some(o))
 }
@@ -1057,7 +1057,7 @@ impl Installer {
             match &f.new {
                 Some(bytes) => {
                     if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
-                        if plan.install {
+                        if plan.install && self.load_manifest().is_ok_and(|m| m == f.manifest_after) {
                             // the file is as it was, so what was just recorded for it is not there
                             let _ = self.save_manifest(recorded);
                         }

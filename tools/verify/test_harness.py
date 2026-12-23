@@ -63,6 +63,8 @@ class HarnessAcceptance(unittest.TestCase):
                 line = next(l for l in text.splitlines() if checks.INERT_LINES[rel].fullmatch(l))
                 p.write_text(text.replace(line, line + ' https://example.invalid'))
                 self.assertTrue(checks.static_network(self.root))
+                p.write_text(text.replace(line, '"https://example.invalid" ' + line))
+                self.assertTrue(checks.static_network(self.root))
                 p.unlink()
 
     def test_network_inert_line_is_allowed_in_its_own_file_only(self):

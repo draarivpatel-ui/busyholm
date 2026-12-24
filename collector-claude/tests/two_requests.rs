@@ -213,3 +213,33 @@ fn closing_one_of_two_terminals_with_the_same_session_keeps_the_alert() {
     run.take(events);
     assert!(run.collector.snapshot().agents.is_empty());
 }
+
+/// A crashed terminal's leftover registry file whose pid now runs another program is not a terminal: it must
+/// not keep the session listed after the live terminal ends (review finding 6).
+#[test]
+fn a_leftover_file_whose_pid_was_reused_does_not_keep_the_session() {
+    let mut run = Run::new();
+    let claude = |pid: u32, start: &str| collector_claude::process::ProcInfo { pid, start: start.into(), exe: "/home/x/.local/share/claude/versions/2.1".into() };
+    // A second terminal had the same session open; it crashed, its file is left and its pid now runs another program.
+    let other = run.scratch.path().join("sessions/41002.json");
+    std::fs::write(&other, json!({"pid":41002,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
+    run.adapter.core_mut().set_processes(vec![claude(41001, "a"), collector_claude::process::ProcInfo { pid: 41002, start: "b".into(), exe: "/usr/bin/zsh".into() }]);
+    run.poll();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.asks("Bash");
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    // The live terminal ends: its SessionEnd hook, then its file and its process go away.
+    let body = json!({"hook_event_name":"SessionEnd","session_id":"synthetic-session","reason":"prompt_input_exit"}).to_string();
+    let events = run.adapter.map_hook(body.as_bytes(), &run.ctx).unwrap();
+    run.take(events);
+    assert!(run.collector.snapshot().agents.is_empty(), "no real terminal holds the session any more");
+    std::fs::remove_file(run.scratch.path().join("sessions/41001.json")).unwrap();
+    run.adapter.core_mut().set_processes(vec![collector_claude::process::ProcInfo { pid: 41002, start: "b".into(), exe: "/usr/bin/zsh".into() }]);
+    for _ in 0..90 {
+        let events = run.adapter.poll(&run.ctx).unwrap();
+        run.take(events);
+        run.collector.tick();
+        run.clock.advance(1_000);
+    }
+    assert!(run.collector.snapshot().agents.is_empty(), "the leftover file does not bring the session back");
+}

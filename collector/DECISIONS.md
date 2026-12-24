@@ -146,3 +146,7 @@ there does the alert stay until the turn ends. No redesign: the alert errs on th
 - Codex: calls of one step are assumed to start within 2 s of each other (`WENT_ON_MS`). A call that starts more
   than 2 s after a request and then ends can close an alert whose own call still waits; the other side is that a
   refusal answered within 2 s keeps `needs_you` until a later call ends (review of pro-busyholm-2, finding 8).
+- The open-request counting of `Waits` is in memory only: after an app restart, answering one of two open
+  requests shows the agent as working although the other still waits (review of pro-busyholm-2, restart note).
+- One session open in two terminals: a prompt typed in the other terminal still closes the alert (review of
+  pro-busyholm-2, two-terminal note).

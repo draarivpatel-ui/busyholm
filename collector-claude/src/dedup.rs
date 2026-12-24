@@ -15,6 +15,8 @@ use crate::PendingEvent;
 /// A copy of a completed turn or an error from another source this soon is a duplicate
 /// when the turn id cannot tell the two apart.
 const UNKEYED_WINDOW_MS: u64 = 10_000;
+/// How late a hook can come in.
+const HOOK_DELAY_MS: u64 = 5_000;
 /// A Claude `permission_prompt` notification comes after about 6 s, and not at all when the request was answered
 /// before (code.claude.com/docs/en/hooks). So only one that crosses with the answer is a late copy; any other is a
 /// request that has no hook of its own, such as a sandboxed command's network access.
@@ -159,9 +161,11 @@ impl Dedup {
                 if ev.source == EventSource::Hook && st.reopened.take().is_some() {
                     st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
                 }
-                // Without a turn id only its own time tells such a copy from the real end.
+                // Without a turn id only its own time tells such a copy from the real end. A hook can come in a moment
+                // after what it tells about, so a time shortly before the request proves nothing.
                 let after_request = match (st.reopened, ev.et) {
-                    (Some(at), Some(et)) if ev.source == EventSource::Log => Some(et >= at),
+                    (Some(at), Some(et)) if ev.source == EventSource::Log && et >= at => Some(true),
+                    (Some(at), Some(et)) if ev.source == EventSource::Log && et + HOOK_DELAY_MS < at => Some(false),
                     _ => None,
                 };
                 if after_request == Some(false) {

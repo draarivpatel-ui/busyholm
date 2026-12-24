@@ -328,8 +328,12 @@ impl Collector {
             return Ok(self.emit(moments));
         }
         let new=!self.instances.contains_key(&e.instance);
-        // A leftover of a session that was never shown, or a process that goes after its session ended: nothing to end.
-        if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
+        // A leftover of a session that was never shown, or a process that goes after its session ended. Only a helper
+        // can be left, when the list had no place for its main session.
+        if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {
+            if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
+            return Ok(self.emit(Vec::new()));
+        }
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).

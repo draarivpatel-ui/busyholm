@@ -132,8 +132,10 @@ fn a_waiting_helper_gets_the_last_place_before_its_main_session() {
     let snapshot = collector.snapshot();
     assert_eq!(snapshot.agents.len(), 64);
     assert!(snapshot.agents.iter().any(|a| a.id == hex(2) && a.state == AgentState::NeedsYou));
-    collector.ingest(event("answered", 2, Some(1))).unwrap();
-    assert_eq!(collector.snapshot().attention.needs_you, 0, "later events of the helper still count in a full list");
+    let mut end = event("session_end", 1, None);
+    end.source = EventSource::Registry;
+    collector.ingest(end).unwrap();
+    assert_eq!(collector.snapshot().attention.needs_you, 0, "the end of its main session still reaches it");
 }
 
 #[test]

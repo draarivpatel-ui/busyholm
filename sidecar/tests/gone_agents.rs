@@ -77,8 +77,8 @@ fn an_alert_of_a_claude_that_ended_while_the_app_was_closed_goes_at_the_start() 
     before.hook("PermissionRequest", json!({"agent_id": "child"}));
     let saved = before.core.pending_alerts();
     assert_eq!(saved.alerts.len(), 2);
-    std::fs::write(root.join("sessions/4242.json"), json!({"pid": 4242, "sessionId": "session", "startedAt": NOW, "procStart": "x",
-        "kind": "interactive", "entrypoint": "cli", "status": "waiting"}).to_string()).unwrap();
+    std::fs::write(root.join("sessions/4242.json"), json!({"pid": 4242, "sessionId": "session", "startedAt": NOW,
+        "procStart": sidecar::lstart(NOW - 60_000), "kind": "interactive", "entrypoint": "cli", "status": "waiting"}).to_string()).unwrap();
     for (procs, left) in [(vec![process("claude", 4242)], 2), (vec![], 0)] {
         let mut after = World::new(procs, make);
         after.clock.advance(3_600_000);

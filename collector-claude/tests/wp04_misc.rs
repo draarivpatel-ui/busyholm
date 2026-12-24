@@ -6,7 +6,7 @@ use busyholm_contracts::agent_event::EventKind;
 use busyholm_contracts::common::Host;
 use collector_claude::dedup::Dedup;
 use collector_claude::hooks::map_hook;
-use collector_claude::process::{match_claude_process, ProcInfo, ProcessTracker};
+use collector_claude::process::{match_claude_process, same_process_start, ProcInfo, ProcessTracker};
 use collector_claude::registry::{parse_registry_entry, registry_file_pid, RegStatus, RegistryTracker, WaitKind};
 use collector_claude::statusline::map_statusline;
 use collector_claude::transcript::{FileRole, TranscriptReader, STALE_MS};
@@ -484,6 +484,17 @@ fn process_matcher_table() {
     for p in no {
         assert_eq!(match_claude_process(p), None, "{p}");
     }
+}
+
+#[test]
+fn process_start_strings_know_a_timezone_shift_from_a_reused_pid() {
+    let start = "Mon Oct 12 11:50:00 2026";
+    assert!(same_process_start(start, start));
+    assert!(same_process_start(start, "Mon Oct 12 12:50:00 2026"), "the shape of a one-hour time-zone shift");
+    assert!(same_process_start(start, "Mon Oct 12 11:20:00 2026"), "a thirty-minute zone offset");
+    assert!(!same_process_start(start, "Mon Oct 12 12:50:01 2026"), "a reused process almost never keeps the second");
+    assert!(!same_process_start(start, "b"));
+    assert!(!same_process_start("a", "b"));
 }
 
 #[test]

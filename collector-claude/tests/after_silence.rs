@@ -145,3 +145,23 @@ fn a_notification_does_not_reopen_a_silent_turn() {
     assert_eq!(run.hook("Notification", json!({"notification_type":"auth_success"})), AgentState::YourTurn, "a notification is not activity");
     assert_eq!(run.tool("PreToolUse", "Bash", "tool-b"), AgentState::Working, "a tool hook still reopens the turn");
 }
+
+/// A network request can have no hook of its own. After a blocked stop its notification is the alert even
+/// when the tool-start hook is missing.
+#[test]
+fn a_network_request_after_a_blocked_stop_is_seen_without_a_tool_start() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("Stop", json!({"prompt_id":"turn-a"})), AgentState::YourTurn);
+    run.clock.advance(6_500);
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+}
+
+/// The same when the tool-start hook arrives after the notification.
+#[test]
+fn a_network_request_is_seen_when_the_tool_start_is_late() {
+    let mut run = Run::new();
+    assert_eq!(run.hook("Stop", json!({"prompt_id":"turn-a"})), AgentState::YourTurn);
+    run.clock.advance(6_500);
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+    assert_eq!(run.tool("PreToolUse", "Bash", "tool-a"), AgentState::NeedsYou, "the tool start must not answer it");
+}

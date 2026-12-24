@@ -18,7 +18,7 @@ use crate::dedup::Dedup;
 use crate::fsx::{self, Fsx};
 use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
-use crate::process::{may_be_claude, ProcInfo, ProcessTracker};
+use crate::process::{may_be_claude, same_process_start, ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
 use crate::statusline::map_statusline;
 use crate::tailer::{tail_step, Start, TailState, BACKFILL_BYTES};
@@ -317,12 +317,12 @@ impl ClaudeCore {
         // a session listed). Only a program that cannot be a Claude is left out.
         self.registry.set_other_programs(procs.iter().flatten().filter(|p| !may_be_claude(&p.exe)).map(|p| p.pid).collect());
 
-        // A pid is dead when it is ABSENT from the snapshot or runs a program that cannot be a Claude (reused after a
-        // crash). A pid that is present with a different start string (the time zone changed, or the scanner formats
-        // the start differently) is no evidence either way: unknown, so alive. The start string is deliberately not
-        // compared here.
-        let alive = |pid: u32, _start: &str| match &procs {
-            Some(list) => list.iter().any(|p| p.pid == pid && may_be_claude(&p.exe)),
+        // A pid is dead when it is ABSENT from the snapshot, runs a program that cannot be a Claude, or has
+        // a different process start. A time-zone shift is not a different start; same_process_start knows that shape.
+        // A missing start says nothing: older registry entries did not always carry one.
+        let alive = |pid: u32, start: &str| match &procs {
+            Some(list) => list.iter().any(|p| p.pid == pid && may_be_claude(&p.exe)
+                && (start.is_empty() || p.start.is_empty() || same_process_start(start, &p.start))),
             None => true,
         };
         let reg = {

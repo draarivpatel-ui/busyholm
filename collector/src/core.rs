@@ -7,6 +7,9 @@ use busyholm_contracts::{AgentEvent,Ledger,Snapshot,Moment,Validate,
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
+// A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
+// still be a copy of a request that was just answered; after that it is the only sign of a request no hook names.
+const NETWORK_NOTIFICATION_MS:u64=2000;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
@@ -40,7 +43,7 @@ impl Instance {
     }
     fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
-        if let Some(gone)=self.gone_at {deadlines.push((gone.max(self.last_signal)+60000,None));}
+        if let Some(gone)=self.gone_at {if !child_waiting {deadlines.push((gone.max(self.last_signal)+60000,None));}}
         match self.view.state {
             S::Working=> {
                 if self.codex_open {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
@@ -89,6 +92,8 @@ pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
     completed:BTreeMap<(String,String,String),u64>, answered:BTreeMap<(String,String,String),u64>,
+    /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
+    ended:BTreeMap<String,u64>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
     /// What the installer last reported for each tool (`set_hooks`), also before the connector exists.
@@ -103,7 +108,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -213,7 +218,7 @@ impl Collector {
             if id==e.instance {return Ok(());}
             up=self.instances.get(&id).and_then(|i|i.view.parent.clone());
         }
-        if !self.instances.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
+        if !self.instances.contains_key(parent)&&!self.ended.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.view.parent=Some(parent.clone());i.view.turn_id=None;
         if e.session_id.is_some() {i.view.session_id=e.session_id.clone();}
@@ -238,10 +243,21 @@ impl Collector {
         })
     }
     fn remove(&mut self,id:&str) {
-        let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)
+        // The question lives with the helper that waits for the person: an explicit helper can outlive a normal end
+        // above it; a restored child of the same session cannot, and the helper's own end always removes it.
+        let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
+            let explicit=i.view.parent.as_deref()==Some(id);
             // A restored alert of a subagent knows its session, not its parent.
-            ||i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id)).map(|(id,_)|id.clone()).collect();
-        self.instances.remove(id);for child in children {self.remove(&child);}self.dirty=true;
+            let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
+            (explicit||same_session).then_some((child.clone(),explicit))
+        }).collect();
+        self.ended.insert(id.to_string(),self.clock.monotonic_ms());
+        self.instances.remove(id);
+        for (child,explicit) in children {
+            let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
+            if !(explicit&&waits) {self.remove(&child);}
+        }
+        self.dirty=true;
     }
     fn advance(&mut self) {
         let now=self.clock.monotonic_ms();let wall=self.clock.now_ms();
@@ -268,6 +284,8 @@ impl Collector {
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
+        self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
+        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -296,7 +314,7 @@ impl Collector {
         // A leftover of a session that was never shown: nothing to end.
         if new&&e.kind==E::SessionEnd&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
         if let Some(parent)=&e.parent {
-            if !self.instances.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
+            if !self.instances.contains_key(parent)&&!self.ended.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
         }
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).
@@ -373,7 +391,7 @@ impl Collector {
         let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
         if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
             &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&e.detail.as_ref().map_or(true,|d|d.notification.is_none()))
-                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none()))) {
+                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none())||mono.saturating_sub(i.state_at)>=NETWORK_NOTIFICATION_MS)) {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
         }

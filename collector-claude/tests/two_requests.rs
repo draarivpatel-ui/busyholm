@@ -196,7 +196,7 @@ fn closing_one_of_two_terminals_with_the_same_session_keeps_the_alert() {
     let mut run = Run::new();
     let other = run.scratch.path().join("sessions/41002.json");
     std::fs::write(&other, json!({"pid":41002,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
-    let running = |run: &mut Run, pids: &[u32]| run.adapter.core_mut().set_processes(pids.iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: "a".into(), exe: "/home/x/.local/share/claude/versions/2.1".into() }).collect());
+    let running = |run: &mut Run, pids: &[u32]| run.adapter.core_mut().set_processes(pids.iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: if *p == 41001 { "a" } else { "b" }.into(), exe: "/home/x/.local/share/claude/versions/2.1".into() }).collect());
     running(&mut run, &[41001, 41002]);
     run.poll();
     run.tool("PreToolUse", "Bash", "tool-a");
@@ -221,7 +221,7 @@ fn closing_one_of_two_terminals_keeps_the_alert_for_every_kind_of_install() {
         let mut run = Run::new();
         let other = run.scratch.path().join("sessions/41002.json");
         std::fs::write(&other, json!({"pid":41002,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
-        run.adapter.core_mut().set_processes([41001, 41002].iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: "a".into(), exe: exe.into() }).collect());
+        run.adapter.core_mut().set_processes([41001, 41002].iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: if *p == 41001 { "a" } else { "b" }.into(), exe: exe.into() }).collect());
         run.poll();
         run.tool("PreToolUse", "Bash", "tool-a");
         run.asks("Bash");
@@ -280,4 +280,24 @@ fn a_reused_pid_ends_the_alert_of_a_crashed_claude() {
         }
         assert!(run.collector.snapshot().agents.is_empty(), "{exe} is gone");
     }
+}
+
+/// A crashed npm install can leave its registry file behind. If its pid now runs an unrelated node program,
+/// the new start time shows it is not the Claude that asked.
+#[test]
+fn a_reused_node_pid_does_not_keep_the_alert() {
+    let process = |start: &str, exe: &str| collector_claude::process::ProcInfo { pid: 41001, start: start.into(), exe: exe.into() };
+    let mut run = Run::new();
+    run.adapter.core_mut().set_processes(vec![process("a", "/opt/homebrew/Caskroom/claude-code/2.1/claude")]);
+    run.poll();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+    run.adapter.core_mut().set_processes(vec![process("b", "/usr/bin/node")]);
+    for _ in 0..10 {
+        let events = run.adapter.poll(&run.ctx).unwrap();
+        run.take(events);
+        run.collector.tick();
+        run.clock.advance(1_000);
+    }
+    assert!(run.collector.snapshot().agents.is_empty(), "the pid was reused");
 }

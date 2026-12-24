@@ -160,7 +160,11 @@ impl Dedup {
                     st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
                 }
                 // Without a turn id only its own time tells such a copy from the real end.
-                if ev.source == EventSource::Log && st.reopened.is_some_and(|at| ev.et.is_some_and(|et| et < at)) {
+                let after_request = match (st.reopened, ev.et) {
+                    (Some(at), Some(et)) if ev.source == EventSource::Log => Some(et >= at),
+                    _ => None,
+                };
+                if after_request == Some(false) {
                     self.stats.turn_dupes += 1;
                     return false;
                 }
@@ -178,7 +182,7 @@ impl Dedup {
                 }
                 if let Some((last_id, last_src, last_t, generation)) = &st.last_end {
                     let unkeyed = last_id.is_none() || id.is_none();
-                    if *generation == st.turn_generation && unkeyed && *last_src != ev.source
+                    if *generation == st.turn_generation && unkeyed && *last_src != ev.source && after_request.is_none()
                         && now.abs_diff(*last_t) <= UNKEYED_WINDOW_MS && !hook_after_log {
                         self.stats.turn_dupes += 1;
                         return false;

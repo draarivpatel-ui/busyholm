@@ -35,7 +35,7 @@ impl Instance {
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
         if state!=S::Idle {self.silent_turn=None;}
     }
-    fn deadline(&self)->Option<(u64,Option<S>)> {
+    fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
         if let Some(gone)=self.gone_at {deadlines.push((gone.max(self.last_signal)+60000,None));}
         match self.view.state {
@@ -48,9 +48,12 @@ impl Instance {
         }
         // Pending alerts need positive evidence that the session disappeared.
         // A limited state needs a good signal, never a clock-only recovery.
+        // A quiet session whose child still waits (or is limited) is not removed either: remove() takes every
+        // child with it, also one in needs_you, and its alert would be lost (review: a waiting Codex subagent
+        // disappeared after 30 minutes of a silent main session).
         if !matches!(self.view.state,S::NeedsYou|S::Limited) {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
-            else {deadlines.push((self.last_signal+QUIET,None));}
+            else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
         deadlines.into_iter().min_by_key(|x|x.0)
     }
@@ -214,6 +217,11 @@ impl Collector {
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
+    /// A child of `id` (the way `remove` sees children) still waits for an answer or is limited.
+    fn child_waiting(&self,id:&str)->bool {
+        self.instances.iter().any(|(cid,i)|cid!=id&&matches!(i.view.state,S::NeedsYou|S::Limited)
+            &&(i.view.parent.as_deref()==Some(id)||i.restored&&i.view.session_id.as_deref()==Some(id)))
+    }
     fn remove(&mut self,id:&str) {
         let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)
             // A restored alert of a subagent knows its session, not its parent.
@@ -223,7 +231,7 @@ impl Collector {
     fn advance(&mut self) {
         let now=self.clock.monotonic_ms();let wall=self.clock.now_ms();
         loop {
-            let due=self.instances.iter().filter_map(|(id,i)|i.deadline().map(|(t,s)|(t,id.clone(),s))).filter(|(t,_,_)|*t<=now).min_by_key(|(t,_,_)|*t);
+            let due=self.instances.iter().filter_map(|(id,i)|i.deadline(self.child_waiting(id)).map(|(t,s)|(t,id.clone(),s))).filter(|(t,_,_)|*t<=now).min_by_key(|(t,_,_)|*t);
             let boundary=due.as_ref().map_or(now,|(t,_,_)|(*t).max(self.last_accounted));
             if boundary>self.last_accounted {
                 let working:BTreeSet<_>=self.instances.values().filter(|i|i.view.state==S::Working&&i.view.parent.is_none()&&!i.placeholder).map(|i|i.view.tool).collect();
@@ -536,7 +544,7 @@ impl Collector {
     pub fn next_wake_ms(&self)->u64 {
         let mono=self.clock.monotonic_ms();let wall=self.clock.now_ms();let mut due=Vec::new();
         if self.dirty {due.push(self.last_snapshot.map_or(mono,|last|last+250));}
-        for i in self.instances.values(){if let Some((at,_))=i.deadline(){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
+        for (id,i) in self.instances.iter(){if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
         for ev in self.evidence.values() {for c in &ev.candidates {due.push(c+HOOK_GRACE_MS+1);}}
         if let Some(at)=self.usage.next_stale_at(wall){due.push(mono+at.saturating_sub(wall));}
         due.into_iter().min().map_or(30000,|at|at.saturating_sub(mono).min(30000))

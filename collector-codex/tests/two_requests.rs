@@ -126,3 +126,20 @@ fn probe_codex_approved_long_command() {
     for _ in 0..10 { run.clock.advance(60_000); run.core.tick(); }
     println!("PROBE codex approved, command runs 10 min: {:?}", run.state("main"));
 }
+
+/// A waiting subagent must not be lost when its main session is quiet: the silence deadline removed the main
+/// session and `remove` took every child with it, also one in needs_you (review finding 1).
+#[test]
+fn a_waiting_subagent_survives_a_quiet_main_session() {
+    let mut run = Run::new();
+    run.hook("SubagentStart", json!({"agent_id": "child-1"}));
+    run.hook("PermissionRequest", json!({"agent_id": "child-1", "tool_name": "Bash"}));
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou);
+    // The main session sends nothing while it waits for its subagent.
+    for _ in 0..40 { run.clock.advance(60_000); run.core.tick(); }
+    let snapshot = run.core.snapshot();
+    assert_eq!(snapshot.attention.needs_you, 1, "the subagent's alert survives 40 minutes of silence");
+    assert_eq!(snapshot.agents.len(), 2, "neither the main session nor its subagent is dropped");
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou);
+}
+

@@ -142,6 +142,10 @@ impl ClaudeCore {
 
     /// `call` is the tool call that a hook is about.
     fn admit(&mut self, mut ev: PendingEvent, call: Option<Call>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
+        // The hook of one of several terminals with this session: the registry tells when the last one is gone.
+        if ev.kind == EventKind::SessionEnd && ev.source == EventSource::Hook && self.registry.open_in(&ev.instance) > 1 {
+            return;
+        }
         // A notification is a request of its own only when it is not a late copy.
         let copy = matches!(ev.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer) && call.is_none();
         if !copy {

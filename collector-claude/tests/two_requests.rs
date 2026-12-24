@@ -189,3 +189,27 @@ fn a_network_request_right_after_an_answered_one_is_seen() {
     assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
     assert_eq!(run.tool("PostToolUse", "Bash", "tool-a"), AgentState::Working);
 }
+
+/// `claude --resume` can open one session in two terminals.
+#[test]
+fn closing_one_of_two_terminals_with_the_same_session_keeps_the_alert() {
+    let mut run = Run::new();
+    let other = run.scratch.path().join("sessions/41002.json");
+    std::fs::write(&other, json!({"pid":41002,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
+    let running = |run: &mut Run, pids: &[u32]| run.adapter.core_mut().set_processes(pids.iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: "a".into(), exe: "/home/x/.local/share/claude/versions/2.1".into() }).collect());
+    running(&mut run, &[41001, 41002]);
+    run.poll();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.asks("Bash");
+    assert_eq!(run.hook("SessionEnd", json!({"reason":"prompt_input_exit"})), AgentState::NeedsYou, "the hook of the other terminal");
+    std::fs::remove_file(&other).unwrap();
+    running(&mut run, &[41001]);
+    assert_eq!(run.poll(), AgentState::NeedsYou, "its registry entry");
+    for _ in 0..90 { run.poll(); }
+    assert_eq!(run.state(), AgentState::NeedsYou, "its process");
+    // The last one ends the session.
+    let body = json!({"hook_event_name":"SessionEnd","session_id":"synthetic-session"}).to_string();
+    let events = run.adapter.map_hook(body.as_bytes(), &run.ctx).unwrap();
+    run.take(events);
+    assert!(run.collector.snapshot().agents.is_empty());
+}

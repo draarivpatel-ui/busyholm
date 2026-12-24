@@ -126,6 +126,8 @@ struct Tracked {
     account: Option<String>,
     status: RegStatus,
     ended: bool,
+    /// Its file was there at the last scan.
+    listed: bool,
 }
 
 #[derive(Default)]
@@ -157,6 +159,11 @@ impl RegistryTracker {
     /// The start string the registry holds for a running (not ended) tracked pid.
     pub fn proc_start_of(&self, pid: u32) -> Option<&str> {
         self.tracked.get(&pid).filter(|t| !t.ended).map(|t| t.proc_start.as_str())
+    }
+
+    /// How many running processes have this session open (`claude --resume` in a second terminal).
+    pub fn open_in(&self, instance: &InstanceId) -> usize {
+        self.tracked.values().filter(|t| !t.ended && t.listed && &t.instance == instance).count()
     }
 
     fn end(&self, env: &Env, t: &Tracked, reason: EndReason) -> PendingEvent {
@@ -223,7 +230,7 @@ impl RegistryTracker {
                         // A crash leftover found at startup: not a session.
                         self.tracked.insert(
                             e.pid,
-                            Tracked { proc_start: e.proc_start.clone(), instance, host: e.host, account, status: e.status, ended: true },
+                            Tracked { proc_start: e.proc_start.clone(), instance, host: e.host, account, status: e.status, ended: true, listed: true },
                         );
                         continue;
                     }
@@ -237,10 +244,14 @@ impl RegistryTracker {
                     status_events(env, e, RegStatus::Starting, &instance, e.host, &account, &mut out);
                     self.tracked.insert(
                         e.pid,
-                        Tracked { proc_start: e.proc_start.clone(), instance, host: e.host, account, status: e.status, ended: false },
+                        Tracked { proc_start: e.proc_start.clone(), instance, host: e.host, account, status: e.status, ended: false, listed: true },
                     );
                 }
             }
+        }
+
+        for (pid, t) in &mut self.tracked {
+            t.listed = present.contains(pid);
         }
 
         // Files that disappeared: a clean end once the process is gone too.
@@ -258,6 +269,8 @@ impl RegistryTracker {
                 out.events.push(ev);
             }
         }
+        // The session goes on in another terminal.
+        out.events.retain(|e| e.kind != EventKind::SessionEnd || self.open_in(&e.instance) == 0);
         out
     }
 }

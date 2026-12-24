@@ -95,7 +95,9 @@ impl ProcessTracker {
         let mut vanished: Vec<(u32, String)> = self.known.keys().filter(|k| !seen.contains(*k)).cloned().collect();
         vanished.sort();
         for key in vanished {
-            if let Some(inst) = self.known.remove(&key) {
+            let Some(inst) = self.known.remove(&key) else { continue };
+            // The session may still be open in another terminal.
+            if !self.known.values().any(|other| *other == inst) {
                 events.push(ev(EventKind::ProcessDown, Confidence::Exact, &inst, Host::Other));
             }
         }

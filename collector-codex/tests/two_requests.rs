@@ -92,40 +92,6 @@ fn a_request_inside_a_subagent_is_the_subagents() {
     run.hook("SubagentStop", json!({"agent_id": "child-2"}));
     assert_eq!(run.core.snapshot().attention.needs_you, 0);
 }
-#[test]
-fn probe_killed_codex() {
-    let mut run = Run::new();
-    run.tool("PreToolUse", "a");
-    run.asks();
-    for _ in 0..72 { run.clock.advance(3_600_000); run.core.tick(); }
-    println!("PROBE killed codex after 3 days: {:?}", run.state("main"));
-    // the same folder, a new session
-    let mut other = Collector::new(run.clock.clone(), 1);
-    other.restore_pending(run.core.pending_alerts()).unwrap();
-    for _ in 0..72 { run.clock.advance(3_600_000); other.tick(); }
-    println!("PROBE restored after 3 more days: {:?}", other.snapshot().attention);
-}
-#[test]
-fn probe_codex_failed_and_silence() {
-    let mut run = Run::new();
-    // 20 minutes command, then permission
-    run.tool("PreToolUse", "a");
-    for _ in 0..25 { run.clock.advance(60_000); run.core.tick(); }
-    println!("PROBE codex silent 25 min {:?}", run.state("main"));
-    run.tool("PostToolUse", "a");
-    println!("PROBE codex tool end {:?}", run.state("main"));
-    run.tool("PreToolUse", "b");
-    println!("PROBE codex asks {:?}", run.asks());
-    println!("PROBE interrupt {:?}", run.hook("Interrupt", json!({"turn_id":"turn-1"})));
-}
-#[test]
-fn probe_codex_approved_long_command() {
-    let mut run = Run::new();
-    run.tool("PreToolUse", "a");
-    run.asks();
-    for _ in 0..10 { run.clock.advance(60_000); run.core.tick(); }
-    println!("PROBE codex approved, command runs 10 min: {:?}", run.state("main"));
-}
 
 /// A waiting subagent must not be lost when its main session is quiet: the silence deadline removed the main
 /// session and `remove` took every child with it, also one in needs_you (review finding 1).

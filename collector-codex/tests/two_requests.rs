@@ -74,3 +74,21 @@ fn a_refused_call_does_not_hold_the_alert() {
     run.tool("PreToolUse", "d");
     assert_eq!(run.tool("PostToolUse", "d"), AgentState::Working);
 }
+
+#[test]
+fn a_request_inside_a_subagent_is_the_subagents() {
+    let mut run = Run::new();
+    for agent in ["child-1", "child-2"] { run.hook("SubagentStart", json!({"agent_id": agent})); }
+    run.clock.advance(3_000);
+    for agent in ["child-1", "child-2"] {
+        run.hook("PreToolUse", json!({"agent_id": agent, "tool_name": "Bash", "tool_use_id": agent}));
+        run.hook("PermissionRequest", json!({"agent_id": agent, "tool_name": "Bash"}));
+    }
+    assert_eq!(run.core.snapshot().attention.needs_you, 2);
+    assert_ne!(run.state("main"), AgentState::NeedsYou);
+    run.hook("PostToolUse", json!({"agent_id": "child-1", "tool_name": "Bash", "tool_use_id": "child-1"}));
+    assert_eq!((run.state("child-1"), run.state("child-2")), (AgentState::Working, AgentState::NeedsYou));
+    // One that is stopped while it waits takes its alert with it.
+    run.hook("SubagentStop", json!({"agent_id": "child-2"}));
+    assert_eq!(run.core.snapshot().attention.needs_you, 0);
+}

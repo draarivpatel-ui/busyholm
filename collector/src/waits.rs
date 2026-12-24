@@ -3,7 +3,9 @@
 //! A `PermissionRequest` hook of Claude Code or Codex names the tool but not the call, so the collector cannot tell
 //! whose request a tool result answers. An adapter passes its events through `Waits::observe`: a result that leaves
 //! another request open goes on as activity (`heartbeat`), and the one that closes the last of several requests as
-//! an `answered` without an id. With a single request nothing changes.
+//! an `answered` without an id. With a single request a call that never gets a result (refused, or blocked before
+//! it ran) still holds the alert: its later tool results go on as activity until the transcript, the registry or
+//! the end of the turn says the call is over (see DECISIONS.md, "Several requests at once").
 //!
 //! Only salted ids and hashes of tool names are kept, and only until the turn is over.
 use std::{collections::{HashMap,hash_map::DefaultHasher},hash::{Hash,Hasher}};

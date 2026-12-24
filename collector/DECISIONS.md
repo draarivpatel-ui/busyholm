@@ -134,3 +134,9 @@ A `PermissionRequest` hook names the tool, not the call, so with parallel tool c
 `collector::Waits` (`src/waits.rs`), used by the adapters, counts per agent: a request stays open while a call of its tool
 that can own it is still running. If two calls of one tool run and only one asked, the alert can stay until the other one
 ends or the agent's own state says it goes on. A late alert is better than an agent that waits unseen.
+
+A call that never gets a result holds the alert too (review of pro-busyholm-2, finding 5): a refused Bash call sends no
+result hook, and a call blocked by a deny rule or another `PreToolUse` hook never runs, so its request stays open and
+later, unrelated tool results go on as activity. For Claude Code the transcript's error result ends the call, and the
+registry's waiting to busy heals it as well (with a transcript both heal, also for a subagent); only when neither is
+there does the alert stay until the turn ends. No redesign: the alert errs on the side of telling you.

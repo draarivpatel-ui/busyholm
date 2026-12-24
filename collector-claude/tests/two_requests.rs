@@ -258,3 +258,26 @@ fn a_leftover_file_whose_pid_was_reused_does_not_keep_the_session() {
     }
     assert!(run.collector.snapshot().agents.is_empty(), "the leftover file does not bring the session back");
 }
+
+/// The only terminal crashed and its pid runs a shell now. Homebrew and npm installs too: nothing else ends them.
+#[test]
+fn a_reused_pid_ends_the_alert_of_a_crashed_claude() {
+    let running = |exe: &str| vec![collector_claude::process::ProcInfo { pid: 41001, start: "a".into(), exe: exe.into() }];
+    for exe in ["/opt/homebrew/Caskroom/claude-code/2.1/claude", "/usr/bin/nodejs"] {
+        let mut run = Run::new();
+        run.adapter.core_mut().set_processes(running(exe));
+        run.poll();
+        run.tool("PreToolUse", "Bash", "tool-a");
+        assert_eq!(run.asks("Bash"), AgentState::NeedsYou, "{exe}");
+        for _ in 0..90 { run.poll(); }
+        assert_eq!(run.state(), AgentState::NeedsYou, "{exe} still runs");
+        run.adapter.core_mut().set_processes(running("/usr/bin/zsh"));
+        for _ in 0..10 {
+            let events = run.adapter.poll(&run.ctx).unwrap();
+            run.take(events);
+            run.collector.tick();
+            run.clock.advance(1_000);
+        }
+        assert!(run.collector.snapshot().agents.is_empty(), "{exe} is gone");
+    }
+}

@@ -102,3 +102,11 @@ test('island progress: current build, tier, and what today added', () => {
   assert.equal(p.tier, 'Hamlet');
   assert.equal(M.todayText(p.today), 'Today +6 planks');
 });
+
+test('a main agent waits when a helper of its helper waits', () => {
+  const agent = (id, parent, state, since) => ({ id, parent, state, since, tool: 'claude', ordinal: 1, reason: state === 'needs_you' ? 'permission' : null, confidence: 'exact' });
+  const agents = [agent('m', null, 'working', 1), agent('h', 'm', 'working', 2), agent('g', 'h', 'needs_you', 3)];
+  assert.deepEqual(M.sortAgents(agents).map((a) => [a.id, a.state, a.since]), [['m', 'needs_you', 3]]);
+  // The main agent is not listed: the one that waits stands for itself.
+  assert.deepEqual(M.sortAgents(agents.slice(1)).map((a) => a.id), ['g']);
+});

@@ -317,11 +317,12 @@ impl ClaudeCore {
         // a session listed). Only a program that cannot be a Claude is left out.
         self.registry.set_other_programs(procs.iter().flatten().filter(|p| !may_be_claude(&p.exe)).map(|p| p.pid).collect());
 
-        // Only a pid that is ABSENT from the snapshot is dead. A pid that is present with a different start string
-        // (the time zone changed, or the scanner formats the start differently) is no evidence either way: unknown,
-        // so alive. The start string is deliberately not compared here.
+        // A pid is dead when it is ABSENT from the snapshot or runs a program that cannot be a Claude (reused after a
+        // crash). A pid that is present with a different start string (the time zone changed, or the scanner formats
+        // the start differently) is no evidence either way: unknown, so alive. The start string is deliberately not
+        // compared here.
         let alive = |pid: u32, _start: &str| match &procs {
-            Some(list) => list.iter().any(|p| p.pid == pid),
+            Some(list) => list.iter().any(|p| p.pid == pid && may_be_claude(&p.exe)),
             None => true,
         };
         let reg = {

@@ -19,6 +19,8 @@ struct Instance {
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
+    /// A tool started although the turn had ended.
+    went_on:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
     /// observation that is not newer than this cannot answer it (review r1 H3).
     alert_at:u64,
@@ -34,6 +36,7 @@ impl Instance {
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
         if state!=S::Idle {self.silent_turn=None;}
+        self.went_on=false;
     }
     fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
@@ -122,7 +125,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,went_on:false,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -217,10 +220,22 @@ impl Collector {
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
-    /// A child of `id` (the way `remove` sees children) still waits for an answer or is limited.
+    /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
+    /// is limited.
     fn child_waiting(&self,id:&str)->bool {
-        self.instances.iter().any(|(cid,i)|cid!=id&&matches!(i.view.state,S::NeedsYou|S::Limited)
-            &&(i.view.parent.as_deref()==Some(id)||i.restored&&i.view.session_id.as_deref()==Some(id)))
+        self.instances.iter().filter(|(cid,i)|*cid!=id&&matches!(i.view.state,S::NeedsYou|S::Limited)).any(|(_,i)| {
+            // A restored alert of a subagent knows its session, not its parent.
+            if i.restored&&i.view.session_id.as_deref()==Some(id) {return true;}
+            let mut up=i.view.parent.as_deref();
+            for _ in 0..64 {
+                match up {
+                    Some(parent) if parent==id=>return true,
+                    Some(parent)=>up=self.instances.get(parent).and_then(|p|p.view.parent.as_deref()),
+                    None=>return false,
+                }
+            }
+            false
+        })
     }
     fn remove(&mut self,id:&str) {
         let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)
@@ -358,10 +373,14 @@ impl Collector {
         let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
         if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
             &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&e.detail.as_ref().map_or(true,|d|d.notification.is_none()))
-                ||asks&&e.detail.as_ref().map_or(true,|d|d.notification.is_none())) {
+                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none()))) {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
         }
+        // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there
+        // is more, but a request that only a notification tells about (network access) is no late copy then.
+        if i.view.state==S::YourTurn&&e.kind==E::Heartbeat&&matches!(e.source,EventSource::Hook|EventSource::Plugin)
+            &&e.detail.as_ref().map_or(true,|d|d.notification.is_none()) {i.went_on=true;}
         match e.kind {
             E::SessionStart|E::ProcessUp=> {
                 if new&&main {self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);}

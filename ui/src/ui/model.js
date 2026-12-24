@@ -86,16 +86,21 @@ export function agentsOf(snapshot) {
 }
 
 /**
- * Main agents (not subagent helpers). A helper asks in the terminal of its main agent, so a main agent
- * with a waiting helper waits too, with the longest wait of them. A waiting helper whose main agent is
- * not listed stands for itself.
+ * Main agents (not subagent helpers). A helper, also a helper of a helper, asks in the terminal of its main
+ * agent, so a main agent with a waiting helper waits too, with the longest wait of them. A waiting helper
+ * whose main agent is not listed stands for itself.
  */
 function mainAgents(agents) {
-  const listed = new Set(agents.map((a) => a.id));
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const mainOf = (a) => {
+    for (let up = a, i = 0; up && i < 64; up = byId.get(up.parent), i += 1) if (!up.parent) return up.id;
+    return null;
+  };
+  const main = new Map(agents.map((a) => [a.id, mainOf(a)]));
   return agents
-    .filter((a) => !a.parent || (a.state === "needs_you" && !listed.has(a.parent)))
+    .filter((a) => !a.parent || (a.state === "needs_you" && main.get(a.id) === null))
     .map((a) => {
-      const waits = [a, ...helpersOf(agents, a.id)].filter((x) => x.state === "needs_you").sort((x, y) => x.since - y.since)[0];
+      const waits = agents.filter((x) => x === a || main.get(x.id) === a.id).filter((x) => x.state === "needs_you").sort((x, y) => x.since - y.since)[0];
       return waits ? { ...a, state: waits.state, reason: waits.reason, since: waits.since, confidence: waits.confidence } : a;
     });
 }

@@ -120,6 +120,17 @@ fn a_request_after_a_blocked_stop_is_seen() {
     assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::YourTurn, "a late copy");
 }
 
+/// A request for network access has no hook of its own, only the notification. After a blocked stop a tool that
+/// started shows that the agent went on, so the notification is no late copy.
+#[test]
+fn a_network_request_after_a_blocked_stop_is_seen() {
+    let mut run = Run::new();
+    run.hook("Stop", json!({"prompt_id":"turn-a"}));
+    assert_eq!(run.tool("PreToolUse", "Bash", "tool-a"), AgentState::YourTurn);
+    run.clock.advance(6_500);
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+}
+
 /// Any other notification must not reopen a turn that 90 s of silence ended (review finding 7: an
 /// `auth_success` notification turned a silent turn back to working; main stays at your turn).
 #[test]

@@ -50,7 +50,7 @@ pub fn may_be_claude(exe: &str) -> bool {
     let norm = exe.replace('\\', "/");
     let name = norm.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    match_claude_process(exe).is_some() || name.is_empty() || name.starts_with("claude") || matches!(name, "node" | "bun" | "deno")
+    match_claude_process(exe).is_some() || name.is_empty() || name.starts_with("claude") || matches!(name, "node" | "nodejs" | "bun" | "deno")
 }
 
 #[derive(Debug, Default)]

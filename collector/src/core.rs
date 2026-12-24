@@ -300,6 +300,14 @@ impl Collector {
         let mut moments=Vec::new();
         // A session started before a disconnect still has the hooks loaded; they no longer raise alerts.
         let hooks_gone=matches!(self.told.get(&e.agent),Some(HooksStatus::Missing|HooksStatus::Unsupported));
+        // A hook inside a subagent is also activity of its main session, which sends nothing while it waits for
+        // the child (review: a Codex main session showed "unknown" while its subagent worked). The parent's own
+        // state and alert are not touched.
+        if matches!(e.source,EventSource::Hook|EventSource::Plugin) {
+            if let Some(parent)=&e.parent {
+                if let Some(p)=self.instances.get_mut(parent) {p.last_signal=mono;p.last_activity=mono;}
+            }
+        }
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}

@@ -143,3 +143,18 @@ fn a_waiting_subagent_survives_a_quiet_main_session() {
     assert_eq!(run.state("child-1"), AgentState::NeedsYou);
 }
 
+/// A hook of a subagent is also activity of its main session, which sends nothing while the child works
+/// (review finding 2: the main session showed "unknown" from about minute 20).
+#[test]
+fn a_working_subagent_keeps_its_main_session_working() {
+    let mut run = Run::new();
+    run.hook("SubagentStart", json!({"agent_id": "child-1"}));
+    // The subagent works for 45 minutes; the main session sends nothing of its own.
+    for _ in 0..45 {
+        run.clock.advance(60_000);
+        run.hook("PreToolUse", json!({"agent_id": "child-1", "tool_name": "Bash", "tool_use_id": "call-1"}));
+    }
+    let id = run.ctx.instance(Tool::Codex, "main");
+    let main = run.core.snapshot().agents.iter().find(|a| a.id == id).map(|a| a.state);
+    assert_eq!(main, Some(AgentState::Working), "the child's hooks count as the main session's activity");
+}

@@ -15,9 +15,10 @@ use crate::PendingEvent;
 /// A copy of a completed turn or an error from another source this soon is a duplicate
 /// when the turn id cannot tell the two apart.
 const UNKEYED_WINDOW_MS: u64 = 10_000;
-/// A Claude `permission_prompt` notification arrives about 6 s after the request; one this
-/// soon after an answered request is that request's late copy.
-const LATE_NOTIFICATION_MS: u64 = 10_000;
+/// A Claude `permission_prompt` notification comes after about 6 s, and not at all when the request was answered
+/// before (code.claude.com/docs/en/hooks). So only one that crosses with the answer is a late copy; any other is a
+/// request that has no hook of its own, such as a sandboxed command's network access.
+const LATE_NOTIFICATION_MS: u64 = 2_000;
 const SEEN_TURNS: usize = 32;
 const SEEN_REQUESTS: usize = 32;
 const MAX_INSTANCES: usize = 4096;

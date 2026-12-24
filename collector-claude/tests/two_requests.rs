@@ -176,3 +176,16 @@ fn the_registry_stop_and_a_new_prompt_close_all_requests() {
         assert_eq!(run.tool("PostToolUse", "Bash", "tool-c"), AgentState::Working);
     }
 }
+
+/// A sandboxed command that wants network access has no PermissionRequest hook, only the notification after 6 s.
+#[test]
+fn a_network_request_right_after_an_answered_one_is_seen() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.asks("Bash");
+    run.registry(json!({"status":"waiting","waitingFor":"permission"}));
+    assert_eq!(run.registry(json!({"status":"busy"})), AgentState::Working);
+    run.clock.advance(6_500);
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "Bash", "tool-a"), AgentState::Working);
+}

@@ -370,7 +370,7 @@ fn late_notification_for_an_answered_request_is_ignored() {
     let mut d = Dedup::new();
     let pr = hook("PermissionRequest", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW).remove(0);
     assert!(d.admit(&pr));
-    let post = hook("PostToolUse", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW + 1_000).remove(0);
+    let post = hook("PostToolUse", json!({"tool_name":"Bash","tool_use_id":"tu-1"}), NOW + 5_500).remove(0);
     assert!(d.admit(&post));
     let late = hook("Notification", json!({"notification_type":"permission_prompt"}), NOW + 6_000).remove(0);
     assert!(!d.admit(&late), "answered before the notification arrived");

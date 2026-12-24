@@ -227,7 +227,13 @@ impl RegistryTracker {
                 }
                 None => {
                     if !is_alive {
-                        // A crash leftover found at startup: not a session.
+                        // A crash leftover found at startup: not a session. An alert restored for it is over.
+                        out.events.push(
+                            Draft::new(env, EventKind::SessionEnd, EventSource::Registry, Confidence::Exact, instance.clone(), e.host)
+                                .account(account.clone())
+                                .detail(|d| d.end_reason = Some(EndReason::ProcessGone))
+                                .done(),
+                        );
                         self.tracked.insert(
                             e.pid,
                             Tracked { proc_start: e.proc_start.clone(), instance, host: e.host, account, status: e.status, ended: true, listed: true },

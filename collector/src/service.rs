@@ -11,9 +11,11 @@ pub struct ServiceConfig {
     /// How often the router is polled, in monotonic milliseconds (one wakeup per period; SPEC 6.7 allows 10/s).
     /// An adapter's file notice (`Waker`) polls earlier, at most once per `WAKE_MIN_MS`.
     pub poll_ms:u64,
+    /// When the computer started, if known (`booted_at`): no agent that waited before that still runs.
+    pub booted_at:Option<u64>,
 }
 impl ServiceConfig {
-    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000}}
+    pub fn new(data_dir:PathBuf)->Self {Self{data_dir,seed:0,router:None,poll_ms:1000,booted_at:None}}
 }
 
 /// The adapter context the service uses: the shared clock plus the per-install salt stored in the data folder.
@@ -105,7 +107,8 @@ pub fn run_service(
     roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
     let pending_path=config.data_dir.join("pending-alerts.json");
     if std::fs::symlink_metadata(&pending_path).is_ok() {
-        let loaded=private_io::read_json::<PendingAlerts>(&pending_path,256*1024).ok().and_then(|p|core.restore_pending(p).ok());
+        let loaded=private_io::read_json::<PendingAlerts>(&pending_path,256*1024).ok()
+            .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p}).and_then(|p|core.restore_pending(p).ok());
         if loaded.is_none() {quarantine(&pending_path);}
     }
     // The proof that hooks deliver survives a restart (INT-1); a bad file is set aside like the others.

@@ -15,7 +15,7 @@ pub mod stdio;
 pub use adapter::{Adapter, AdapterContext, AdapterError, IdentityHasher};
 pub use bus::{CollectorInput, CollectorOutput, EventBus, EventSender, SendError, Waker};
 pub use busyholm_contracts as contracts;
-pub use clock::{Clock, FakeClock, SystemClock};
+pub use clock::{booted_at, Clock, FakeClock, SystemClock};
 pub use core::{Collector, CoreError};
 pub use coverage::{CoverageEntry, CoverageFile};
 pub use receiver::{AdapterRouter, HookMapper, NormalizedMapper, Receiver, ReceiverCredentials, RuntimeInfo};

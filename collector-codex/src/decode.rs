@@ -214,6 +214,11 @@ fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
     ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
 }
 fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None } }
+/// The process of a thread is gone.
+pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
+    let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
+    event.detail = Some(EventDetail { end_reason: Some(EndReason::ProcessGone), ..detail() }); event
+}
 fn stopped(event: &mut AgentEvent, reason: StopReason) {
     event.detail = Some(EventDetail { stop_reason: Some(reason), ..detail() });
 }

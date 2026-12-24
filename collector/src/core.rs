@@ -215,7 +215,9 @@ impl Collector {
         self.dirty=true;Ok(())
     }
     fn remove(&mut self,id:&str) {
-        let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)).map(|(id,_)|id.clone()).collect();
+        let children:Vec<_>=self.instances.iter().filter(|(_,i)|i.view.parent.as_deref()==Some(id)
+            // A restored alert of a subagent knows its session, not its parent.
+            ||i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id)).map(|(id,_)|id.clone()).collect();
         self.instances.remove(id);for child in children {self.remove(&child);}self.dirty=true;
     }
     fn advance(&mut self) {
@@ -268,6 +270,8 @@ impl Collector {
             return Ok(self.emit(moments));
         }
         let new=!self.instances.contains_key(&e.instance);
+        // A leftover of a session that was never shown: nothing to end.
+        if new&&e.kind==E::SessionEnd&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
         if let Some(parent)=&e.parent {
             if !self.instances.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
         }
@@ -438,6 +442,7 @@ impl Collector {
         for e in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
+            if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
             if let Some(parent)=&e.parent {if !self.instances.contains_key(parent){let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}}
             self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
             let at=e.et.unwrap_or(e.t);

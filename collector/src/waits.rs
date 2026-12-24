@@ -85,6 +85,8 @@ impl Waits {
             _=>{},
         }
     }
+    /// The agents with an open request.
+    pub fn waiting(&self)->impl Iterator<Item=&String> {self.agents.iter().filter(|(_,a)|!a.asks.is_empty()).map(|(id,_)|id)}
     fn agent(&mut self,instance:&str)->&mut Agent {
         if self.agents.len()>=MAX_INSTANCES&&!self.agents.contains_key(instance) {self.agents.clear();}
         self.agents.entry(instance.to_owned()).or_default()

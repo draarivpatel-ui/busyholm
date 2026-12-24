@@ -41,7 +41,9 @@ export async function start() {
   let browser;
   try {
     const { chromium } = await loadPlaywright();
-    browser = await chromium.launch({ executablePath: findChromiumExecutable(), headless: true });
+    // Without a path, Playwright looks for an installed Chrome in the usual place of the system.
+    const executablePath = findChromiumExecutable();
+    browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }), headless: true });
   } catch (error) {
     server.close();
     throw error;

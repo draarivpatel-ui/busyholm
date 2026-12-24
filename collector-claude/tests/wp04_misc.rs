@@ -286,6 +286,17 @@ fn log_records_never_raise_needs_you_alerts() {
     assert!(ev.iter().all(|e| !matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)));
 }
 
+/// JavaScript cuts a text between the two halves of an emoji and writes the rest as a lone `\\ud83c`.
+#[test]
+fn a_record_with_half_a_character_is_read() {
+    let line = |text: &str| format!(r#"{{"type":"assistant","sessionId":"s-1","timestamp":"2026-10-12T12:00:00.000Z","message":{{"id":"m","role":"assistant","content":[{{"type":"text","text":"{text}"}}],"stop_reason":"end_turn"}}}}"#);
+    for text in [r"party \ud83c", r"\uDF89 party", r"\ud83c\ud83c\udf89", r"C:\\ud83c \ud83c\n"] {
+        let mut r = TranscriptReader::new();
+        let ev = with_env(NOW, |env| r.on_line(line(text).as_bytes(), &FileRole::Main, env));
+        assert_eq!(summs(&ev), vec!["turn_end/log/exact;stop=end_turn"], "{text}");
+    }
+}
+
 #[test]
 fn garbage_lines_are_counted_not_fatal() {
     let mut r = TranscriptReader::new();

@@ -54,6 +54,8 @@ struct Inst {
     seen_end_turns: VecDeque<String>,
     last_end: Option<(Option<String>, EventSource, u64, u64)>,
     last_terminal: Option<(EventKind, EventSource, u64, u64)>,
+    /// A hook asked after the end of this turn: the stop was blocked, and the next Stop hook is the real one.
+    reopened: bool,
     reqs: Vec<Req>,
     answered_requests: VecDeque<String>,
 }
@@ -141,6 +143,7 @@ impl Dedup {
                     _ => !st.open_turn,
                 };
                 if new_turn {
+                    st.reopened = false;
                     st.turn_generation = st.turn_generation.wrapping_add(1);
                     st.current_turn = ev.turn_id.clone();
                 } else if st.current_turn.is_none() {
@@ -152,6 +155,10 @@ impl Dedup {
             }
             EventKind::TurnEnd => {
                 let id = ev.turn_id.clone();
+                // Only a hook: the transcript can still bring a late copy of the blocked stop.
+                if ev.source == EventSource::Hook && std::mem::take(&mut st.reopened) {
+                    st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
+                }
                 // The Stop hook after the transcript's copy of the same turn still goes out: the collector may
                 // have refused that copy (a hook spoke moments before), and its own completion dedup keeps a
                 // turn it already counted from counting twice.
@@ -234,6 +241,9 @@ impl Dedup {
                         *r = Req { kind, id: ev.request_id.clone(), answered_at: None, inferred };
                     }
                     None => st.reqs.push(Req { kind, id: ev.request_id.clone(), answered_at: None, inferred }),
+                }
+                if ev.source == EventSource::Hook && st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation) {
+                    st.reopened = true;
                 }
                 st.open_turn = true;
             }

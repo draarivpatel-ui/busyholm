@@ -497,6 +497,16 @@ fn process_start_strings_know_a_timezone_shift_from_a_reused_pid() {
     assert!(!same_process_start("a", "b"));
 }
 
+/// `ps` prints the date in the language of the user. The time of day is the same everywhere.
+#[test]
+fn process_start_strings_of_another_language_are_the_same_start() {
+    let start = "Mon Oct 12 11:50:07 2026";
+    for other in ["Mon 12 Oct 11:50:07 2026", "Mo. 12 Okt. 11:50:07 2026", "月 10/12 11:50:07 2026", "Mon 12 Oct 13:20:07 2026"] {
+        assert!(same_process_start(other, start), "{other}");
+        assert!(!same_process_start(other, "Mon Oct 12 11:50:08 2026"), "{other}: another second is another process");
+    }
+}
+
 #[test]
 fn process_tracker_reports_up_and_down_and_retires_ghosts() {
     let mut t = ProcessTracker::new();

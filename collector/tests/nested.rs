@@ -1,4 +1,5 @@
 //! A subagent can have subagents. One that waits keeps everybody above it.
+use collector::contracts::agent_event::EventSource;
 use collector::contracts::snapshot::AgentState;
 use collector::contracts::AgentEvent;
 use collector::{Collector, FakeClock};
@@ -29,8 +30,9 @@ fn a_waiting_grandchild_survives_a_quiet_main_session() {
     assert_eq!(snapshot.agents.len(), 3, "its parent and its main session stay with it");
 }
 
+/// Helpers run inside the process of their main session, so nobody can answer when that one is gone.
 #[test]
-fn a_waiting_child_survives_a_finished_main_session() {
+fn a_waiting_child_ends_with_its_main_session() {
     let clock = Arc::new(FakeClock::new(NOW));
     let mut collector = Collector::new(clock.clone(), 17);
     for e in [
@@ -39,13 +41,11 @@ fn a_waiting_child_survives_a_finished_main_session() {
         event("needs_permission", 2, Some(1)),
         event("session_end", 1, None),
     ] { collector.ingest(e).unwrap(); }
-    let snapshot = collector.snapshot();
-    assert_eq!(snapshot.attention.needs_you, 1);
-    assert!(snapshot.agents.iter().any(|a| a.id == hex(2) && a.state == AgentState::NeedsYou));
+    assert!(collector.snapshot().agents.is_empty());
 }
 
 #[test]
-fn a_waiting_child_survives_its_main_process_going() {
+fn a_waiting_child_ends_with_the_process_of_its_main_session() {
     let clock = Arc::new(FakeClock::new(NOW));
     let mut collector = Collector::new(clock.clone(), 17);
     for e in [
@@ -55,9 +55,7 @@ fn a_waiting_child_survives_its_main_process_going() {
     ] { collector.ingest(e).unwrap(); }
     clock.advance(100_000);
     collector.tick();
-    let snapshot = collector.snapshot();
-    assert_eq!(snapshot.attention.needs_you, 1);
-    assert!(snapshot.agents.iter().any(|a| a.id == hex(2) && a.state == AgentState::NeedsYou));
+    assert!(collector.snapshot().agents.is_empty());
 }
 
 #[test]
@@ -74,6 +72,8 @@ fn a_waiting_grandchild_survives_a_finished_middle_helper() {
     assert_eq!(snapshot.attention.needs_you, 1);
     assert!(snapshot.agents.iter().any(|a| a.id == hex(3) && a.state == AgentState::NeedsYou));
     assert!(snapshot.agents.iter().any(|a| a.id == hex(1)), "the main session still stands above it");
+    collector.ingest(event("session_end", 1, None)).unwrap();
+    assert!(collector.snapshot().agents.is_empty(), "the end of the main session still reaches it");
 }
 
 #[test]
@@ -90,4 +90,35 @@ fn a_waiting_child_with_a_dead_process_ends_its_alert() {
     let snapshot = collector.snapshot();
     assert_eq!(snapshot.attention.needs_you, 0);
     assert!(!snapshot.agents.iter().any(|a| a.id == hex(2)), "nobody can answer a question whose process is gone");
+}
+
+/// Silence is no proof of an end: when a helper goes on after a long command, its main session is listed again.
+#[test]
+fn a_helper_that_works_after_a_long_silence_has_its_main_session() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut collector = Collector::new(clock.clone(), 17);
+    for e in [
+        event("session_start", 1, None), event("turn_start", 1, None),
+        event("session_start", 2, Some(1)), event("heartbeat", 2, Some(1)),
+    ] { collector.ingest(e).unwrap(); }
+    for _ in 0..35 { clock.advance(60_000); collector.tick(); }
+    assert!(collector.snapshot().agents.is_empty(), "removed after 30 minutes of silence");
+    collector.ingest(event("heartbeat", 2, Some(1))).unwrap();
+    let snapshot = collector.snapshot();
+    assert!(snapshot.agents.iter().any(|a| a.id == hex(1)), "the main session is listed again");
+    assert!(snapshot.agents.iter().any(|a| a.id == hex(2) && a.state == AgentState::Working));
+}
+
+/// The registry ends a killed session, then the process list says that its process is gone.
+#[test]
+fn a_process_that_goes_after_its_session_ended_does_not_bring_it_back() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut collector = Collector::new(clock.clone(), 17);
+    collector.ingest(event("session_start", 1, None)).unwrap();
+    for (kind, source) in [("session_end", EventSource::Registry), ("process_down", EventSource::Process)] {
+        let mut e = event(kind, 1, None);
+        e.source = source;
+        collector.ingest(e).unwrap();
+    }
+    assert!(collector.snapshot().agents.is_empty());
 }

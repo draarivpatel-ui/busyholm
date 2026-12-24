@@ -124,3 +124,14 @@ fn a_working_subagent_keeps_its_main_session_working() {
     let main = run.core.snapshot().agents.iter().find(|a| a.id == id).map(|a| a.state);
     assert_eq!(main, Some(AgentState::Working), "the child's hooks count as the main session's activity");
 }
+
+/// Another program's Stop hook blocked the stop, Codex went on and asked, and the person pressed Esc. The end has the
+/// same turn id as the blocked stop and still counts.
+#[test]
+fn an_interrupt_after_a_blocked_stop_ends_the_alert() {
+    let mut run = Run::new();
+    run.hook("Stop", json!({"turn_id": "turn-1"}));
+    run.hook("PreToolUse", json!({"turn_id": "turn-1", "tool_name": "Bash", "tool_use_id": "a"}));
+    assert_eq!(run.hook("PermissionRequest", json!({"turn_id": "turn-1", "tool_name": "Bash"})), AgentState::NeedsYou);
+    assert_eq!(run.hook("Interrupt", json!({"turn_id": "turn-1"})), AgentState::YourTurn);
+}

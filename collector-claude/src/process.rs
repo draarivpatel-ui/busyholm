@@ -47,15 +47,26 @@ pub fn match_claude_process(exe: &str) -> Option<Host> {
 
 /// Whether two `lstart` strings can be the same process start. A time-zone change moves the printed
 /// civil time by a zone offset (today always a quarter-hour step); a reused pid almost always has a
-/// different minute or second. Anything that cannot be read as `lstart` is simply different.
+/// different minute or second. In another language only the time of day can be read, so only that is compared.
+/// Anything without a time of day is simply different.
 pub fn same_process_start(recorded: &str, seen: &str) -> bool {
     if recorded == seen {
         return true;
     }
-    let Some(a) = lstart_ms(recorded) else { return false };
-    let Some(b) = lstart_ms(seen) else { return false };
+    let (Some(a), Some(b)) = (lstart_ms(recorded), lstart_ms(seen)) else {
+        let (Some(a), Some(b)) = (time_of_day(recorded), time_of_day(seen)) else { return false };
+        return a.abs_diff(b) % (15 * 60) == 0;
+    };
     let diff = a.abs_diff(b);
     diff <= 26 * 3_600_000 && diff % (15 * 60_000) == 0
+}
+
+/// Seconds since midnight, from the first `HH:MM:SS`.
+fn time_of_day(s: &str) -> Option<u32> {
+    s.split_whitespace().find_map(|part| {
+        let t: Vec<u8> = part.split(':').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        (t.len() == 3).then(|| (u32::from(t[0]) * 60 + u32::from(t[1])) * 60 + u32::from(t[2]))
+    })
 }
 
 fn lstart_ms(s: &str) -> Option<u64> {

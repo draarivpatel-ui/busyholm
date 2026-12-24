@@ -165,3 +165,31 @@ fn a_network_request_is_seen_when_the_tool_start_is_late() {
     assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
     assert_eq!(run.tool("PreToolUse", "Bash", "tool-a"), AgentState::NeedsYou, "the tool start must not answer it");
 }
+
+/// A Stop that was blocked, a request, a refusal, and then the real Stop of the same turn. Without a registry file
+/// only that Stop says that nobody waits any more.
+#[test]
+fn the_real_stop_after_a_blocked_one_ends_the_alert_without_a_registry() {
+    let mut run = Run::new();
+    std::fs::remove_file(run.scratch.path().join("sessions/41001.json")).unwrap();
+    run.hook("Stop", json!({"prompt_id":"turn-a"}));
+    run.tool("PreToolUse", "Bash", "tool-a");
+    assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+    assert_eq!(run.hook("Stop", json!({"prompt_id":"turn-a"})), AgentState::YourTurn);
+}
+
+/// The notification about the request of a helper can come without its `agent_id`. The main agent is done and does
+/// not wait itself.
+#[test]
+fn the_notification_of_a_waiting_helper_is_no_alert_of_a_finished_main_agent() {
+    let mut run = Run::new();
+    run.hook("SubagentStart", json!({"agent_id":"child"}));
+    run.hook("Stop", json!({"prompt_id":"turn-a"}));
+    run.hook("PreToolUse", json!({"agent_id":"child","tool_name":"Bash","tool_use_id":"tool-a"}));
+    run.hook("PermissionRequest", json!({"agent_id":"child","tool_name":"Bash"}));
+    run.clock.advance(6_000);
+    run.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    assert_eq!(run.collector.snapshot().attention.needs_you, 1, "only the helper waits");
+    run.hook("PostToolUse", json!({"agent_id":"child","tool_name":"Bash","tool_use_id":"tool-a"}));
+    assert_eq!(run.collector.snapshot().attention.needs_you, 0);
+}

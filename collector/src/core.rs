@@ -43,7 +43,8 @@ impl Instance {
     }
     fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
-        if let Some(gone)=self.gone_at {if !child_waiting {deadlines.push((gone.max(self.last_signal)+60000,None));}}
+        // Helpers run inside the process of their main session: when that is gone, a waiting helper is gone too.
+        if let Some(gone)=self.gone_at {if !child_waiting||self.view.parent.is_none() {deadlines.push((gone.max(self.last_signal)+60000,None));}}
         match self.view.state {
             S::Working=> {
                 if self.codex_open {deadlines.push((self.last_activity+1200000,Some(S::Unknown)));}
@@ -227,8 +228,9 @@ impl Collector {
     }
     /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
     /// is limited.
-    fn child_waiting(&self,id:&str)->bool {
-        self.instances.iter().filter(|(cid,i)|*cid!=id&&matches!(i.view.state,S::NeedsYou|S::Limited)).any(|(_,i)| {
+    fn child_waiting(&self,id:&str)->bool {self.child_in(id,&[S::NeedsYou,S::Limited])}
+    fn child_in(&self,id:&str,states:&[S])->bool {
+        self.instances.iter().filter(|(cid,i)|*cid!=id&&states.contains(&i.view.state)).any(|(_,i)| {
             // A restored alert of a subagent knows its session, not its parent.
             if i.restored&&i.view.session_id.as_deref()==Some(id) {return true;}
             let mut up=i.view.parent.as_deref();
@@ -242,20 +244,24 @@ impl Collector {
             false
         })
     }
-    fn remove(&mut self,id:&str) {
-        // The question lives with the helper that waits for the person: an explicit helper can outlive a normal end
-        // above it; a restored child of the same session cannot, and the helper's own end always removes it.
+    fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
+    /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
+    /// `ended`: the end is known. Silence is no proof of an end.
+    fn remove_tree(&mut self,id:&str,all:bool,ended:bool) {
+        // The question lives with the helper that waits for the person: it outlives the end of a helper above it and
+        // then belongs to the next one up. A restored child of the same session does not outlive that session.
         let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
             let explicit=i.view.parent.as_deref()==Some(id);
             // A restored alert of a subagent knows its session, not its parent.
             let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
-        self.ended.insert(id.to_string(),self.clock.monotonic_ms());
-        self.instances.remove(id);
+        if ended {self.ended.insert(id.to_string(),self.clock.monotonic_ms());}
+        let above=self.instances.remove(id).and_then(|i|i.view.parent);
         for (child,explicit) in children {
             let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
-            if !(explicit&&waits) {self.remove(&child);}
+            if explicit&&waits&&!all {self.instances.get_mut(&child).unwrap().view.parent=above.clone();}
+            else {self.remove_tree(&child,all,ended);}
         }
         self.dirty=true;
     }
@@ -273,7 +279,7 @@ impl Collector {
             }
             if let Some((at,id,state))=due {
                 if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;self.dirty=true;}
-                else {self.remove(&id);}
+                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
         self.last_accounted=now;self.last_wall=wall;
@@ -311,8 +317,8 @@ impl Collector {
             return Ok(self.emit(moments));
         }
         let new=!self.instances.contains_key(&e.instance);
-        // A leftover of a session that was never shown: nothing to end.
-        if new&&e.kind==E::SessionEnd&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
+        // A leftover of a session that was never shown, or a process that goes after its session ended: nothing to end.
+        if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
         if let Some(parent)=&e.parent {
             if !self.instances.contains_key(parent)&&!self.ended.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
         }
@@ -341,6 +347,7 @@ impl Collector {
                 if let Some(p)=self.instances.get_mut(parent) {p.last_signal=mono;p.last_activity=mono;}
             }
         }
+        let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}
@@ -388,12 +395,15 @@ impl Collector {
         // The turn goes on after all: any hook of a tool after a silence, or a request that a hook tells about (another
         // program's Stop hook can send the agent on without a new prompt). A notification may be a late copy, so a
         // heartbeat that carries one does not reopen the turn either (review: auth_success reopened a silent turn).
+        // While a helper waits, a notification without a helper's id is about that helper's request.
         let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
         if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
             &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&e.detail.as_ref().map_or(true,|d|d.notification.is_none()))
-                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none())||mono.saturating_sub(i.state_at)>=NETWORK_NOTIFICATION_MS)) {
+                ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none())||!helper_waits&&mono.saturating_sub(i.state_at)>=NETWORK_NOTIFICATION_MS)) {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
+            // Its real end comes with the same turn id as the stop that was blocked.
+            if let Some(t)=&i.view.turn_id {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
         }
         // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there
         // is more, but a request that only a notification tells about (network access) is no late copy then.

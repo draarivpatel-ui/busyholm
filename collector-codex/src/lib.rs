@@ -10,7 +10,7 @@ pub use process::{match_process, process_event, ProcessMatch};
 pub use tail::{RolloutTailer, TailCheckpoint};
 
 use std::{collections::BTreeMap, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
-use collector::{Adapter, AdapterContext, AdapterError};
+use collector::{Adapter, AdapterContext, AdapterError, Waits};
 use collector::contracts::{AgentEvent, common::Tool};
 use watch::RolloutWatch;
 
@@ -19,19 +19,30 @@ const ATTACH_EVERY: Duration = Duration::from_secs(1);
 /// A folder that exists but cannot be watched is retried this many times, then given up on.
 const ATTACH_TRIES: u8 = 5;
 
+/// Codex has no hook for a refused call. Calls of one step start within this time of each other, so a call that
+/// starts later and ends shows that nothing waits any more.
+const WENT_ON_MS: u64 = 2_000;
+
 /// A configured root whose folder did not exist yet. The root path itself lives in `CodexAdapter::root`.
 struct Pending { last_check: Option<Instant>, failures: u8 }
 
 /// One connector for one explicitly configured Codex sessions root.
-#[derive(Default)]
 pub struct CodexAdapter {
     diagnostics: Diagnostics,
     watch: Option<RolloutWatch>,
     root: Option<PathBuf>,
     pending: Option<Pending>,
     sessions: BTreeMap<String, decode::Session>,
+    waits: Waits,
     /// The service's waker, shared with the rollout watch's notice callback (review r1 M5).
     waker: std::sync::Arc<std::sync::Mutex<Option<collector::Waker>>>,
+}
+
+impl Default for CodexAdapter {
+    fn default() -> Self {
+        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(),
+            waits: Waits::new(Some(WENT_ON_MS)), waker: Default::default() }
+    }
 }
 
 impl CodexAdapter {
@@ -131,7 +142,8 @@ impl CodexAdapter {
         -> Result<Vec<AgentEvent>, AdapterError>
     {
         let root = self.root_id(ctx);
-        let events = decode::record(stream, line, ctx, &root, &mut self.diagnostics)?;
+        let mut events = decode::record(stream, line, ctx, &root, &mut self.diagnostics)?;
+        for event in &mut events { self.waits.observe(event, None, ctx.clock.monotonic_ms()); }
         if let Some(session) = &stream.session { self.sessions.insert(session.instance.clone(), session.clone()); }
         Ok(events)
     }
@@ -146,7 +158,7 @@ impl Adapter for CodexAdapter {
 
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let root = self.root_id(ctx);
-        decode::hook(body, ctx, &root, &self.sessions, &mut self.diagnostics)
+        decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)
     }
 
     fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {

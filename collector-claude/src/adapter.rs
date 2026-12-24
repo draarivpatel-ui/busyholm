@@ -9,14 +9,14 @@ use std::path::{Path, PathBuf};
 
 use collector::contracts::common::{Host, InstanceId, Tool};
 use collector::contracts::AgentEvent;
-use collector::{Adapter, AdapterContext, AdapterError, Clock, SystemClock};
+use collector::{Adapter, AdapterContext, AdapterError, Call, Clock, SystemClock, Waits};
 use busyholm_contracts::agent_event::{EventKind, EventSource, StopReason};
 use busyholm_contracts::common::Confidence;
 use serde_json::Value;
 
 use crate::dedup::Dedup;
 use crate::fsx::{self, Fsx};
-use crate::hooks::{map_hook, MAX_BODY};
+use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
 use crate::process::{ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
@@ -87,6 +87,7 @@ pub struct ClaudeCore {
     canonical_root: PathBuf,
     fsx: Fsx,
     dedup: Dedup,
+    waits: Waits,
     registry: RegistryTracker,
     process: ProcessTracker,
     dir: Directory,
@@ -105,6 +106,7 @@ impl ClaudeCore {
             cfg,
             fsx,
             dedup: Dedup::new(),
+            waits: Waits::default(),
             registry: RegistryTracker::new(),
             process: ProcessTracker::new(),
             dir: Directory::default(),
@@ -134,12 +136,25 @@ impl ClaudeCore {
 
     fn admit_all(&mut self, events: Vec<PendingEvent>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
         for ev in events {
-            if self.dedup.admit_at(&ev, mono_ms) {
-                if ev.kind == EventKind::TurnStart {
-                    self.left_busy.remove(&ev.instance);
-                }
-                out.push(ev);
+            self.admit(ev, None, out, mono_ms);
+        }
+    }
+
+    /// `call` is the tool call that a hook is about.
+    fn admit(&mut self, mut ev: PendingEvent, call: Option<Call>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
+        // A notification is a request of its own only when it is not a late copy.
+        let copy = matches!(ev.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer) && call.is_none();
+        if !copy {
+            self.waits.observe(&mut ev, call, mono_ms);
+        }
+        if self.dedup.admit_at(&ev, mono_ms) {
+            if copy {
+                self.waits.observe(&mut ev, None, mono_ms);
             }
+            if ev.kind == EventKind::TurnStart {
+                self.left_busy.remove(&ev.instance);
+            }
+            out.push(ev);
         }
     }
 
@@ -169,6 +184,7 @@ impl ClaudeCore {
         // A status line body with no rate_limits (not a subscriber, or before the first API
         // response) is valid and simply yields no samples.
         let is_status = !is_hook && obj.contains_key("session_id");
+        let (tool, call) = (text(obj, "tool_name").map(str::to_string), request_of(obj).map(str::to_string));
         drop(doc);
 
         let root = self.root_id(id);
@@ -188,8 +204,12 @@ impl ClaudeCore {
         } else {
             return Err(MapError::MissingField);
         };
+        let call_id = call.map(|id| env.scoped("req", &id));
         let mut out = Vec::new();
-        self.admit_all(events, &mut out, mono_ms);
+        for ev in events {
+            let call = tool.as_deref().map(|name| Call { name: Some(name), id: call_id.clone() });
+            self.admit(ev, call, &mut out, mono_ms);
+        }
         Ok(out)
     }
 

@@ -1,0 +1,178 @@
+//! Several tools can wait or run at the same time (parallel tool calls). A `PermissionRequest` hook has no
+//! `tool_use_id` (code.claude.com/docs/en/hooks), so the end of one tool must not close the alert of another.
+mod common;
+use common::*;
+
+use std::sync::Arc;
+
+use busyholm_contracts::snapshot::AgentState;
+use collector::{Adapter, AdapterContext, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher};
+use collector_claude::{ClaudeAdapter, ClaudeConfig};
+use collector_claude::fsx::Fsx;
+use serde_json::{json, Value};
+
+struct Run {
+    scratch: Scratch,
+    clock: Arc<FakeClock>,
+    ctx: AdapterContext,
+    adapter: ClaudeAdapter,
+    collector: Collector,
+    moments: Vec<String>,
+}
+
+impl Run {
+    fn new() -> Run {
+        let scratch = Scratch::new("two-requests");
+        std::fs::create_dir_all(scratch.path().join("sessions")).unwrap();
+        let clock = Arc::new(FakeClock::new(NOW));
+        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
+        let adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+        let collector = Collector::new(clock.clone(), 17);
+        let mut run = Run { scratch, clock, ctx, adapter, collector, moments: Vec::new() };
+        run.registry(json!({"status":"busy"}));
+        run.hook("UserPromptSubmit", json!({"prompt_id":"turn-a"}));
+        run.clock.advance(3_000); // a new session shows as starting for two seconds
+        run
+    }
+    fn take(&mut self, events: Vec<busyholm_contracts::AgentEvent>) {
+        for event in events {
+            for out in self.collector.ingest(event).unwrap() {
+                if let CollectorOutput::Moment(m) = out {
+                    self.moments.push(serde_json::to_value(&m).unwrap()["kind"].as_str().unwrap().to_string());
+                }
+            }
+        }
+    }
+    fn hook(&mut self, name: &str, mut body: Value) -> AgentState {
+        body["hook_event_name"] = name.into();
+        body["session_id"] = "synthetic-session".into();
+        let events = self.adapter.map_hook(body.to_string().as_bytes(), &self.ctx).unwrap();
+        self.take(events);
+        self.clock.advance(100);
+        self.state()
+    }
+    fn tool(&mut self, name: &str, tool: &str, id: &str) -> AgentState {
+        self.hook(name, json!({"tool_name":tool,"tool_use_id":id}))
+    }
+    fn asks(&mut self, tool: &str) -> AgentState {
+        self.hook("PermissionRequest", json!({"tool_name":tool}))
+    }
+    fn registry(&mut self, status: Value) -> AgentState {
+        let mut entry = json!({"pid":41001,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"a","kind":"interactive","entrypoint":"cli","statusUpdatedAt":self.clock.now_ms()});
+        entry.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+        std::fs::write(self.scratch.path().join("sessions/41001.json"), entry.to_string()).unwrap();
+        self.poll()
+    }
+    fn poll(&mut self) -> AgentState {
+        let events = self.adapter.poll(&self.ctx).unwrap();
+        self.take(events);
+        self.collector.tick();
+        self.clock.advance(1_000);
+        self.state()
+    }
+    fn state(&self) -> AgentState {
+        self.collector.snapshot().agents[0].state
+    }
+}
+
+#[test]
+fn answering_one_of_two_permission_requests_keeps_the_agent_waiting() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "WebFetch", "tool-a");
+    run.tool("PreToolUse", "WebFetch", "tool-b");
+    run.asks("WebFetch");
+    assert_eq!(run.asks("WebFetch"), AgentState::NeedsYou);
+    run.registry(json!({"status":"waiting","waitingFor":"permission"}));
+    run.clock.advance(20_000);
+    assert_eq!(run.tool("PostToolUse", "WebFetch", "tool-a"), AgentState::NeedsYou, "tool-b still waits for its answer");
+    assert_eq!(run.tool("PostToolUse", "WebFetch", "tool-b"), AgentState::Working);
+    assert_eq!(run.moments.iter().filter(|m| *m == "answered").count(), 1);
+}
+
+#[test]
+fn a_tool_that_needed_no_permission_does_not_answer_for_the_one_that_does() {
+    for (event, tool) in [("PostToolUse", "Read"), ("PostToolUseFailure", "Read"), ("PermissionDenied", "Read"), ("PostToolUse", "Bash")] {
+        let mut run = Run::new();
+        run.tool("PreToolUse", tool, "tool-a");
+        run.tool("PreToolUse", "Bash", "tool-b");
+        assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+        assert_eq!(run.tool(event, tool, "tool-a"), AgentState::NeedsYou, "{event} of {tool}");
+        assert_eq!(run.tool("PostToolUse", "Bash", "tool-b"), AgentState::Working);
+    }
+}
+
+#[test]
+fn a_question_and_a_permission_request_both_have_to_be_answered() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.tool("PreToolUse", "AskUserQuestion", "tool-b");
+    assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "Bash", "tool-a"), AgentState::NeedsYou, "the question is still open");
+    assert_eq!(run.tool("PostToolUse", "AskUserQuestion", "tool-b"), AgentState::Working);
+}
+
+#[test]
+fn a_question_answered_first_leaves_the_permission_request_open() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.asks("Bash");
+    assert_eq!(run.tool("PreToolUse", "AskUserQuestion", "tool-b"), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "AskUserQuestion", "tool-b"), AgentState::NeedsYou, "the command still waits");
+    assert_eq!(run.tool("PostToolUse", "Bash", "tool-a"), AgentState::Working);
+}
+
+#[test]
+fn a_form_of_an_mcp_server_and_a_permission_request_both_have_to_be_answered() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "mcp__a__b", "tool-a");
+    run.tool("PreToolUse", "Bash", "tool-b");
+    run.asks("Bash");
+    run.hook("Notification", json!({"notification_type":"elicitation_dialog"}));
+    run.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    assert_eq!(run.hook("Notification", json!({"notification_type":"elicitation_response"})), AgentState::NeedsYou, "the command still waits");
+    assert_eq!(run.hook("Notification", json!({"notification_type":"elicitation_complete"})), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "Bash", "tool-b"), AgentState::Working);
+}
+
+/// A refused call has no hook of its own; the transcript has its result. The late copies of a hook's news change nothing.
+#[test]
+fn the_transcript_tells_which_call_was_refused() {
+    let mut run = Run::new();
+    let transcript = run.scratch.join("projects/synthetic/synthetic-session.jsonl");
+    let result = |id: &str| format!("{}\n", json!({"type":"user","sessionId":"synthetic-session","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":true}]}}));
+    std::fs::write(&transcript, "").unwrap();
+    run.clock.advance(6_000);
+    run.poll();
+    run.tool("PreToolUse", "WebFetch", "tool-a");
+    run.tool("PreToolUse", "WebFetch", "tool-b");
+    run.asks("WebFetch");
+    run.asks("WebFetch");
+    run.tool("PostToolUse", "WebFetch", "tool-a");
+    run.clock.advance(6_000);
+    std::fs::write(&transcript, result("tool-a")).unwrap();
+    assert_eq!(run.poll(), AgentState::NeedsYou, "the transcript's copy of the first result");
+    std::fs::write(&transcript, result("tool-a") + &result("tool-b")).unwrap();
+    assert_eq!(run.poll(), AgentState::Working);
+}
+
+#[test]
+fn the_registry_stop_and_a_new_prompt_close_all_requests() {
+    for how in ["busy", "Stop", "UserPromptSubmit"] {
+        let mut run = Run::new();
+        run.tool("PreToolUse", "WebFetch", "tool-a");
+        run.tool("PreToolUse", "WebFetch", "tool-b");
+        run.asks("WebFetch");
+        run.asks("WebFetch");
+        run.registry(json!({"status":"waiting","waitingFor":"permission"}));
+        let state = match how {
+            "busy" => run.registry(json!({"status":"busy"})),
+            name => run.hook(name, json!({"prompt_id": if name == "Stop" { "turn-a" } else { "turn-b" }})),
+        };
+        assert_ne!(state, AgentState::NeedsYou, "{how}");
+        // Nothing is left over: the next request opens and closes as usual.
+        run.hook("UserPromptSubmit", json!({"prompt_id":"turn-c"}));
+        run.tool("PreToolUse", "Bash", "tool-c");
+        assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+        assert_eq!(run.tool("PostToolUse", "Bash", "tool-c"), AgentState::Working);
+    }
+}

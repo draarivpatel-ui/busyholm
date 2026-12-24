@@ -1,4 +1,4 @@
-use collector::{AdapterContext, AdapterError};
+use collector::{AdapterContext, AdapterError, Call, Waits};
 use collector::contracts::{AgentEvent, Validate, agent_event::{EventDetail, EventKind, EventLimit,
     EventSource, EventUsage, EndReason, StopReason}, common::{Activity, Confidence, Host,
     LimitWindow, Tool, Version, Window}};
@@ -210,6 +210,9 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
         host: session.host, kind, source, confidence: Confidence::Exact, t: ctx.now_ms(), et,
         detail: None, usage: None, limit: None, tokens_delta: None }
 }
+fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
+    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
+}
 fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None } }
 fn stopped(event: &mut AgentEvent, reason: StopReason) {
     event.detail = Some(EventDetail { stop_reason: Some(reason), ..detail() });
@@ -281,7 +284,8 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                         _ => return Some(Vec::new()),
                     };
                     let mut event = base(&session, EventKind::ToolEnd, EventSource::Log, ctx, et);
-                    active(&mut event, activity); event
+                    active(&mut event, activity);
+                    event.request_id = usable_id(item.id).map(|id| request_id(&session, id, ctx)); event
                 },
                 // These do not prove retries exhausted or a failed turn.
                 MessageKind::Error | MessageKind::StreamError | MessageKind::Warning | MessageKind::Settings => return Some(Vec::new()),
@@ -352,6 +356,8 @@ enum ItemKind {
 #[derive(Deserialize)]
 struct Item<'a> {
     #[serde(rename = "type")] kind: ItemKind,
+    /// The id of the call, the same as `tool_use_id` in its hooks.
+    #[serde(default, borrow)] id: Option<&'a str>,
     #[serde(default, borrow)] tool: Option<&'a str>,
 }
 
@@ -381,7 +387,7 @@ struct Hook<'a> {
 enum RawEndReason { Clear, Resume, Logout, Exit, #[serde(other)] Other }
 
 pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
-    known: &std::collections::BTreeMap<String, Session>, diag: &mut Diagnostics) -> Result<Vec<AgentEvent>, AdapterError> {
+    known: &std::collections::BTreeMap<String, Session>, waits: &mut Waits, diag: &mut Diagnostics) -> Result<Vec<AgentEvent>, AdapterError> {
     if bytes.len() > 262_144 { return Err(AdapterError::InvalidPayload); }
     let hook: Hook<'_> = serde_json::from_slice(bytes).map_err(|_| AdapterError::InvalidPayload)?;
     if matches!(hook.hook_event_name, HookKind::Unknown) {
@@ -419,9 +425,9 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     };
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
     event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+    let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
     if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
-        event.request_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id))
-            .map(|id| ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id)));
+        event.request_id = call_id.clone();
     }
     match hook.hook_event_name {
         HookKind::Stop => stopped(&mut event, StopReason::EndTurn),
@@ -435,6 +441,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         },
         _ => {},
     }
+    waits.observe(&mut event, hook.tool_name.map(|name| Call { name: Some(name), id: call_id }), ctx.clock.monotonic_ms());
     validated(vec![event])
 }
 

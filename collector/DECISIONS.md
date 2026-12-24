@@ -127,3 +127,10 @@ Each finding was reproduced by a failing test first (`collector/tests/fix_a_r1.r
 - M2: the collector writes Ledger v1's optional `day_totals` (wall time with any main session of any tool working).
   A day without an entry yet starts from its largest per-tool time (a ledger written before the field).
 - H4c at the collector boundary (FIX-B follow-up): a `tool_end` answers a keyed alert only with the same request id.
+
+# Several requests at once (2026-12-24)
+
+A `PermissionRequest` hook names the tool, not the call, so with parallel tool calls any result used to close the alert.
+`collector::Waits` (`src/waits.rs`), used by the adapters, counts per agent: a request stays open while a call of its tool
+that can own it is still running. If two calls of one tool run and only one asked, the alert can stay until the other one
+ends or the agent's own state says it goes on. A late alert is better than an agent that waits unseen.

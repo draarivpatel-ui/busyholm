@@ -119,3 +119,18 @@ fn a_request_after_a_blocked_stop_is_seen() {
     run.hook("Stop", json!({"prompt_id":"turn-a"}));
     assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::YourTurn, "a late copy");
 }
+
+/// Any other notification must not reopen a turn that 90 s of silence ended (review finding 7: an
+/// `auth_success` notification turned a silent turn back to working; main stays at your turn).
+#[test]
+fn a_notification_does_not_reopen_a_silent_turn() {
+    let mut run = Run::new();
+    run.poll();
+    run.hook("Stop", json!({"prompt_id":"turn-a"}));
+    run.hook("UserPromptSubmit", json!({"prompt_id":"turn-b"}));
+    run.tool("PreToolUse", "Bash", "tool-a");
+    for _ in 0..120 { run.poll(); }
+    assert_eq!(run.state(), AgentState::YourTurn, "90 s without a hook ends the turn");
+    assert_eq!(run.hook("Notification", json!({"notification_type":"auth_success"})), AgentState::YourTurn, "a notification is not activity");
+    assert_eq!(run.tool("PreToolUse", "Bash", "tool-b"), AgentState::Working, "a tool hook still reopens the turn");
+}

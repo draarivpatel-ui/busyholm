@@ -353,10 +353,11 @@ impl Collector {
             i.state(S::Working,wall,mono,e.confidence);
         }
         // The turn goes on after all: any hook of a tool after a silence, or a request that a hook tells about (another
-        // program's Stop hook can send the agent on without a new prompt). A notification may be a late copy.
+        // program's Stop hook can send the agent on without a new prompt). A notification may be a late copy, so a
+        // heartbeat that carries one does not reopen the turn either (review: auth_success reopened a silent turn).
         let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
         if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
-            &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&!idle_notification)
+            &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&e.detail.as_ref().map_or(true,|d|d.notification.is_none()))
                 ||asks&&e.detail.as_ref().map_or(true,|d|d.notification.is_none())) {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);

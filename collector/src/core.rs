@@ -10,6 +10,8 @@ const QUIET:u64=1800000;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
 // still be a copy of a request that was just answered; after that it is the only sign of a request no hook names.
 const NETWORK_NOTIFICATION_MS:u64=2000;
+/// Agents in the list at the same time.
+const MAX_INSTANCES:usize=64;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
@@ -121,7 +123,7 @@ impl Collector {
     }
     fn ensure(&mut self,e:&AgentEvent,wall:u64,mono:u64,placeholder:bool)->Result<(),CoreError> {
         if self.instances.contains_key(&e.instance) {return Ok(());}
-        if self.instances.len()>=64 {return Err(CoreError::Capacity);}
+        if self.instances.len()>=MAX_INSTANCES {return Err(CoreError::Capacity);}
         if !self.add_connector(e.agent,&e.root_id) {return Err(CoreError::Capacity);}
         let ordinal=self.ordinals.entry(e.agent).or_default();
         *ordinal=(*ordinal+1).min(999);
@@ -206,6 +208,15 @@ impl Collector {
         }
         if changed {self.refresh_coverage();}
     }
+    /// Lists the main session of a helper that is not known yet, unless it has ended. The helper's own event is what
+    /// counts, so the last free place stays for the helper.
+    fn place_parent(&mut self,e:&AgentEvent,wall:u64,mono:u64)->Result<(),CoreError> {
+        let Some(parent)=e.parent.as_ref() else {return Ok(())};
+        if self.instances.contains_key(parent)||self.ended.contains_key(parent) {return Ok(());}
+        if self.instances.len()+usize::from(!self.instances.contains_key(&e.instance))>=MAX_INSTANCES {return Ok(());}
+        let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;
+        self.ensure(&p,wall,mono,true)
+    }
     /// A child first seen through its own hooks (Codex sends them before its rollout names the parent) was created as
     /// a main session. The first event that carries its parent reconciles it: the parent is adopted, the turn id
     /// hashed in the provisional scope is dropped and the main-session count is taken back (review r1 H6). Only
@@ -219,7 +230,7 @@ impl Collector {
             if id==e.instance {return Ok(());}
             up=self.instances.get(&id).and_then(|i|i.view.parent.clone());
         }
-        if !self.instances.contains_key(parent)&&!self.ended.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
+        self.place_parent(e,wall,mono)?;
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.view.parent=Some(parent.clone());i.view.turn_id=None;
         if e.session_id.is_some() {i.view.session_id=e.session_id.clone();}
@@ -319,9 +330,7 @@ impl Collector {
         let new=!self.instances.contains_key(&e.instance);
         // A leftover of a session that was never shown, or a process that goes after its session ended: nothing to end.
         if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {return Ok(self.emit(Vec::new()));}
-        if let Some(parent)=&e.parent {
-            if !self.instances.contains_key(parent)&&!self.ended.contains_key(parent) {let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}
-        }
+        self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).
         self.adopt_parent(&e,wall,mono)?;
@@ -402,8 +411,9 @@ impl Collector {
                 ||asks&&(i.went_on||e.detail.as_ref().map_or(true,|d|d.notification.is_none())||!helper_waits&&mono.saturating_sub(i.state_at)>=NETWORK_NOTIFICATION_MS)) {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
-            // Its real end comes with the same turn id as the stop that was blocked.
-            if let Some(t)=&i.view.turn_id {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
+            // Its real end comes with the same turn id as the stop that was blocked. When the hook of the prompt was
+            // missing, only the request knows that id.
+            for t in [&i.view.turn_id,&e.turn_id].into_iter().flatten() {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
         }
         // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there
         // is more, but a request that only a notification tells about (network access) is no late copy then.
@@ -507,7 +517,7 @@ impl Collector {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
-            if let Some(parent)=&e.parent {if !self.instances.contains_key(parent){let mut p=e.clone();p.instance=parent.clone();p.parent=None;p.kind=E::Heartbeat;p.request_id=None;self.ensure(&p,wall,mono,true)?;}}
+            self.place_parent(&e,wall,mono)?;
             self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an

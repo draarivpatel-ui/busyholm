@@ -54,8 +54,8 @@ struct Inst {
     seen_end_turns: VecDeque<String>,
     last_end: Option<(Option<String>, EventSource, u64, u64)>,
     last_terminal: Option<(EventKind, EventSource, u64, u64)>,
-    /// A hook asked after the end of this turn: the stop was blocked, and the next Stop hook is the real one.
-    reopened: bool,
+    /// When a hook asked after the end of this turn: the stop was blocked, and the next Stop hook is the real one.
+    reopened: Option<u64>,
     reqs: Vec<Req>,
     answered_requests: VecDeque<String>,
 }
@@ -143,7 +143,7 @@ impl Dedup {
                     _ => !st.open_turn,
                 };
                 if new_turn {
-                    st.reopened = false;
+                    st.reopened = None;
                     st.turn_generation = st.turn_generation.wrapping_add(1);
                     st.current_turn = ev.turn_id.clone();
                 } else if st.current_turn.is_none() {
@@ -156,8 +156,13 @@ impl Dedup {
             EventKind::TurnEnd => {
                 let id = ev.turn_id.clone();
                 // Only a hook: the transcript can still bring a late copy of the blocked stop.
-                if ev.source == EventSource::Hook && std::mem::take(&mut st.reopened) {
+                if ev.source == EventSource::Hook && st.reopened.take().is_some() {
                     st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
+                }
+                // Without a turn id only its own time tells such a copy from the real end.
+                if ev.source == EventSource::Log && st.reopened.is_some_and(|at| ev.et.is_some_and(|et| et < at)) {
+                    self.stats.turn_dupes += 1;
+                    return false;
                 }
                 // The Stop hook after the transcript's copy of the same turn still goes out: the collector may
                 // have refused that copy (a hook spoke moments before), and its own completion dedup keeps a
@@ -243,7 +248,7 @@ impl Dedup {
                     None => st.reqs.push(Req { kind, id: ev.request_id.clone(), answered_at: None, inferred }),
                 }
                 if ev.source == EventSource::Hook && st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation) {
-                    st.reopened = true;
+                    st.reopened = Some(now);
                 }
                 st.open_turn = true;
             }

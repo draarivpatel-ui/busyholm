@@ -339,6 +339,21 @@ fn log_turn_end(prompt: Option<&str>, now: u64) -> busyholm_contracts::AgentEven
     last.expect("turn_end from the log")
 }
 
+/// The transcript line is from one second after the stop. Written before the request that went on after a blocked
+/// stop, it is a late copy of that stop. Written after the request, it is the real end.
+#[test]
+fn a_late_transcript_copy_of_a_blocked_stop_is_known_by_its_time() {
+    for (asked_at, real) in [(2_000, false), (500, true)] {
+        let mut d = Dedup::new();
+        for (e, at) in [
+            (hook("UserPromptSubmit", json!({}), NOW), 0),
+            (hook("Stop", json!({}), NOW + 100), 100),
+            (hook("PermissionRequest", json!({"tool_name":"Bash"}), NOW + asked_at), asked_at),
+        ] { assert!(d.admit_at(&e[0], at)); }
+        assert_eq!(d.admit_at(&log_turn_end(None, NOW + 30_000), 30_000), real, "asked at {asked_at}");
+    }
+}
+
 #[test]
 fn hook_and_log_copies_of_a_turn_give_one_turn_end_in_either_order() {
     for hook_first in [true, false] {

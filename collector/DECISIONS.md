@@ -140,3 +140,9 @@ result hook, and a call blocked by a deny rule or another `PreToolUse` hook neve
 later, unrelated tool results go on as activity. For Claude Code the transcript's error result ends the call, and the
 registry's waiting to busy heals it as well (with a transcript both heal, also for a subagent); only when neither is
 there does the alert stay until the turn ends. No redesign: the alert errs on the side of telling you.
+
+# Known limits
+
+- Codex: calls of one step are assumed to start within 2 s of each other (`WENT_ON_MS`). A call that starts more
+  than 2 s after a request and then ends can close an alert whose own call still waits; the other side is that a
+  refusal answered within 2 s keeps `needs_you` until a later call ends (review of pro-busyholm-2, finding 8).

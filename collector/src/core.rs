@@ -16,6 +16,9 @@ struct Instance {
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
+    /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
+    /// or a long thought is silent too, so the next sign of life opens the turn again.
+    silent_turn:Option<u64>,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
     /// observation that is not newer than this cannot answer it (review r1 H3).
     alert_at:u64,
@@ -30,6 +33,7 @@ impl Instance {
         if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
+        if state!=S::Idle {self.silent_turn=None;}
     }
     fn deadline(&self)->Option<(u64,Option<S>)> {
         let mut deadlines=Vec::new();
@@ -115,7 +119,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -227,7 +231,7 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;self.dirty=true;}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;self.dirty=true;}
                 else {self.remove(&id);}
             }else{break;}
         }
@@ -328,6 +332,15 @@ impl Collector {
             let mut m=notice(M::LimitReset,wall,None);m.provider=i.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}
             i.state(S::Working,wall,mono,e.confidence);
         }
+        // The turn goes on after all: any hook of a tool after a silence, or a request that a hook tells about (another
+        // program's Stop hook can send the agent on without a new prompt). A notification may be a late copy.
+        let asks=matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
+        if matches!(i.view.state,S::YourTurn|S::Idle)&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact
+            &&(i.silent_turn.is_some()&&(asks||e.kind==E::ToolEnd||e.kind==E::Heartbeat&&!idle_notification)
+                ||asks&&e.detail.as_ref().map_or(true,|d|d.notification.is_none())) {
+            let started=i.silent_turn.unwrap_or(mono);
+            i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
+        }
         match e.kind {
             E::SessionStart|E::ProcessUp=> {
                 if new&&main {self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);}
@@ -371,7 +384,7 @@ impl Collector {
             E::TurnEnd|E::TurnInterrupted=> {
                 // A turn whose 90 s of silence was inferred as finished may still end for real later (a long tool).
                 let late_end=i.view.state==S::YourTurn&&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&i.codex_open==false;
-                if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;}
+                if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
                     if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}

@@ -126,7 +126,14 @@ pub fn codex_adapter(inner: CodexAdapter, source: Option<Box<dyn ProcessSource>>
 impl CodexWithProcesses {
     /// True when the Codex that waits for an answer is gone: two scans in a row without any Codex process.
     fn gone(&mut self, ctx: &AdapterContext) -> bool {
-        let Some(source) = self.source.as_mut().filter(|_| self.inner.waiting()) else { return false };
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.waiting() {
+            // Nothing waits: a Codex seen earlier says nothing about a later one, which may run under a name the
+            // scanner does not know (review: an alert was ended 15 s after a `codex` seen hours before).
+            self.seen = false;
+            self.missing = 0;
+            return false;
+        }
         let now = ctx.clock.monotonic_ms();
         if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
         self.scanned_at = Some(now);

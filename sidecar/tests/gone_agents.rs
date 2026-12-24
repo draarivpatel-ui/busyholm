@@ -95,3 +95,23 @@ fn an_alert_of_a_claude_that_ended_while_the_app_was_closed_goes_at_the_start() 
     assert_eq!(fresh.core.snapshot().agents[0].ordinal, 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// A Codex seen long ago says nothing about a later one that runs under a name the scanner does not know:
+/// `seen` must not be kept for ever (review finding 4: the alert was gone 15 s later).
+#[test]
+fn a_codex_seen_long_ago_does_not_end_a_later_alert_under_an_unknown_name() {
+    let mut w = World::new(vec![process("codex", 7)], |source| sidecar::codex_adapter(CodexAdapter::new(), Some(Box::new(source))));
+    w.hook("UserPromptSubmit", json!({}));
+    w.hook("PreToolUse", json!({"tool_use_id": "a"}));
+    w.hook("PermissionRequest", json!({}));
+    assert_eq!(w.wait(30), 1, "the first alert, with a codex process seen");
+    // Answered; nothing waits while hours pass.
+    w.hook("PostToolUse", json!({"tool_use_id": "a"}));
+    assert_eq!(w.wait(30), 0);
+    for _ in 0..2 { w.clock.advance(3_600_000); w.wait(1); }
+    // Hours later only a Codex the scanner does not know by name asks for permission.
+    *w.procs.0.lock().unwrap() = Ok(vec![process("codex-aarch64-apple-darwin", 9)]);
+    w.hook("PreToolUse", json!({"tool_use_id": "b"}));
+    w.hook("PermissionRequest", json!({}));
+    assert_eq!(w.wait(60), 1, "a codex seen long ago says nothing about the one that waits now");
+}

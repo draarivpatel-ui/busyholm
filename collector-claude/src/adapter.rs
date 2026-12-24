@@ -18,7 +18,7 @@ use crate::dedup::Dedup;
 use crate::fsx::{self, Fsx};
 use crate::hooks::{map_hook, request_of, text, MAX_BODY};
 use crate::pending::Draft;
-use crate::process::{match_claude_process, ProcInfo, ProcessTracker};
+use crate::process::{may_be_claude, ProcInfo, ProcessTracker};
 use crate::registry::{parse_registry_entry, registry_file_pid, RegistryEntry, RegistryTracker};
 use crate::statusline::map_statusline;
 use crate::tailer::{tail_step, Start, TailState, BACKFILL_BYTES};
@@ -314,11 +314,10 @@ impl ClaudeCore {
         // 1. Registry.
         let entries = self.scan_registry();
         let procs = self.procs.clone();
-        // A registry file whose pid now runs another program is a leftover, not a terminal: only pids the
-        // snapshot shows as Claude count as holding the session open (review: a reused pid kept a session listed).
-        self.registry.set_claude_pids(procs.as_ref().map(|list| {
-            list.iter().filter(|p| match_claude_process(&p.exe).is_some()).map(|p| p.pid).collect()
-        }));
+        // A registry file whose pid now runs another program is a leftover, not a terminal (review: a reused pid kept
+        // a session listed). Only a program that cannot be a Claude is left out.
+        self.registry.set_other_programs(procs.iter().flatten().filter(|p| !may_be_claude(&p.exe)).map(|p| p.pid).collect());
+
         // Only a pid that is ABSENT from the snapshot is dead. A pid that is present with a different start string
         // (the time zone changed, or the scanner formats the start differently) is no evidence either way: unknown,
         // so alive. The start string is deliberately not compared here.

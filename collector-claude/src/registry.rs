@@ -133,8 +133,8 @@ struct Tracked {
 #[derive(Default)]
 pub struct RegistryTracker {
     tracked: HashMap<u32, Tracked>,
-    /// Pids the latest process snapshot shows as Claude; `None` until a snapshot exists, when every pid counts.
-    claude: Option<HashSet<u32>>,
+    /// Pids that run another program now, by the latest process snapshot.
+    other_programs: HashSet<u32>,
 }
 
 impl std::fmt::Debug for RegistryTracker {
@@ -163,19 +163,18 @@ impl RegistryTracker {
         self.tracked.get(&pid).filter(|t| !t.ended).map(|t| t.proc_start.as_str())
     }
 
-    /// The pids the latest process snapshot shows as Claude (`None`: no snapshot yet, every pid counts).
-    pub fn set_claude_pids(&mut self, pids: Option<HashSet<u32>>) {
-        self.claude = pids;
+    /// The pids that the latest process snapshot shows running a program that cannot be a Claude.
+    pub fn set_other_programs(&mut self, pids: HashSet<u32>) {
+        self.other_programs = pids;
     }
 
     /// How many running processes have this session open (`claude --resume` in a second terminal).
-    /// Only pids the process snapshot shows as Claude count: a leftover file whose pid was reused by
-    /// another program is not a terminal that holds the session open (review: such a file kept a
-    /// session listed for ever after the live terminal ended).
+    /// A leftover file whose pid was reused by another program is not a terminal that holds the session
+    /// open (review: such a file kept a session listed for ever after the live terminal ended).
     pub fn open_in(&self, instance: &InstanceId) -> usize {
-        self.tracked.iter().filter(|(pid, t)| {
-            !t.ended && t.listed && &t.instance == instance && self.claude.as_ref().map_or(true, |set| set.contains(*pid))
-        }).count()
+        self.tracked.iter()
+            .filter(|(pid, t)| !t.ended && t.listed && &t.instance == instance && !self.other_programs.contains(*pid))
+            .count()
     }
 
     fn end(&self, env: &Env, t: &Tracked, reason: EndReason) -> PendingEvent {

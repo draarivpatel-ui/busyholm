@@ -44,6 +44,15 @@ pub fn match_claude_process(exe: &str) -> Option<Host> {
     None
 }
 
+/// Could this program be a Claude? Wider than `match_claude_process`: an npm install runs under `node`, and Homebrew
+/// puts the binary in a folder of its own. Used where taking a Claude for another program would lose an alert.
+pub fn may_be_claude(exe: &str) -> bool {
+    let norm = exe.replace('\\', "/");
+    let name = norm.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match_claude_process(exe).is_some() || name.is_empty() || name.starts_with("claude") || matches!(name, "node" | "bun" | "deno")
+}
+
 #[derive(Debug, Default)]
 pub struct ProcessTracker {
     known: HashMap<(u32, String), InstanceId>,

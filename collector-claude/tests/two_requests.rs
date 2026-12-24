@@ -214,6 +214,21 @@ fn closing_one_of_two_terminals_with_the_same_session_keeps_the_alert() {
     assert!(run.collector.snapshot().agents.is_empty());
 }
 
+/// The same for an npm install, which runs under `node`, and for a Homebrew one: a program that can be a Claude counts.
+#[test]
+fn closing_one_of_two_terminals_keeps_the_alert_for_every_kind_of_install() {
+    for exe in ["/opt/homebrew/bin/node", "/opt/homebrew/Caskroom/claude-code/2.1/claude", "C:\\Program Files\\nodejs\\node.exe"] {
+        let mut run = Run::new();
+        let other = run.scratch.path().join("sessions/41002.json");
+        std::fs::write(&other, json!({"pid":41002,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
+        run.adapter.core_mut().set_processes([41001, 41002].iter().map(|p| collector_claude::process::ProcInfo { pid: *p, start: "a".into(), exe: exe.into() }).collect());
+        run.poll();
+        run.tool("PreToolUse", "Bash", "tool-a");
+        run.asks("Bash");
+        assert_eq!(run.hook("SessionEnd", json!({"reason":"prompt_input_exit"})), AgentState::NeedsYou, "{exe}");
+    }
+}
+
 /// A crashed terminal's leftover registry file whose pid now runs another program is not a terminal: it must
 /// not keep the session listed after the live terminal ends (review finding 6).
 #[test]

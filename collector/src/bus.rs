@@ -106,9 +106,11 @@ fn push(q:&mut Queue,input:CollectorInput) {
 fn pop(q:&mut Queue)->Option<CollectorInput> {
     if let Some(front)=q.urgent.front() {
         if let CollectorInput::Event(urgent)=&front.input {
+            // A queued disconnect or reconnect decides whether the request can ring. What the other agents of that
+            // tool sent before it comes first, because the change applies to them as well.
+            let change=q.normal.iter().any(|queued|queued.sequence<front.sequence&&matches!(&queued.input,CollectorInput::Hooks{tool,..} if *tool==urgent.agent));
             let before=q.normal.iter().position(|queued|queued.sequence<front.sequence&&match &queued.input {
-                CollectorInput::Event(e)=>e.instance==urgent.instance,
-                // A queued disconnect or reconnect decides whether the request can ring.
+                CollectorInput::Event(e)=>e.instance==urgent.instance||change&&e.agent==urgent.agent,
                 CollectorInput::Hooks{tool,..}=>*tool==urgent.agent,
                 CollectorInput::Rebuild(_)=>true,_=>false,
             });

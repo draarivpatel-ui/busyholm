@@ -465,9 +465,9 @@ impl Collector {
             E::TurnInterrupted if i.view.state==S::Limited=> {i.turn_started=None;i.codex_open=false;}
             E::TurnEnd|E::TurnInterrupted=> {
                 // A turn whose 90 s of silence was inferred as finished may still end for real later (a long tool).
-                // After another ten minutes the inferred state fades to Idle. Only a remembered
-                // silent turn can still finish there.
-                let late_end=(i.view.state==S::YourTurn||i.view.state==S::Idle&&i.silent_turn.is_some())
+                // After another ten minutes the inferred state fades to Idle. The silent turn is remembered in both and
+                // forgotten with its end, so a second copy of that end counts nothing.
+                let late_end=matches!(i.view.state,S::YourTurn|S::Idle)&&i.silent_turn.is_some()
                     &&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&!i.codex_open;
                 if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
@@ -608,8 +608,8 @@ impl Collector {
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         for a in pending.alerts {
-            if a.last_confirmed_at<a.since||a.last_confirmed_at>pending.saved_at{return Err(CoreError::InvalidEvent);}
-            // The wall clock may have been set back since the file was written (NTP, DST fixes): keep the alert.
+            if a.last_confirmed_at<a.since{return Err(CoreError::InvalidEvent);}
+            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert.
             let mut a=a;a.since=a.since.min(wall);a.last_confirmed_at=a.last_confirmed_at.min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;

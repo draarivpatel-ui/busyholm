@@ -126,3 +126,22 @@ fn an_urgent_request_respects_a_queued_change_to_its_hooks() {
         assert_eq!(c.snapshot().attention.needs_you,expected as u8);
     }
 }
+
+/// The change to the hooks applies to every agent of the tool, so an end that came before it still counts.
+#[test]
+fn a_change_to_the_hooks_does_not_overtake_the_end_of_another_agents_turn() {
+    use collector::contracts::snapshot::HooksStatus;
+    let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+    c.set_hooks(Tool::Claude,HooksStatus::Installed);
+    let of=|kind:&str,agent:&str| {let mut e=event(kind,1,BASE);e.instance=agent.repeat(32);e};
+    c.ingest(of("turn_start","b")).unwrap();
+    let bus=EventBus::bounded(8);
+    bus.sender().send(of("turn_end","b")).unwrap();
+    bus.sender().hooks(Tool::Claude,HooksStatus::Missing).unwrap();
+    bus.sender().send(of("needs_permission","a")).unwrap();
+    let mut order=Vec::new();
+    while let Ok(input)=bus.receiver.try_recv() {
+        order.push(match input {CollectorInput::Event(e)=>e.instance[..1].to_owned(),CollectorInput::Hooks{..}=>"hooks".into(),_=>unreachable!()});
+    }
+    assert_eq!(order,["b","hooks","a"]);
+}

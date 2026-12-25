@@ -120,3 +120,33 @@ fn old_completion_does_not_clear_a_live_permission_request() {
     assert!(adapter.waiting(), "the old turn cannot answer the current request");
     assert_eq!(adapter.all_gone(&ctx).len(), 1, "a process exit must still close the alert");
 }
+
+#[test]
+fn a_replacement_of_a_startup_rollout_does_not_replay_history() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("sessions");
+    fs::create_dir_all(&root).unwrap();
+    let ctx = ctx();
+    let path = root.join("rollout-replaced.jsonl");
+    let old = ctx.now_ms() - 3_600_000;
+    let header = envelope("session_meta", json!({"id":"resumed"}), old);
+    append(&path, &[header.clone()]);
+    append(&path, &turn(old));
+    let mut adapter = CodexAdapter::watch(&root).unwrap();
+    let rebuilt = adapter.rebuild(&ctx).unwrap();
+    assert_eq!(rebuilt.iter().filter(|e| e.kind == EventKind::TurnEnd).count(), 1);
+
+    let replacement = scratch.0.join("replacement");
+    append(&replacement, &[header]);
+    append(&replacement, &turn(old));
+    append(&replacement, &turn(ctx.now_ms()));
+    fs::rename(replacement, path).unwrap();
+    let start = Instant::now();
+    let mut seen = Vec::new();
+    while start.elapsed() < Duration::from_secs(5) && !seen.iter().any(|e: &AgentEvent| e.kind == EventKind::TurnEnd) {
+        seen.extend(adapter.poll(&ctx).unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ends: Vec<_> = seen.iter().filter(|e| e.kind == EventKind::TurnEnd).map(|e| e.et).collect();
+    assert_eq!(ends, [Some(ctx.now_ms())]);
+}

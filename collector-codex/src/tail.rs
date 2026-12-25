@@ -65,6 +65,12 @@ impl RolloutTailer {
     pub fn checkpoint(&self) -> TailCheckpoint { self.checkpoint.clone() }
 
     pub fn poll(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        self.poll_with_context(adapter, ctx, false)
+    }
+
+    pub(crate) fn poll_with_context(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext, live_watch: bool)
+        -> Result<Vec<AgentEvent>, AdapterError>
+    {
         let mut file = open_readonly(&self.path)?;
         let metadata = file.metadata().map_err(|_| AdapterError::Io)?;
         if !metadata.is_file() { return Err(AdapterError::InvalidPayload); }
@@ -74,7 +80,10 @@ impl RolloutTailer {
             || self.checkpoint.identity.is_some_and(|previous| previous != identity)
             || metadata.len() < self.checkpoint.offset
         {
-            self.checkpoint = TailCheckpoint::default(); self.recent = false;
+            self.checkpoint = TailCheckpoint::default();
+            // A replacement after rebuild has the same history rules as a newly discovered file.
+            self.recent = live_watch;
+            self.live_only = live_watch;
         }
         self.checkpoint.identity = Some(identity);
         let mut events = Vec::new();

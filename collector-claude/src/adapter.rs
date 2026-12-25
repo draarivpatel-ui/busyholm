@@ -94,7 +94,7 @@ pub struct ClaudeCore {
     resume: VecDeque<(PathBuf, TailEntry)>,
     // Wall time for the event and monotonic time for the grace period.
     left_busy: HashMap<InstanceId, (u64, u64)>,
-    last_discovery: Option<u64>,
+    last_discovery_mono: Option<u64>,
     procs: Option<Vec<ProcInfo>>,
 }
 
@@ -113,7 +113,7 @@ impl ClaudeCore {
             tails: HashMap::new(),
             resume: VecDeque::new(),
             left_busy: HashMap::new(),
-            last_discovery: None,
+            last_discovery_mono: None,
             procs: None,
         }
     }
@@ -304,7 +304,6 @@ impl ClaudeCore {
         }
         self.tails.retain(|p, _| present.contains(p));
         self.resume.retain(|(p, _)| present.contains(p));
-        self.last_discovery = Some(now_ms);
     }
 
     fn cycle(&mut self, now_ms: u64, mono_ms: u64, id: &dyn Fn(&str) -> InstanceId, rebuild: bool) -> Vec<AgentEvent> {
@@ -362,8 +361,9 @@ impl ClaudeCore {
         }
 
         // 3. Transcripts.
-        if rebuild || self.last_discovery.map_or(true, |t| now_ms.saturating_sub(t) >= DISCOVERY_MS) {
+        if rebuild || self.last_discovery_mono.is_none_or(|t| mono_ms.saturating_sub(t) >= DISCOVERY_MS) {
             self.discover(now_ms);
+            self.last_discovery_mono = Some(mono_ms);
         }
         let mut events: Vec<PendingEvent> = Vec::new();
         let mut dead: Vec<PathBuf> = Vec::new();

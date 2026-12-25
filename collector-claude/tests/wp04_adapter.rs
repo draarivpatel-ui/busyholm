@@ -55,3 +55,22 @@ fn rebuild_and_poll_on_an_empty_root_return_nothing() {
     assert!(a.rebuild(&c).unwrap().is_empty());
     assert!(a.poll(&c).unwrap().is_empty());
 }
+
+#[test]
+fn a_backward_clock_change_does_not_pause_transcript_discovery() {
+    let scratch = Scratch::new("discovery-clock");
+    let clock = Arc::new(FakeClock::new(NOW));
+    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([7; 32]) };
+    let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+    assert!(adapter.rebuild(&ctx).unwrap().is_empty());
+
+    let corrected = NOW - 3_600_000;
+    clock.set_wall(corrected);
+    let path = scratch.join("projects/synthetic/session.jsonl");
+    std::fs::write(&path, b"{\"type\":\"user\",\"sessionId\":\"session\",\"origin\":{\"kind\":\"human\"}}\n").unwrap();
+    std::fs::File::options().write(true).open(path).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(corrected)).unwrap();
+    clock.advance(collector_claude::adapter::DISCOVERY_MS);
+    assert_eq!(summs(&adapter.poll(&ctx).unwrap()), ["turn_start/log/exact"]);
+    assert!(adapter.poll(&ctx).unwrap().is_empty());
+}

@@ -128,6 +128,10 @@ export interface DisplayList {
   animating: boolean;
 }
 
+function oldestFirst(a: AlertRec, b: AlertRec): number {
+  return a.since - b.since || (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0);
+}
+
 interface AlertRec {
   agent: string;
   tool: Tool;
@@ -420,7 +424,7 @@ export class WorldModel {
   /** Agents waiting on the user, oldest first (for the ambient card and tests). Ids, tools and times only. */
   waiting(): { id: string; tool: Tool; species: Species; scarf: number; ordinal: number; reason: NeedsYouReason; since: number }[] {
     return [...this.alerts.values()]
-      .sort((a, b) => a.since - b.since || (a.agent < b.agent ? -1 : 1))
+      .sort(oldestFirst)
       .map((al) => {
         const r = this.res.get(al.agent);
         return { id: al.agent, tool: al.tool, species: r?.species ?? this.speciesFor(al.tool), scarf: r?.scarf ?? 0, ordinal: r?.ordinal ?? 1, reason: al.reason, since: al.since };
@@ -590,7 +594,7 @@ export class WorldModel {
     }
 
     if (this.alerts.has(r.id) || r.state === 'needs_you') {
-      const waiting = [...this.alerts.values()].sort((a, b) => a.at - b.at || (a.agent < b.agent ? -1 : 1));
+      const waiting = [...this.alerts.values()].sort(oldestFirst);
       const q = Math.max(0, waiting.findIndex((a) => a.agent === r.id));
       const spot = L.bell.rope - q * 13;
       const arrived = r.arrivedAt;
@@ -841,7 +845,7 @@ export class WorldModel {
     let raised = this.alerts.size > 0;
     if (!raised) this.flagRaisedAt = null;
     else if (this.flagRaisedAt === null) this.flagRaisedAt = t;
-    const oldest = [...this.alerts.values()].sort((a, b) => a.t - b.t)[0];
+    const oldest = [...this.alerts.values()].sort(oldestFirst)[0];
     const icon: FlagIcon = oldest ? oldest.reason : 'none';
     let ringing = false;
     let swing: -1 | 0 | 1 = 0;

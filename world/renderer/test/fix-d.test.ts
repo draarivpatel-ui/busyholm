@@ -381,3 +381,13 @@ test('a working resident takes the place of a departed resident when the worksho
   r.advance(20_000);
   assert.deepEqual(lastFrame(r).residents.map(x => x.id).sort(), agents.slice(1).map(a => a.id).sort());
 });
+
+test('opening ambient with two waits shows the oldest request on the flag', () => {
+  const m = ambient();
+  m.setSnapshot(snapshot([
+    agent(1, { state: 'needs_you', reason: 'permission', since: T0 - 1000 }),
+    agent(2, { ordinal: 2, state: 'needs_you', reason: 'question', since: T0 - 60000 }),
+  ]), 1);
+  assert.equal(m.waiting()[0].id, hexId(2));
+  assert.equal(m.step(1, false).flag.icon, 'question');
+});

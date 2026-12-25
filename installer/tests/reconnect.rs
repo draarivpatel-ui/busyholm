@@ -1,0 +1,44 @@
+//! Reconnecting after another tool has edited the agent's settings.
+mod common;
+
+use busyholm_installer::Component;
+use common::*;
+
+#[test]
+fn adding_the_other_part_while_reselecting_the_first_preserves_both() {
+    let parts = [Component::ClaudeHooks, Component::ClaudeStatusline];
+    let original = br#"{"statusLine":{"type":"command","command":"echo mine"}}"#;
+    for first in parts {
+        let sb = sandbox();
+        sb.write_settings(original);
+        sb.install(&[first]);
+        let tag = tag_of(&sb);
+        sb.install(&parts);
+        let connected = parse(&sb.read_settings());
+        assert_eq!(count_ours(&connected, &tag), CLAUDE_EVENTS.len());
+        assert!(connected["statusLine"]["command"].as_str().unwrap().contains(&tag));
+        sb.disconnect(&[]);
+        assert_eq!(sb.read_settings(), original);
+    }
+}
+
+#[test]
+fn reconnect_repairs_a_missing_hook_without_duplicating_the_others() {
+    let sb = sandbox();
+    let parts = [Component::CodexHooks];
+    sb.install(&parts);
+    let path = sb.layout.codex_hooks();
+    let tag = tag_of(&sb);
+    let mut settings = parse(&std::fs::read(&path).unwrap());
+    settings["hooks"].as_object_mut().unwrap().remove("Stop");
+    let mine = serde_json::json!({"hooks":[{"type":"command","command":"echo mine"}]});
+    settings["hooks"]["SessionStart"].as_array_mut().unwrap().push(mine.clone());
+    std::fs::write(&path, settings.to_string()).unwrap();
+
+    sb.install(&parts);
+    let repaired = parse(&std::fs::read(&path).unwrap());
+    assert_eq!(repaired["hooks"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(count_ours(&repaired, &tag), CODEX_EVENTS.len());
+    sb.disconnect(&[]);
+    assert_eq!(parse(&std::fs::read(path).unwrap()), serde_json::json!({"hooks":{"SessionStart":[mine]}}));
+}

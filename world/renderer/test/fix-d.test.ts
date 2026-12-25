@@ -350,3 +350,13 @@ describe('M10 follow-up: a stale snapshot does not undo a terminal moment', () =
     assert.deepEqual(m.waiting(), []);
   });
 });
+
+test('reduced motion redraws a change of species even when the pose stays still', () => {
+  const { r } = setup({ reducedMotion: true });
+  r.setSnapshot(snapshot([agent(1)]));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents[0].species, 'beaver');
+  r.updateSettings({ species: { claude: 'frog' } });
+  r.advance(500);
+  assert.equal(lastFrame(r).residents[0].species, 'frog');
+});

@@ -116,7 +116,7 @@ export function createRenderer(opts: RendererOptions): Renderer {
     const k = xf.s * xf.res;
     const q = (v: number) => Math.round(v * k);
     const parts: string[] = [dl.layoutKey, dl.sky.phase.toFixed(4), dl.sky.weather, dl.sky.season, String(q(dl.camX * 4)), String(q(dl.clouds)), String(dl.particleStep)];
-    for (const r of dl.residents) parts.push(`${r.id.slice(0, 6)}${r.pose}${q(r.x)}${q(r.dy)}${r.facing}${r.alpha}${r.glow ? 1 : 0}`);
+    for (const r of dl.residents) parts.push(`${r.id}:${r.species}:${r.scarf}:${r.helper}:${r.pose}${q(r.x)}${q(r.dy)}${r.facing}${r.alpha}${r.glow ? 1 : 0}`);
     const f = dl.flag;
     parts.push(`F${f.raised ? 1 : 0}${f.icon}${f.ringing ? f.swing : 'x'}${f.wave}${f.rise}${dl.bellVisible ? 1 : 0}`);
     for (const [id, a] of dl.parts) parts.push(id + Math.round(a * 24));

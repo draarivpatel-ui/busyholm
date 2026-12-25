@@ -101,3 +101,17 @@ fn a_clock_set_back_before_saving_keeps_the_alert_through_two_restarts() {
         assert_eq!(state(&c),"needs_you");
     }
 }
+
+#[test]
+fn a_real_stop_after_the_silent_turn_has_faded_to_idle_counts_once() {
+    let clock=Arc::new(FakeClock::new(BASE));
+    let mut c=Collector::new(clock.clone(),1);
+    c.ingest(with(event("turn_start",BASE),Some(7),None)).unwrap();
+    clock.advance(720_000);
+    c.tick();
+    assert_eq!(state(&c),"idle");
+    let end=with(event("turn_end",clock.now_ms()),Some(7),None);
+    c.ingest(end.clone()).unwrap();
+    c.ingest(end).unwrap();
+    assert_eq!(turns(&c),1);
+}

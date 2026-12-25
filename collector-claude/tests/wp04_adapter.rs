@@ -60,7 +60,7 @@ fn rebuild_and_poll_on_an_empty_root_return_nothing() {
 fn a_backward_clock_change_does_not_pause_transcript_discovery() {
     let scratch = Scratch::new("discovery-clock");
     let clock = Arc::new(FakeClock::new(NOW));
-    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([7; 32]) };
+    let ctx = AdapterContext { clock: clock.clone(), ..ctx() };
     let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
     assert!(adapter.rebuild(&ctx).unwrap().is_empty());
 

@@ -19,7 +19,9 @@ fn turn(at: u64) -> [Vec<u8>; 2] {
 }
 fn append(path: &Path, records: &[Vec<u8>]) {
     let mut file = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-    for record in records { file.write_all(record).unwrap(); file.write_all(b"\n").unwrap(); }
+    // One write, so that the watcher never meets half of it.
+    let lines: Vec<u8> = records.iter().flat_map(|record| [record.as_slice(), b"\n"].concat()).collect();
+    file.write_all(&lines).unwrap();
     file.sync_all().unwrap();
 }
 

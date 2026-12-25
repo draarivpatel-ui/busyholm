@@ -4,7 +4,7 @@ use std::{fs, io::Write, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicU64, 
     time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 use collector::{Adapter, AdapterContext, FakeClock, IdentityHasher};
 use collector::contracts::{AgentEvent, agent_event::EventKind};
-use collector_codex::CodexAdapter;
+use collector_codex::{CodexAdapter, RolloutTailer};
 use serde_json::{json, Value};
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 }
@@ -19,9 +19,7 @@ fn turn(at: u64) -> [Vec<u8>; 2] {
 }
 fn append(path: &Path, records: &[Vec<u8>]) {
     let mut file = fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-    // One write, so that the watcher never meets half of it.
-    let lines: Vec<u8> = records.iter().flat_map(|record| [record.as_slice(), b"\n"].concat()).collect();
-    file.write_all(&lines).unwrap();
+    for record in records { file.write_all(record).unwrap(); file.write_all(b"\n").unwrap(); }
     file.sync_all().unwrap();
 }
 
@@ -94,11 +92,6 @@ fn a_new_rollout_already_past_the_backfill_window_is_read_from_its_start() {
 
 #[test]
 fn old_completion_does_not_clear_a_live_permission_request() {
-    // An hour ago, and inside the window that is still read as recent.
-    for age in [3_600_000, 300_000] { old_completion(age); }
-}
-
-fn old_completion(age: u64) {
     let scratch = Scratch::new();
     let root = scratch.0.join("sessions");
     fs::create_dir_all(&root).unwrap();
@@ -109,7 +102,7 @@ fn old_completion(age: u64) {
     // The hook arrives before the watcher catches up with the resumed file.
     adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"resumed","tool_name":"Bash"}"#, &ctx).unwrap();
     assert!(adapter.waiting());
-    let old = ctx.now_ms() - age;
+    let old = ctx.now_ms() - 3_600_000;
     let file = root.join("rollout-resumed.jsonl");
     append(&file, &[
         envelope("session_meta", json!({"id":"resumed"}), old),
@@ -128,30 +121,35 @@ fn old_completion(age: u64) {
     assert_eq!(adapter.all_gone(&ctx).len(), 1, "a process exit must still close the alert");
 }
 
+/// Old and new are told apart by the turn, because the clock can be set back while an agent works.
 #[test]
-fn an_ending_written_after_the_clock_was_set_back_still_counts() {
+fn only_the_end_of_its_own_turn_answers_a_permission_request() {
     let scratch = Scratch::new();
     let root = scratch.0.join("sessions");
     fs::create_dir_all(&root).unwrap();
     let ctx = ctx();
-    let mut adapter = CodexAdapter::watch(&root).unwrap();
-    assert!(adapter.rebuild(&ctx).unwrap().is_empty());
-    let wait_for = |adapter: &mut CodexAdapter, kind: EventKind| {
-        let start = Instant::now();
-        while !adapter.poll(&ctx).unwrap().iter().any(|e| e.kind == kind) {
-            assert!(start.elapsed() < Duration::from_secs(5), "{kind:?} was lost");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    let mut adapter = CodexAdapter::for_root(&root).unwrap();
+    let file = root.join("rollout-resumed.jsonl");
+    let mut tailer = RolloutTailer::new(&file).unwrap();
+    // The same time for all: five minutes before the request.
+    let event = |kind: &str, turn: &str| envelope("event_msg", json!({"type":kind,"turn_id":turn}), ctx.now_ms() - 300_000);
+    let mut ends = |adapter: &mut CodexAdapter, records: &[Vec<u8>]| {
+        append(&file, records);
+        let events = tailer.poll(adapter, &ctx).unwrap();
+        events.iter().filter(|e| matches!(e.kind, EventKind::TurnEnd | EventKind::TurnInterrupted)).count()
     };
-    let file = root.join("rollout-running.jsonl");
-    let now = ctx.now_ms();
-    append(&file, &[envelope("session_meta", json!({"id":"running"}), now), envelope("event_msg", json!({"type":"task_started"}), now)]);
-    wait_for(&mut adapter, EventKind::TurnStart);
-    adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"running","tool_name":"Bash"}"#, &ctx).unwrap();
-    assert!(adapter.waiting());
-    // Five minutes before the request by the clock, but written after it.
-    append(&file, &[envelope("event_msg", json!({"type":"task_complete"}), now - 300_000)]);
-    wait_for(&mut adapter, EventKind::TurnEnd);
+    for (old, end) in [("task_complete", "task_complete"), ("turn_aborted", "turn_aborted")] {
+        adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"resumed","turn_id":"new","tool_name":"Bash"}"#, &ctx).unwrap();
+        assert!(adapter.waiting());
+        let history = [envelope("session_meta", json!({"id":"resumed"}), ctx.now_ms()), event("task_started", "old"), event(old, "old"), event("task_started", "new")];
+        assert_eq!(ends(&mut adapter, &history), 1, "every ending is passed on");
+        assert!(adapter.waiting(), "the old turn answered the request");
+        assert_eq!(ends(&mut adapter, &[event(end, "new")]), 1);
+        assert!(!adapter.waiting(), "the request is over with its turn");
+    }
+    // An older Codex names no turn. Then any ending counts.
+    adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"resumed","tool_name":"Bash"}"#, &ctx).unwrap();
+    assert_eq!(ends(&mut adapter, &[event("task_complete", "another")]), 1);
     assert!(!adapter.waiting());
 }
 

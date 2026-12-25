@@ -31,8 +31,6 @@ pub struct RolloutTailer {
     checkpoint: TailCheckpoint,
     recent: bool,
     live_only: bool,
-    /// How much a file attached later held when it was met. `None` until the first read measures it.
-    history: Option<u64>,
     pub(crate) needs_more: bool,
 }
 
@@ -44,7 +42,7 @@ impl RolloutTailer {
         if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
             return Err(AdapterError::InvalidPayload);
         }
-        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, history: Some(0), needs_more: false })
+        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, needs_more: false })
     }
 
     pub fn resume(path: impl AsRef<Path>, checkpoint: TailCheckpoint) -> Result<Self, AdapterError> {
@@ -61,7 +59,7 @@ impl RolloutTailer {
     /// A file first seen after startup (new, resumed or long idle), without records older than `RECENT_MS`: all of it
     /// when its session began within `RECENT_MS`, else its recent tail.
     pub(crate) fn live(path: &Path) -> Result<Self, AdapterError> {
-        let mut tailer = Self::recent(path)?; tailer.live_only = true; tailer.history = None; Ok(tailer)
+        let mut tailer = Self::recent(path)?; tailer.live_only = true; Ok(tailer)
     }
 
     pub fn checkpoint(&self) -> TailCheckpoint { self.checkpoint.clone() }
@@ -86,10 +84,8 @@ impl RolloutTailer {
             // A replacement after rebuild has the same history rules as a newly discovered file.
             self.recent = live_watch;
             self.live_only = live_watch;
-            self.history = if live_watch { None } else { Some(0) };
         }
         self.checkpoint.identity = Some(identity);
-        let history = *self.history.get_or_insert(metadata.len());
         let mut events = Vec::new();
         if self.recent {
             // Recover the session hash from the bounded header before the recent tail.
@@ -132,12 +128,7 @@ impl RolloutTailer {
                     // CRLF files: a blank CRLF line is blank, not a malformed record.
                     if line.last() == Some(&b'\r') { line.pop(); }
                     if !self.checkpoint.discarding && !line.is_empty() {
-                        let mut mapped = crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?;
-                        // A resumed file can hold an old completion that would answer a newer permission request.
-                        // Only what it held when it was met is compared by time: the clock can be set back while an
-                        // agent works, and what is written then is real.
-                        if position <= history { mapped.retain(|e| !adapter.waits.is_older(e)); }
-                        events.extend(mapped);
+                        events.extend(crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?);
                     }
                     self.checkpoint.discarding = false;
                     self.checkpoint.offset = position;
@@ -303,57 +294,3 @@ fn file_identity(file: &File) -> Result<FileIdentity, AdapterError> {
 
 #[cfg(not(any(unix, windows)))]
 fn file_identity(_file: &File) -> Result<FileIdentity, AdapterError> { Err(AdapterError::Unsupported) }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use collector::{contracts::agent_event::EventKind, Adapter, FakeClock, IdentityHasher};
-    use std::{io::Write, sync::Arc};
-
-    const NOW: u64 = 1_800_000_000_000;
-
-    fn line(kind: &str, payload: &str, at: u64) -> String {
-        format!("{{\"timestamp\":{at},\"type\":\"{kind}\",\"payload\":{payload}}}\n")
-    }
-
-    /// Reads `met`, asks for permission, reads `later`. True when the turn's end got through.
-    fn ending_arrives(name: &str, ask_first: bool, met: &str, later: &str) -> bool {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
-            .join(format!("target/tail-tests/{}-{name}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("rollout-met.jsonl");
-        let ctx = AdapterContext { clock: Arc::new(FakeClock::new(NOW)), identities: IdentityHasher::new([41; 32]) };
-        let mut adapter = CodexAdapter::for_root(&root).unwrap();
-        let ask = |adapter: &mut CodexAdapter| {
-            adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash"}"#, &ctx).unwrap();
-            assert!(adapter.waiting());
-        };
-        fs::write(&path, met).unwrap();
-        let mut tailer = RolloutTailer::live(&path).unwrap();
-        if ask_first { ask(&mut adapter); }
-        let mut events = tailer.poll(&mut adapter, &ctx).unwrap();
-        if !ask_first { ask(&mut adapter); }
-        fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(later.as_bytes()).unwrap();
-        events.extend(tailer.poll(&mut adapter, &ctx).unwrap());
-        let ended = events.iter().any(|e| e.kind == EventKind::TurnEnd);
-        assert_eq!(adapter.waiting(), !ended);
-        fs::remove_dir_all(&root).unwrap();
-        ended
-    }
-
-    #[test]
-    fn only_what_a_file_held_when_it_was_met_is_compared_by_time() {
-        let meta = line("session_meta", r#"{"id":"s"}"#, NOW);
-        // Five minutes before the request by the clock: copied history, or written after the clock was set back.
-        let end = line("event_msg", r#"{"type":"task_complete"}"#, NOW - 300_000);
-        let start = line("event_msg", r#"{"type":"task_started"}"#, NOW);
-        let half = meta.len() / 2;
-        assert!(!ending_arrives("held", true, &format!("{meta}{end}{start}"), ""), "copied history answered a request");
-        assert!(ending_arrives("written-later", false, &format!("{meta}{start}"), &end), "a real ending was lost");
-        assert!(ending_arrives("half-a-header", false, &meta[..half], &format!("{}{start}{end}", &meta[half..])),
-            "a real ending behind a header that was still being written was lost");
-        // Longer than one read takes: the rest is still what the file held.
-        let long = format!("{meta}{}{end}", start.repeat(RECORD_BUDGET + 10));
-        assert!(!ending_arrives("long", true, &long, ""), "copied history in the second read answered a request");
-    }
-}

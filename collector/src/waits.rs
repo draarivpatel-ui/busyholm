@@ -17,7 +17,7 @@ const MAX_INSTANCES:usize=256;
 /// The tool call a hook is about.
 pub struct Call<'a> {pub name:Option<&'a str>,pub id:Option<String>}
 struct Tool {id:String,name:Option<u64>,started:u64,ended:bool}
-struct Ask {kind:E,id:Option<String>,name:Option<u64>,at:u64,t:u64}
+struct Ask {kind:E,id:Option<String>,name:Option<u64>,at:u64,turn:Option<String>}
 #[derive(Default)]
 struct Agent {tools:Vec<Tool>,asks:Vec<Ask>,several:bool}
 #[derive(Default)]
@@ -37,6 +37,10 @@ impl Agent {
     fn ask(&mut self,ask:Ask) {
         if self.asks.len()>=MAX_TOOLS||ask.id.is_some()&&self.asks.iter().any(|a|a.id==ask.id) {return;}
         self.asks.push(ask);self.several|=self.asks.len()>1;
+    }
+    /// Every open request names its turn, and the event names another one.
+    fn is_of_other_turn(&self,e:&AgentEvent)->bool {
+        e.turn_id.is_some()&&!self.asks.is_empty()&&self.asks.iter().all(|a|a.turn.is_some()&&a.turn!=e.turn_id)
     }
     /// One call ended (or was refused): drops the requests that can no longer be open.
     fn end(&mut self,id:Option<&String>,went_on_ms:Option<u64>) {
@@ -61,6 +65,8 @@ impl Waits {
         let (name,id)=call.map_or((None,None),|c|(hash(c.name),c.id));
         match e.kind {
             E::TurnStart if !hook=>{},
+            // The end of another turn, such as one in the copied history of a resumed session, answers nothing.
+            E::TurnEnd|E::TurnInterrupted if self.agents.get(&e.instance).is_some_and(|a|a.is_of_other_turn(e))=>{},
             E::TurnStart|E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit|E::SessionEnd=>{self.agents.remove(&e.instance);},
             E::Answered if e.source==EventSource::Registry=>{self.agents.remove(&e.instance);},
             E::Heartbeat if hook=>if let Some(id)=id {self.agent(&e.instance).start(id,name,mono);},
@@ -68,7 +74,7 @@ impl Waits {
                 let agent=self.agent(&e.instance);
                 if let Some(id)=&e.request_id {agent.start(id.clone(),name,mono);}
                 // A notification names no tool. It only repeats an open request of its kind.
-                if name.is_some()||agent.asks.iter().all(|a|a.kind!=e.kind) {agent.ask(Ask{kind:e.kind,id:e.request_id.clone(),name,at:mono,t:e.t});}
+                if name.is_some()||agent.asks.iter().all(|a|a.kind!=e.kind) {agent.ask(Ask{kind:e.kind,id:e.request_id.clone(),name,at:mono,turn:e.turn_id.clone()});}
             },
             E::ToolEnd|E::Answered=>{
                 let Some(agent)=self.agents.get_mut(&e.instance) else {return};
@@ -86,13 +92,6 @@ impl Waits {
             },
             _=>{},
         }
-    }
-    /// A log line about something that ended before the open requests were made, such as the copied history of a
-    /// resumed session. It cannot answer them. One second is left for clocks and slow writes.
-    pub fn is_older(&self,e:&AgentEvent)->bool {
-        matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit|E::SessionEnd|E::ToolEnd|E::Answered)
-            &&e.et.is_some_and(|et|self.agents.get(&e.instance).is_some_and(|a|
-                !a.asks.is_empty()&&a.asks.iter().all(|ask|et.saturating_add(1000)<ask.t)))
     }
     /// The agents with an open request.
     pub fn waiting(&self)->impl Iterator<Item=&String> {self.agents.iter().filter(|(_,a)|!a.asks.is_empty()).map(|(id,_)|id)}

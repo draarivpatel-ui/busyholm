@@ -87,3 +87,17 @@ fn a_late_log_copy_of_an_earlier_event_does_not_clear_a_fresh_hook_alert() {
     c.ingest(copy).unwrap();
     assert_eq!(state(&c),"needs_you");
 }
+
+#[test]
+fn a_clock_set_back_before_saving_keeps_the_alert_through_two_restarts() {
+    let clock=Arc::new(FakeClock::new(BASE));
+    let mut c=Collector::new(clock.clone(),1);
+    c.ingest(event("needs_permission",BASE)).unwrap();
+    clock.set_wall(BASE-7_200_000);
+    for _ in 0..2 {
+        let pending=c.pending_alerts();
+        c=Collector::new(clock.clone(),1);
+        c.restore_pending(pending).unwrap();
+        assert_eq!(state(&c),"needs_you");
+    }
+}

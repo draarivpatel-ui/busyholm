@@ -722,3 +722,17 @@ fn m_many_episodes_and_answers_stay_functional() {
     let _ = nf.tick(1_000_000, &ON);
     assert!(nf.next_due().is_none() || nf.next_due().unwrap() > 0);
 }
+
+#[test]
+fn an_idless_answer_after_a_clock_rollback_cancels_the_reminder() {
+    let mut nf = Notifier::ordered();
+    let earlier = T0 - 7_200_000;
+    assert_eq!(nf.on_moment(&needs(T0, 1, "claude", None, "permission"), 0, &ON).len(), 1);
+    nf.on_moment(&answered(earlier, 1, "claude", None), 10_000, &ON);
+    let mut agent = working(1, "claude", 1);
+    agent["since"] = json!(earlier);
+    agent["started_at"] = json!(earlier);
+    nf.on_snapshot(&snap(earlier, vec![agent]), 10_001, &ON);
+    assert!(nf.tick(RENOTIFY_AFTER_MS, &ON).is_empty());
+    assert_eq!(nf.on_moment(&needs(earlier + 300_000, 1, "claude", None, "question"), 310_000, &ON).len(), 1);
+}

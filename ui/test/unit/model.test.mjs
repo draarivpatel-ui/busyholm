@@ -110,3 +110,17 @@ test('a main agent waits when a helper of its helper waits', () => {
   // The main agent is not listed: the one that waits stands for itself.
   assert.deepEqual(M.sortAgents(agents.slice(1)).map((a) => a.id), ['g']);
 });
+
+test('a live answer updates both windows after the clock moves back', () => {
+  const t = 1791806400000;
+  const waiting = { t, agents: [A({ state: 'needs_you', reason: 'permission' })] };
+  const answered = { t: t - 7200000, agents: [A({ state: 'working' })] };
+  const now = answered.t + 50;
+  const shown = M.acceptSnapshot(waiting, answered, now) ? answered : waiting;
+  assert.equal(M.summary(shown).needsYou, 0);
+  assert.equal(M.acceptSnapshot(shown, waiting, now), false, 'a late pre-change copy cannot reopen it');
+  assert.equal(M.acceptSnapshot(shown, { ...answered, t: answered.t - 1000 }, now), false, 'ordinary stale snapshot');
+  // The clock of the window may be a little behind the collector's.
+  assert.equal(M.acceptSnapshot({ ...answered, t: now - 5000 }, { ...answered, t: now + 1 }, now), true, 'newest, a moment ahead');
+  assert.equal(M.acceptSnapshot({ ...answered, t: now + 1 }, { ...answered, t: now - 100 }, now), false, 'older, after one a moment ahead');
+});

@@ -166,8 +166,8 @@ export async function getSettings() {
  * Save the WHOLE Settings v1 object (never a partial patch, so the core writes it atomically or
  * not at all). Resolves { ok: true, settings } or { ok: false, error }.
  */
-export async function setSettings(settings) {
-  const r = await call("bh_set_settings", { settings });
+export async function setSettings(settings, base) {
+  const r = await call("bh_set_settings", { settings, base });
   if (r.noCore) {
     localSettings = clone(settings);
     emitLocal("bh:settings", localSettings);

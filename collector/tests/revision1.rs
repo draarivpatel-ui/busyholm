@@ -145,3 +145,45 @@ fn a_change_to_the_hooks_does_not_overtake_the_end_of_another_agents_turn() {
     }
     assert_eq!(order,["b","hooks","a"]);
 }
+
+#[test]
+fn a_full_data_queue_cannot_lose_a_disconnect() {
+    use collector::contracts::snapshot::HooksStatus;
+    let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+    c.set_hooks(Tool::Claude,HooksStatus::Installed);
+    let bus=EventBus::bounded(1);
+    let sender=bus.sender();
+    sender.send(event("heartbeat",1,BASE)).unwrap();
+    let result=sender.hooks(Tool::Claude,HooksStatus::Missing);
+    while let Ok(input)=bus.receiver.try_recv() {
+        match input {
+            CollectorInput::Hooks{tool,status}=>c.set_hooks(tool,status),
+            CollectorInput::Event(e)=>{c.ingest(e).unwrap();},
+            _=>unreachable!(),
+        }
+    }
+    sender.send(event("needs_permission",1,BASE)).unwrap();
+    let CollectorInput::Event(e)=bus.receiver.try_recv().unwrap() else {panic!()};
+    assert!(!c.ingest(e).unwrap().iter().any(|o|matches!(o,CollectorOutput::Moment(_))),"disconnect returned {result:?}");
+    assert_eq!(c.snapshot().attention.needs_you,0);
+    assert_eq!(result,Ok(()));
+}
+
+#[test]
+fn repeated_reports_while_full_keep_the_disconnect_before_the_reconnect() {
+    use collector::contracts::snapshot::HooksStatus::{Installed,Missing};
+    let bus=EventBus::bounded(1);
+    let sender=bus.sender();
+    sender.send(event("heartbeat",1,BASE)).unwrap();
+    for _ in 0..100 {
+        sender.hooks(Tool::Claude,Missing).unwrap();
+        sender.hooks(Tool::Claude,Installed).unwrap();
+    }
+    sender.shutdown().unwrap();
+    assert_eq!(sender.hooks(Tool::Claude,Missing),Err(collector::SendError::Closed));
+    assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Event(_))));
+    for expected in [Missing,Installed] {
+        assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Hooks{status,..}) if status==expected));
+    }
+    assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Shutdown)));
+}

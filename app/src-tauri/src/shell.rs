@@ -826,9 +826,13 @@ impl Core {
 // ------------------------------------------------------------------------------------------------
 
 impl Core {
-    fn update_settings(self: &Arc<Self>, new: Settings) -> Result<Settings, String> {
-        let old = self.settings();
-        self.settings.lock().unwrap().set(new.clone())?;
+    fn update_settings(self: &Arc<Self>, edit: impl FnOnce(&mut SettingsStore) -> Result<(), String>) -> Result<Settings, String> {
+        let (old, new) = {
+            let mut store = self.settings.lock().unwrap();
+            let old = store.get().clone();
+            edit(&mut store)?;
+            (old, store.get().clone())
+        };
         log("settings_saved", json!({}));
         let me = self.clone();
         let (o, n) = (old.clone(), new.clone());
@@ -910,10 +914,12 @@ impl Core {
         }
     }
 
-    fn set_layer_mode(self: &Arc<Self>, mode: LayerMode) {
-        let mut s = self.settings();
-        s.strip.layer_mode = mode;
-        let _ = self.update_settings(s);
+    fn tray_edit(self: &Arc<Self>, edit: impl FnOnce(&mut Settings)) {
+        let _ = self.update_settings(|store| {
+            let mut s = store.get().clone();
+            edit(&mut s);
+            store.set(s)
+        });
     }
 }
 
@@ -956,19 +962,11 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
                 "details" => c.open_surface("details"),
                 "settings" => c.open_surface("settings"),
                 "ambient" => c.open_surface("ambient"),
-                "strip" => {
-                    let mut s = c.settings();
-                    s.strip.enabled = !s.strip.enabled;
-                    let _ = c.update_settings(s);
-                }
-                "layer_on_top" => c.set_layer_mode(LayerMode::OnTop),
-                "layer_behind" => c.set_layer_mode(LayerMode::BehindWindows),
-                "layer_reserve" => c.set_layer_mode(LayerMode::ReserveSpace),
-                "autostart" => {
-                    let mut s = c.settings();
-                    s.other.launch_at_login = !s.other.launch_at_login;
-                    let _ = c.update_settings(s);
-                }
+                "strip" => c.tray_edit(|s| s.strip.enabled = !s.strip.enabled),
+                "layer_on_top" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::OnTop),
+                "layer_behind" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::BehindWindows),
+                "layer_reserve" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::ReserveSpace),
+                "autostart" => c.tray_edit(|s| s.other.launch_at_login = !s.other.launch_at_login),
                 "quit" => app.exit(0),
                 _ => {}
             }
@@ -1016,6 +1014,9 @@ impl Outlet for TauriOutlet {
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
             c.inner().on_attention(s.attention.needs_you > 0);
         }
+        wp11_glue::tray_attention(&self.app, s.attention.needs_you);
+    }
+    fn observe_snapshot(&self, s: &Snapshot) {
         wp11_glue::on_snapshot(&self.app, s);
     }
     fn moment(&self, m: &Moment) {
@@ -1148,9 +1149,12 @@ fn bh_get_settings(core: CoreState<'_>) -> Settings {
 }
 
 #[tauri::command]
-fn bh_set_settings(core: CoreState<'_>, settings: serde_json::Value) -> Result<Settings, String> {
+fn bh_set_settings(core: CoreState<'_>, settings: serde_json::Value, base: Option<Settings>) -> Result<Settings, String> {
     let s: Settings = busyholm_contracts::from_value(settings).map_err(|e| e.to_string())?;
-    core.inner().update_settings(s)
+    core.inner().update_settings(|store| match base {
+        Some(base) => store.set_from_page(&base, s),
+        None => store.set(s),
+    })
 }
 
 #[tauri::command]

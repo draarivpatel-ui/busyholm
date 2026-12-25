@@ -81,7 +81,7 @@ $("form").addEventListener("submit", async (e) => {
     showError(err.message);
     return;
   }
-  const r = await bridge.setSettings(next);
+  const r = await bridge.setSettings(next, current);
   if (!r.ok) {
     showError(r.error || "The settings could not be saved.");
     return;

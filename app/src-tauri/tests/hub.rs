@@ -10,10 +10,11 @@ use busyholm_app::hub::*;
 use busyholm_contracts::{Moment, Snapshot};
 
 #[derive(Default)]
-struct Rec { snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, notes: Mutex<Vec<String>> }
+struct Rec { feed: Mutex<Vec<u64>>, snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, notes: Mutex<Vec<String>> }
 impl Outlet for Rec {
+    fn observe_snapshot(&self, s: &Snapshot) { self.feed.lock().unwrap().push(s.t); }
     fn snapshot(&self, s: &Snapshot) { self.snaps.lock().unwrap().push((Instant::now(), s.t)); }
-    fn moment(&self, m: &Moment) { self.moments.lock().unwrap().push((Instant::now(), m.t)); }
+    fn moment(&self, m: &Moment) { self.feed.lock().unwrap().push(m.t); self.moments.lock().unwrap().push((Instant::now(), m.t)); }
     fn note(&self, e: &str, _d: serde_json::Value) { self.notes.lock().unwrap().push(e.to_string()); }
 }
 
@@ -69,6 +70,9 @@ fn moments_are_relayed_immediately_and_in_order() {
     let (hub, rec, sent) = start(items);
     std::thread::sleep(Duration::from_millis(600));
     hub.shutdown();
+    let mut expected = vec![T0];
+    for i in 0..5 { expected.extend([T0 + 10 + i, T0 + 100 + i]); }
+    assert_eq!(*rec.feed.lock().unwrap(), expected, "notification order before coalescing");
     let moments = rec.moments.lock().unwrap().clone();
     assert_eq!(moments.iter().map(|m| m.1).collect::<Vec<_>>(), (0..5).map(|i| T0 + 100 + i).collect::<Vec<_>>());
     let sent = sent.lock().unwrap().clone();

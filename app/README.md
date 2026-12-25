@@ -72,7 +72,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_visibility_ack` | `{ visible: bool }` | nothing | Optional: tells the core the page reached 0 fps or resumed. |
 | `bh_ambient_exit` | none | nothing | Ambient page: call on any key, click or mouse move over 8 px (SPEC 6.4). |
 | `bh_get_settings` | none | Settings v1 | |
-| `bh_set_settings` | `{ settings: Settings v1 }` | Settings v1 or an error string | The core validates, writes atomically and broadcasts `bh:settings`. |
+| `bh_set_settings` | `{ settings: Settings v1, base?: Settings v1 }` | Settings v1 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
 | `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" }` | nothing | |
 | `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient). |
 | `bh_page_event` | `{ name }` | nothing | Diagnostics for the acceptance tests: one of `resident_click`, `card_open`, `card_close`, `ambient_input`. The core writes it to the test log (when one is set) and ignores other names. |

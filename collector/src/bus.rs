@@ -52,7 +52,25 @@ impl EventSender {
     }
     /// A handle adapters keep to ask for an early poll (review r1 M5).
     pub fn waker(&self)->Waker {Waker{shared:self.shared.clone()}}
-    pub fn hooks(&self, tool:Tool,status:HooksStatus)->Result<(),SendError> {self.enqueue(CollectorInput::Hooks{tool,status})}
+    /// Installer reports must survive a full data queue. Keep their sequence relative to
+    /// events, including a disconnect followed by a reconnect (which resets verification).
+    pub fn hooks(&self, tool:Tool,status:HooksStatus)->Result<(),SendError> {
+        let mut q=self.shared.queue.lock().unwrap();
+        if q.closed||q.stop_at.is_some() {return Err(SendError::Closed);}
+        if q.urgent.len()+q.normal.len()>=self.shared.capacity {
+            // No data can enter while full. Bound the extra reports to one per (tool, status)
+            // since the last data item, keeping the last occurrence of each.
+            let last_urgent=q.urgent.back().map(|item|item.sequence);
+            let duplicate=q.normal.iter().enumerate().rev()
+                .take_while(|(_,item)|last_urgent.is_none_or(|seq|item.sequence>seq)&&matches!(item.input,CollectorInput::Hooks{..}))
+                .find(|(_,item)|matches!(item.input,CollectorInput::Hooks{tool:t,status:s} if t==tool&&s==status))
+                .map(|(index,_)|index);
+            if let Some(index)=duplicate {q.normal.remove(index);}
+        }
+        push(&mut q,CollectorInput::Hooks{tool,status});
+        self.shared.ready.notify_one();
+        Ok(())
+    }
     /// Asks the service to stop. The stop travels outside the bounded data queue, so it is never refused with
     /// `Full` (a lost stop hung Quit, review r1 H2): everything queued before it is still delivered, then
     /// `Shutdown`; sends after it get `Closed`. Only fails with `Closed` once the service is gone.

@@ -64,7 +64,7 @@ impl Collector for RealCollector {
         // INT-2: the installer's hook state goes to this run's bus; the link replays the newest reports now.
         if let Some(link) = &self.hooks {
             let hooks_sender = sender.clone();
-            link.attach(Box::new(move |tool, status| !matches!(hooks_sender.hooks(tool, status), Err(collector::SendError::Closed))));
+            link.attach(Box::new(move |tool, status| hooks_sender.hooks(tool, status).is_ok()));
         }
         std::thread::scope(|s| {
             // Turn the hub's stop flag into the collector's own shutdown message.

@@ -151,7 +151,17 @@ impl CodexWithProcesses {
 impl Adapter for CodexWithProcesses {
     fn tool(&self) -> Tool { Tool::Codex }
     fn set_waker(&mut self, waker: collector::Waker) { self.inner.set_waker(waker); }
-    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.map_hook(body, ctx) }
+    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        // The last wait can end and another start between polls. A process seen
+        // for the previous wait says nothing about the one about to begin, so the
+        // next poll looks again at once: the new one may be gone five seconds later.
+        if !self.inner.waiting() {
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+        }
+        self.inner.map_hook(body, ctx)
+    }
     fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
     fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let mut events = self.inner.poll(ctx)?;

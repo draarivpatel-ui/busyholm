@@ -5,7 +5,9 @@
 //! passes a monotonic millisecond clock (`now`) with each call, calls [`Notifier::tick`] when
 //! [`Notifier::next_due`] says a reminder is due, and shows whatever [`Notice`]s come back.
 //!
-//! Two clocks, never mixed:
+//! The shell uses `Notifier::ordered` on the validated feed before snapshot coalescing.
+//! There the order of arrival replaces wall time for episode comparisons, even if the clock
+//! goes backwards. For callers without feed order, `new` uses the two clocks below:
 //! - `t` inside a Snapshot or Moment is the collector's wall clock. It only orders signals about
 //!   the same agent against each other ("is this snapshot newer than that Moment?").
 //! - `now` is the caller's monotonic clock. It drives reminders, the error cooldown and the
@@ -121,6 +123,8 @@ struct AnsweredAt {
 
 #[derive(Default)]
 pub struct Notifier {
+    /// Only set when snapshots and Moments arrive in collector order.
+    sequence: Option<u64>,
     /// True while the newest snapshot is a demo one.
     demo: bool,
     /// At most one open episode per agent.
@@ -168,8 +172,20 @@ impl Notifier {
         Self::default()
     }
 
+    /// Use only on the original feed, never with snapshots delayed by the UI throttle.
+    pub fn ordered() -> Self {
+        Self { sequence: Some(0), ..Self::default() }
+    }
+
+    fn order(&mut self, wall: u64) -> u64 {
+        let Some(seq) = &mut self.sequence else { return wall };
+        *seq += 1;
+        *seq
+    }
+
     pub fn on_snapshot(&mut self, s: &Snapshot, now: u64, prefs: &Prefs) -> Vec<Notice> {
         self.prune(now);
+        let order = self.order(s.t);
         self.demo = s.demo;
 
         // Remember tool and ordinal per agent, and how many of each tool there are right now.
@@ -191,13 +207,13 @@ impl Notifier {
         let mut closing: Vec<String> = self
             .episodes
             .iter()
-            .filter(|(id, ep)| s.t > ep.last_seen_t && !waiting.contains(id.as_str()))
+            .filter(|(id, ep)| order > ep.last_seen_t && !waiting.contains(id.as_str()))
             .map(|(id, _)| id.clone())
             .collect();
         closing.sort();
         for id in closing {
             if let Some(ep) = self.episodes.remove(&id) {
-                self.record_answered(&id, ep.request.as_deref(), s.t, now);
+                self.record_answered(&id, ep.request.as_deref(), order, now);
             }
         }
 
@@ -210,7 +226,7 @@ impl Notifier {
                 request: a.request_id.as_deref(),
                 // The contract guarantees a reason for needs_you; Permission is the safe default.
                 reason: a.reason.unwrap_or(NeedsYouReason::Permission),
-                t: s.t,
+                t: order,
                 live: a.confidence == Confidence::Exact,
             };
             out.extend(self.signal(sig, now, prefs));
@@ -223,6 +239,7 @@ impl Notifier {
         let (Some(agent), Some(tool)) = (m.agent.as_deref(), m.tool) else {
             return Vec::new();
         };
+        let order = self.order(m.t);
         match m.kind {
             MomentKind::NeedsYou => {
                 let sig = Signal {
@@ -230,13 +247,13 @@ impl Notifier {
                     tool,
                     request: m.request_id.as_deref(),
                     reason: m.reason.unwrap_or(NeedsYouReason::Permission),
-                    t: m.t,
+                    t: order,
                     live: true,
                 };
                 self.signal(sig, now, prefs).into_iter().collect()
             }
             MomentKind::Answered => {
-                self.on_answered(agent, m.request_id.as_deref(), m.t, now);
+                self.on_answered(agent, m.request_id.as_deref(), order, now);
                 Vec::new()
             }
             MomentKind::TurnEnd => self.on_turn_end(agent, tool, m, now, prefs),

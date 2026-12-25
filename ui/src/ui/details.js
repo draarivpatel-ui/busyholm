@@ -187,8 +187,7 @@ function onMoment(m) {
 }
 
 function applySnapshot(s) {
-  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return;
-  if (snapshot && typeof s.t === "number" && s.t < snapshot.t) return;
+  if (!M.acceptSnapshot(snapshot, s, Date.now())) return;
   snapshot = s;
   clock.update(s);
   render();
@@ -234,7 +233,7 @@ $("btn-ambient").addEventListener("click", () => core.open("ambient"));
 $("btn-strip").addEventListener("click", async () => {
   const next = JSON.parse(JSON.stringify(settings));
   next.strip.enabled = !next.strip.enabled;
-  const r = await core.setSettings(next);
+  const r = await core.setSettings(next, settings);
   if (r.ok) settings = r.settings;
   render();
 });

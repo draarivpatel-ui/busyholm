@@ -106,7 +106,7 @@ function commit(row, mutate) {
     mutate(next);
     let r;
     try {
-      r = await core.setSettings(next);
+      r = await core.setSettings(next, saved);
     } catch (e) {
       r = { ok: false, error: "Busyholm could not save this setting." };
     }

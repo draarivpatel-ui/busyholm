@@ -120,4 +120,7 @@ test('a live answer updates both windows after the clock moves back', () => {
   assert.equal(M.summary(shown).needsYou, 0);
   assert.equal(M.acceptSnapshot(shown, waiting, now), false, 'a late pre-change copy cannot reopen it');
   assert.equal(M.acceptSnapshot(shown, { ...answered, t: answered.t - 1000 }, now), false, 'ordinary stale snapshot');
+  // The clock of the window may be a little behind the collector's.
+  assert.equal(M.acceptSnapshot({ ...answered, t: now - 5000 }, { ...answered, t: now + 1 }, now), true, 'newest, a moment ahead');
+  assert.equal(M.acceptSnapshot({ ...answered, t: now + 1 }, { ...answered, t: now - 100 }, now), false, 'older, after one a moment ahead');
 });

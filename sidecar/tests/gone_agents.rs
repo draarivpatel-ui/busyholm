@@ -133,3 +133,18 @@ fn a_new_wait_between_polls_does_not_inherit_the_last_process_sighting() {
     assert_eq!(w.wait(0), 1);
     assert_eq!(w.wait(30), 1, "the second session is still waiting");
 }
+
+#[test]
+fn a_codex_killed_soon_after_a_second_wait_began_loses_its_alert() {
+    let mut w = World::new(vec![process("codex", 7)], |source| sidecar::codex_adapter(CodexAdapter::new(), Some(Box::new(source))));
+    w.hook("UserPromptSubmit", json!({}));
+    w.hook("PreToolUse", json!({"tool_use_id": "a"}));
+    w.hook("PermissionRequest", json!({}));
+    assert_eq!(w.wait(1), 1);
+    w.hook("PostToolUse", json!({"tool_use_id": "a"}));
+    w.hook("PreToolUse", json!({"tool_use_id": "b"}));
+    w.hook("PermissionRequest", json!({}));
+    assert_eq!(w.wait(1), 1);
+    *w.procs.0.lock().unwrap() = Ok(vec![]);
+    assert_eq!(w.wait(30), 0, "it was seen in this wait, and is gone");
+}

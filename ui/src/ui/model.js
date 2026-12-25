@@ -86,7 +86,9 @@ export function acceptSnapshot(snapshot, s, now) {
   if (!snapshot || typeof s.t !== "number") return true;
   // The live collector and these windows share the machine clock. After a
   // rollback the pre-change copy is in the future, even if it arrives last.
-  if (!snapshot.demo && !s.demo && (snapshot.t > now) !== (s.t > now)) return s.t <= now;
+  // A few seconds ahead is only the usual small difference.
+  const future = (t) => t > now + 5000;
+  if (!snapshot.demo && !s.demo && future(snapshot.t) !== future(s.t)) return !future(s.t);
   return s.t >= snapshot.t;
 }
 

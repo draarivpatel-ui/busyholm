@@ -695,30 +695,34 @@ impl Installer {
         let fail = |detail: &str| InstallError::Verify { path: path.to_path_buf(), detail: detail.to_string() };
         let new_text = String::from_utf8(new_bytes.to_vec()).map_err(|_| fail("result is not UTF-8"))?;
         let Parsed::Doc(ndoc) = span::parse(&new_text).map_err(|_| fail("result is not valid JSON"))? else { return Err(fail("result is empty")) };
-        // removal on the result must give back the original document
+        // A reconnect can start with some of our hooks already present. Compare the user's
+        // settings on both sides, keeping every container that existed at preview time.
         let before = input.as_before();
-        let mut ch = Changes::default();
-        for (spec, _, replaced) in parts {
-            match spec {
-                Spec::Hooks { .. } => {
-                    let c = ops::remove_hooks(&new_text, &ndoc, tag, &before);
-                    ch.edits.extend(c.edits);
-                    ch.root_remove.extend(c.root_remove);
-                }
-                Spec::Status { .. } => {
-                    let c = ops::remove_statusline(&new_text, &ndoc, tag, replaced.as_deref(), None);
-                    ch.edits.extend(c.edits);
-                    ch.root_remove.extend(c.root_remove);
-                }
+        let without_ours = |text: &str, doc: &Doc, installed: bool| -> Result<Option<Value>, InstallError> {
+            let mut edits = Vec::new();
+            let mut remove = BTreeSet::new();
+            for (spec, changes, replaced) in parts {
+                let c = match spec {
+                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before),
+                    Spec::Status { .. } if installed && changes.unchanged == 0 => {
+                        ops::remove_statusline(text, doc, tag, replaced.as_deref(), None)
+                    }
+                    Spec::Status { .. } => continue,
+                };
+                edits.extend(c.edits);
+                remove.extend(c.root_remove);
             }
-        }
-        let mut edits = ch.edits;
-        if !ch.root_remove.is_empty() {
-            edits.extend(span::remove_spans(&span::member_spans(&ndoc.root), &ch.root_remove, ndoc.root.interior(), before.root_interior()));
-        }
-        span::sort_and_check(&mut edits).map_err(|e| fail(&e))?;
-        let back = span::apply(&new_text, &edits);
-        let (a, b) = (parse_value(&back), input.value());
+            if !remove.is_empty() {
+                edits.extend(span::remove_spans(&span::member_spans(&doc.root), &remove, doc.root.interior(), before.root_interior()));
+            }
+            if edits.is_empty() {
+                return Ok(parse_value(text));
+            }
+            span::sort_and_check(&mut edits).map_err(|e| fail(&e))?;
+            Ok(parse_value(&span::apply(text, &edits)))
+        };
+        let a = without_ours(&new_text, &ndoc, true)?;
+        let b = without_ours(&input.text, &input.doc, false)?;
         if a.is_none() || a != b {
             return Err(fail("removing our entries from the result does not give back the original document"));
         }
@@ -1339,14 +1343,6 @@ impl Input {
             Style { nl: self.nl, unit: "  ".into(), compact: false }
         } else {
             span::detect_style(&self.text, Some(&self.doc.root))
-        }
-    }
-
-    /// The original document as a value (a missing or blank file is `{}`).
-    fn value(&self) -> Option<Value> {
-        match &self.real {
-            Some(t) => parse_value(t),
-            None => Some(serde_json::json!({})),
         }
     }
 

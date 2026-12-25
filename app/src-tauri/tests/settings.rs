@@ -68,3 +68,17 @@ fn a_corrupt_file_is_replaced_by_defaults_and_kept_aside() {
         .any(|e| e.file_name().to_string_lossy().starts_with("settings.json.corrupt"));
     assert!(kept, "the corrupt file is kept for inspection");
 }
+
+#[test]
+fn damaged_utf8_in_settings_is_kept_aside_and_does_not_block_startup() {
+    let dir = common::temp_dir("settings-utf8");
+    let broken = b"{\"strip\":\xff";
+    std::fs::write(dir.join("settings.json"), broken).unwrap();
+    let (store, note) = SettingsStore::load(&dir).unwrap();
+    assert_eq!(note, LoadNote::ReplacedCorrupt);
+    assert_eq!(*store.get(), defaults());
+    let aside = std::fs::read_dir(&dir).unwrap().flatten()
+        .find(|e| e.file_name().to_string_lossy().starts_with("settings.json.corrupt-")).unwrap();
+    assert_eq!(std::fs::read(aside.path()).unwrap(), broken);
+    assert_eq!(SettingsStore::load(&dir).unwrap().1, LoadNote::Loaded);
+}

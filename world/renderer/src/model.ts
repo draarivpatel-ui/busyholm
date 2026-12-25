@@ -733,7 +733,7 @@ export class WorldModel {
     // residents
     const draws: ResDraw[] = [];
     for (const r of [...this.res.values()]) {
-      if (r.removeAt !== null && t >= r.removeAt) {
+      if ((reduced && r.leaving) || (r.removeAt !== null && t >= r.removeAt)) {
         this.res.delete(r.id);
         continue;
       }
@@ -749,7 +749,6 @@ export class WorldModel {
         r.facing = plan.facing;
         pose = plan.loop[0][0];
         if (intent === 'alert') pose = 'ring-0';
-        if (r.leaving) r.removeAt = t;
       } else if (ov && t >= ov.at && t < ov.at + ov.dur) {
         anim = ov.kind === 'cheer' ? 'cheer' : ov.kind === 'turn' ? 'turn' : 'stretch';
         if (ov.kind === 'cheer') intent = 'celebrate';

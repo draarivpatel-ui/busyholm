@@ -360,3 +360,13 @@ test('reduced motion redraws a change of species even when the pose stays still'
   r.advance(500);
   assert.equal(lastFrame(r).residents[0].species, 'frog');
 });
+
+test('reduced motion removes a departed resident without another collector event', () => {
+  const { r } = setup({ reducedMotion: true });
+  r.setSnapshot(snapshot([agent(1)]));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents.length, 1);
+  r.setSnapshot(snapshot([], { t: T0 + 500 }));
+  r.advance(60_000);
+  assert.equal(lastFrame(r).residents.length, 0);
+});

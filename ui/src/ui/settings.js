@@ -148,7 +148,10 @@ function switchRow(path, title, desc, opts = {}) {
   const row = rowShell(id, title, desc, input);
   const read = opts.read || ((s) => !!getPath(s, path));
   const write = opts.write || ((d, v) => setPath(d, path, v));
-  input.addEventListener("change", () => commit(row, (d) => write(d, input.checked)));
+  input.addEventListener("change", () => {
+    const next = input.checked;
+    commit(row, (d) => write(d, next));
+  });
   sync(() => {
     input.checked = read(saved);
     if (opts.after) opts.after(input.checked);
@@ -164,7 +167,10 @@ function selectRow(path, title, desc, options, { read, write }) {
     options.map((o) => h("option", { value: o.value, text: o.label })),
   );
   const row = rowShell(id, title, desc, h("span.select-wrap", null, select));
-  select.addEventListener("change", () => commit(row, (d) => write(d, select.value)));
+  select.addEventListener("change", () => {
+    const next = select.value;
+    commit(row, (d) => write(d, next));
+  });
   sync(() => {
     for (const o of select.querySelectorAll("option[data-extra]")) o.remove();
     const v = String(read(saved));
@@ -186,7 +192,10 @@ function rangeRow(path, title, desc, { min, max, step, format, round }) {
   };
   const row = rowShell(id, title, desc, input, value);
   input.addEventListener("input", paint);
-  input.addEventListener("change", () => commit(row, (d) => setPath(d, path, round(Number(input.value)))));
+  input.addEventListener("change", () => {
+    const next = round(Number(input.value));
+    commit(row, (d) => setPath(d, path, next));
+  });
   sync(() => {
     input.value = String(getPath(saved, path));
     paint();

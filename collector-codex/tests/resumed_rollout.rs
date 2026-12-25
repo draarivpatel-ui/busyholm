@@ -127,6 +127,33 @@ fn old_completion(age: u64) {
 }
 
 #[test]
+fn an_ending_written_after_the_clock_was_set_back_still_counts() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("sessions");
+    fs::create_dir_all(&root).unwrap();
+    let ctx = ctx();
+    let mut adapter = CodexAdapter::watch(&root).unwrap();
+    assert!(adapter.rebuild(&ctx).unwrap().is_empty());
+    let wait_for = |adapter: &mut CodexAdapter, kind: EventKind| {
+        let start = Instant::now();
+        while !adapter.poll(&ctx).unwrap().iter().any(|e| e.kind == kind) {
+            assert!(start.elapsed() < Duration::from_secs(5), "{kind:?} was lost");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let file = root.join("rollout-running.jsonl");
+    let now = ctx.now_ms();
+    append(&file, &[envelope("session_meta", json!({"id":"running"}), now), envelope("event_msg", json!({"type":"task_started"}), now)]);
+    wait_for(&mut adapter, EventKind::TurnStart);
+    adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"running","tool_name":"Bash"}"#, &ctx).unwrap();
+    assert!(adapter.waiting());
+    // Five minutes before the request by the clock, but written after it.
+    append(&file, &[envelope("event_msg", json!({"type":"task_complete"}), now - 300_000)]);
+    wait_for(&mut adapter, EventKind::TurnEnd);
+    assert!(!adapter.waiting());
+}
+
+#[test]
 fn a_replacement_of_a_startup_rollout_does_not_replay_history() {
     let scratch = Scratch::new();
     let root = scratch.0.join("sessions");

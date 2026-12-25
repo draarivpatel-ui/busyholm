@@ -31,6 +31,8 @@ pub struct RolloutTailer {
     checkpoint: TailCheckpoint,
     recent: bool,
     live_only: bool,
+    /// Until everything the file held when it was met is read.
+    history: bool,
     pub(crate) needs_more: bool,
 }
 
@@ -42,7 +44,7 @@ impl RolloutTailer {
         if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
             return Err(AdapterError::InvalidPayload);
         }
-        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, needs_more: false })
+        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, history: false, needs_more: false })
     }
 
     pub fn resume(path: impl AsRef<Path>, checkpoint: TailCheckpoint) -> Result<Self, AdapterError> {
@@ -59,7 +61,7 @@ impl RolloutTailer {
     /// A file first seen after startup (new, resumed or long idle), without records older than `RECENT_MS`: all of it
     /// when its session began within `RECENT_MS`, else its recent tail.
     pub(crate) fn live(path: &Path) -> Result<Self, AdapterError> {
-        let mut tailer = Self::recent(path)?; tailer.live_only = true; Ok(tailer)
+        let mut tailer = Self::recent(path)?; tailer.live_only = true; tailer.history = true; Ok(tailer)
     }
 
     pub fn checkpoint(&self) -> TailCheckpoint { self.checkpoint.clone() }
@@ -84,6 +86,7 @@ impl RolloutTailer {
             // A replacement after rebuild has the same history rules as a newly discovered file.
             self.recent = live_watch;
             self.live_only = live_watch;
+            self.history = live_watch;
         }
         self.checkpoint.identity = Some(identity);
         let mut events = Vec::new();
@@ -157,7 +160,11 @@ impl RolloutTailer {
         }
         // A resumed file can describe an old completion after a live permission hook.
         // Keep its session metadata, but only let delivered events change live waits.
-        events.retain(|e| !adapter.waits.is_older(e));
+        // Only what the file already held is compared: the clock can be set back while an agent works.
+        if self.history {
+            events.retain(|e| !adapter.waits.is_older(e));
+            self.history = self.needs_more || self.checkpoint.stream.session.is_none();
+        }
         if let Some(session) = &self.checkpoint.stream.session {
             adapter.sessions.insert(session.instance.clone(), session.clone());
         }

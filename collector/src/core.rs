@@ -600,17 +600,19 @@ impl Collector {
         self.refresh_coverage();self.dirty=true;Ok(())
     }
     pub fn pending_alerts(&self)->PendingAlerts {
-        // A clock correction can put both the start and the last confirmation after this save.
-        // Keep the file ordered even if a repeated hook confirmed the wait after the correction.
-        let saved_at=self.clock.now_ms();
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at).min(saved_at),last_confirmed_at:i.confirmed_at.min(saved_at)}).collect()}
+        // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing
+        // older can close the alert after a restart, and the file stays in order.
+        let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
+        let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         for a in pending.alerts {
             if a.last_confirmed_at<a.since{return Err(CoreError::InvalidEvent);}
-            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert.
-            let mut a=a;a.since=a.since.min(wall);a.last_confirmed_at=a.last_confirmed_at.min(wall);
+            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert,
+            // and the time of its confirmation, which decides what is older than the alert.
+            let mut a=a;a.since=a.since.min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
         }

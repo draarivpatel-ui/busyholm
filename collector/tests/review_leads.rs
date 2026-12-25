@@ -146,3 +146,19 @@ fn an_alert_saved_with_a_later_confirmation_is_restored() {
     c.restore_pending(pending).unwrap();
     assert_eq!(state(&c),"needs_you");
 }
+
+/// What the agent did before it asked is older than the alert, also when the clock was set back in between.
+#[test]
+fn older_work_does_not_close_an_alert_restored_under_an_earlier_clock() {
+    let clock=Arc::new(FakeClock::new(BASE));
+    let mut c=Collector::new(clock.clone(),1);
+    c.ingest(event("needs_permission",BASE)).unwrap();
+    clock.set_wall(BASE-7_200_000);
+    for _ in 0..2 {
+        let pending=c.pending_alerts();
+        c=Collector::new(clock.clone(),1);
+        c.restore_pending(pending).unwrap();
+        c.rebuild(vec![event("heartbeat",BASE-60_000)]).unwrap();
+        assert_eq!(state(&c),"needs_you");
+    }
+}

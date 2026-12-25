@@ -70,10 +70,10 @@ fn encode(s: &Settings) -> Result<Vec<u8>, String> {
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<(SettingsStore, LoadNote), String> {
         let path = dir.join("settings.json");
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match busyholm_contracts::from_json::<Settings>(&text) {
-                Ok(s) => Ok((SettingsStore { path, current: s }, LoadNote::Loaded)),
-                Err(_) => {
+        match std::fs::read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(|text| busyholm_contracts::from_json::<Settings>(text).ok()) {
+                Some(s) => Ok((SettingsStore { path, current: s }, LoadNote::Loaded)),
+                None => {
                     // Keep the bad file for inspection; never delete user data.
                     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                     let aside = dir.join(format!("settings.json.corrupt-{ts}"));

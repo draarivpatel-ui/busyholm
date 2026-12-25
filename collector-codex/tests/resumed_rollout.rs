@@ -89,3 +89,34 @@ fn a_new_rollout_already_past_the_backfill_window_is_read_from_its_start() {
     assert_eq!((count(EventKind::SessionStart), count(EventKind::TurnStart), count(EventKind::TurnEnd)), (1, 2, 1),
         "the whole new session, from its first line");
 }
+
+#[test]
+fn old_completion_does_not_clear_a_live_permission_request() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("sessions");
+    fs::create_dir_all(&root).unwrap();
+    let ctx = ctx();
+    let mut adapter = CodexAdapter::watch(&root).unwrap();
+    assert!(adapter.rebuild(&ctx).unwrap().is_empty());
+
+    // The hook arrives before the watcher catches up with the resumed file.
+    adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"resumed","tool_name":"Bash"}"#, &ctx).unwrap();
+    assert!(adapter.waiting());
+    let old = ctx.now_ms() - 3_600_000;
+    let file = root.join("rollout-resumed.jsonl");
+    append(&file, &[
+        envelope("session_meta", json!({"id":"resumed"}), old),
+        envelope("event_msg", json!({"type":"task_complete"}), old),
+        envelope("event_msg", json!({"type":"task_started"}), ctx.now_ms()),
+    ]);
+    let start = Instant::now();
+    loop {
+        let events = adapter.poll(&ctx).unwrap();
+        assert!(!events.iter().any(|e| e.kind == EventKind::TurnEnd));
+        if events.iter().any(|e| e.kind == EventKind::TurnStart) { break; }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(adapter.waiting(), "the old turn cannot answer the current request");
+    assert_eq!(adapter.all_gone(&ctx).len(), 1, "a process exit must still close the alert");
+}

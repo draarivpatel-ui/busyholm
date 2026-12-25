@@ -69,7 +69,8 @@ impl RolloutTailer {
         let metadata = file.metadata().map_err(|_| AdapterError::Io)?;
         if !metadata.is_file() { return Err(AdapterError::InvalidPayload); }
         let identity = file_identity(&file)?;
-        if self.checkpoint.stream.session.as_ref().is_some_and(|session| session.root_id != adapter.root_id(ctx))
+        let root = adapter.root_id(ctx);
+        if self.checkpoint.stream.session.as_ref().is_some_and(|session| session.root_id != root)
             || self.checkpoint.identity.is_some_and(|previous| previous != identity)
             || metadata.len() < self.checkpoint.offset
         {
@@ -82,7 +83,7 @@ impl RolloutTailer {
             let header = read_header(&mut file)?;
             let mut fresh = false;
             if let Some((line, end)) = header {
-                let mapped = adapter.decode_record(&mut self.checkpoint.stream, &line, ctx)?;
+                let mapped = crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?;
                 // A file met after startup whose session began recently is a new session: read all of it. Only an
                 // old session resumed skips its history.
                 let now = ctx.now_ms();
@@ -115,7 +116,7 @@ impl RolloutTailer {
                     // CRLF files: a blank CRLF line is blank, not a malformed record.
                     if line.last() == Some(&b'\r') { line.pop(); }
                     if !self.checkpoint.discarding && !line.is_empty() {
-                        events.extend(adapter.decode_record(&mut self.checkpoint.stream, &line, ctx)?);
+                        events.extend(crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?);
                     }
                     self.checkpoint.discarding = false;
                     self.checkpoint.offset = position;
@@ -141,6 +142,14 @@ impl RolloutTailer {
         if self.live_only {
             let now = ctx.now_ms();
             events.retain(|e| e.et.is_none_or(|et| now.saturating_sub(et) <= RECENT_MS));
+        }
+        // A resumed file can describe an old completion after a live permission hook.
+        // Keep its session metadata, but only let delivered events change live waits.
+        if let Some(session) = &self.checkpoint.stream.session {
+            adapter.sessions.insert(session.instance.clone(), session.clone());
+        }
+        for event in &mut events {
+            adapter.waits.observe(event, None, ctx.clock.monotonic_ms());
         }
         Ok(events)
     }

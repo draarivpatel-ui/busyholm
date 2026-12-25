@@ -157,6 +157,7 @@ impl RolloutTailer {
         }
         // A resumed file can describe an old completion after a live permission hook.
         // Keep its session metadata, but only let delivered events change live waits.
+        events.retain(|e| !adapter.waits.is_older(e));
         if let Some(session) = &self.checkpoint.stream.session {
             adapter.sessions.insert(session.instance.clone(), session.clone());
         }

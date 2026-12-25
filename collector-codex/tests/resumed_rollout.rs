@@ -92,6 +92,11 @@ fn a_new_rollout_already_past_the_backfill_window_is_read_from_its_start() {
 
 #[test]
 fn old_completion_does_not_clear_a_live_permission_request() {
+    // An hour ago, and inside the window that is still read as recent.
+    for age in [3_600_000, 300_000] { old_completion(age); }
+}
+
+fn old_completion(age: u64) {
     let scratch = Scratch::new();
     let root = scratch.0.join("sessions");
     fs::create_dir_all(&root).unwrap();
@@ -102,7 +107,7 @@ fn old_completion_does_not_clear_a_live_permission_request() {
     // The hook arrives before the watcher catches up with the resumed file.
     adapter.map_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"resumed","tool_name":"Bash"}"#, &ctx).unwrap();
     assert!(adapter.waiting());
-    let old = ctx.now_ms() - 3_600_000;
+    let old = ctx.now_ms() - age;
     let file = root.join("rollout-resumed.jsonl");
     append(&file, &[
         envelope("session_meta", json!({"id":"resumed"}), old),

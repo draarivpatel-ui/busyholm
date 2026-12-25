@@ -17,7 +17,7 @@ const MAX_INSTANCES:usize=256;
 /// The tool call a hook is about.
 pub struct Call<'a> {pub name:Option<&'a str>,pub id:Option<String>}
 struct Tool {id:String,name:Option<u64>,started:u64,ended:bool}
-struct Ask {kind:E,id:Option<String>,name:Option<u64>,at:u64}
+struct Ask {kind:E,id:Option<String>,name:Option<u64>,at:u64,t:u64}
 #[derive(Default)]
 struct Agent {tools:Vec<Tool>,asks:Vec<Ask>,several:bool}
 #[derive(Default)]
@@ -68,7 +68,7 @@ impl Waits {
                 let agent=self.agent(&e.instance);
                 if let Some(id)=&e.request_id {agent.start(id.clone(),name,mono);}
                 // A notification names no tool. It only repeats an open request of its kind.
-                if name.is_some()||agent.asks.iter().all(|a|a.kind!=e.kind) {agent.ask(Ask{kind:e.kind,id:e.request_id.clone(),name,at:mono});}
+                if name.is_some()||agent.asks.iter().all(|a|a.kind!=e.kind) {agent.ask(Ask{kind:e.kind,id:e.request_id.clone(),name,at:mono,t:e.t});}
             },
             E::ToolEnd|E::Answered=>{
                 let Some(agent)=self.agents.get_mut(&e.instance) else {return};
@@ -86,6 +86,13 @@ impl Waits {
             },
             _=>{},
         }
+    }
+    /// A log line about something that ended before the open requests were made, such as the copied history of a
+    /// resumed session. It cannot answer them. One second is left for clocks and slow writes.
+    pub fn is_older(&self,e:&AgentEvent)->bool {
+        matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit|E::SessionEnd|E::ToolEnd|E::Answered)
+            &&e.et.is_some_and(|et|self.agents.get(&e.instance).is_some_and(|a|
+                !a.asks.is_empty()&&a.asks.iter().all(|ask|et.saturating_add(1000)<ask.t)))
     }
     /// The agents with an open request.
     pub fn waiting(&self)->impl Iterator<Item=&String> {self.agents.iter().filter(|(_,a)|!a.asks.is_empty()).map(|(id,_)|id)}

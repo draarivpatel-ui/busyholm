@@ -187,8 +187,7 @@ function onMoment(m) {
 }
 
 function applySnapshot(s) {
-  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return;
-  if (snapshot && typeof s.t === "number" && s.t < snapshot.t) return;
+  if (!M.acceptSnapshot(snapshot, s, Date.now())) return;
   snapshot = s;
   clock.update(s);
   render();

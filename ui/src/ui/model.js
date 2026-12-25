@@ -81,6 +81,15 @@ export function projectNamesOn(settings) {
   return !!(settings && settings.privacy && settings.privacy.project_names === true);
 }
 
+export function acceptSnapshot(snapshot, s, now) {
+  if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return false;
+  if (!snapshot || typeof s.t !== "number") return true;
+  // The live collector and these windows share the machine clock. After a
+  // rollback the pre-change copy is in the future, even if it arrives last.
+  if (!snapshot.demo && !s.demo && (snapshot.t > now) !== (s.t > now)) return s.t <= now;
+  return s.t >= snapshot.t;
+}
+
 export function agentsOf(snapshot) {
   return snapshot && Array.isArray(snapshot.agents) ? snapshot.agents : [];
 }

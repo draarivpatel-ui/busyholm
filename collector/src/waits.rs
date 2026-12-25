@@ -9,7 +9,7 @@
 //!
 //! Only salted ids and hashes of tool names are kept, and only until the turn is over.
 use std::{collections::{HashMap,hash_map::DefaultHasher},hash::{Hash,Hasher}};
-use busyholm_contracts::{AgentEvent,agent_event::{EventKind as E,EventSource},common::Confidence};
+use busyholm_contracts::{AgentEvent,agent_event::{EventKind as E,EventSource},common::{Confidence,Tool as AgentTool}};
 
 const MAX_TOOLS:usize=64;
 const MAX_INSTANCES:usize=256;
@@ -40,7 +40,7 @@ impl Agent {
     }
     /// Every open request names its turn, and the event names another one.
     fn is_of_other_turn(&self,e:&AgentEvent)->bool {
-        e.turn_id.is_some()&&!self.asks.is_empty()&&self.asks.iter().all(|a|a.turn.is_some()&&a.turn!=e.turn_id)
+        e.agent==AgentTool::Codex&&e.turn_id.is_some()&&!self.asks.is_empty()&&self.asks.iter().all(|a|a.turn.is_some()&&a.turn!=e.turn_id)
     }
     /// One call ended (or was refused): drops the requests that can no longer be open.
     fn end(&mut self,id:Option<&String>,went_on_ms:Option<u64>) {
@@ -65,7 +65,7 @@ impl Waits {
         let (name,id)=call.map_or((None,None),|c|(hash(c.name),c.id));
         match e.kind {
             E::TurnStart if !hook=>{},
-            // The end of another turn, such as one in the copied history of a resumed session, answers nothing.
+            // The end of another turn, such as one in the copied history of a resumed Codex session, answers nothing.
             E::TurnEnd|E::TurnInterrupted if self.agents.get(&e.instance).is_some_and(|a|a.is_of_other_turn(e))=>{},
             E::TurnStart|E::TurnEnd|E::TurnInterrupted|E::Error|E::LimitHit|E::SessionEnd=>{self.agents.remove(&e.instance);},
             E::Answered if e.source==EventSource::Registry=>{self.agents.remove(&e.instance);},

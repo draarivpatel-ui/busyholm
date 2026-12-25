@@ -940,6 +940,10 @@ impl Installer {
                     all.root_remove.extend(c.root_remove);
                 }
                 InstallTarget::ClaudeStatusline => {
+                    // A user who already removed or replaced the wrapper needs no backup to disconnect.
+                    if !ops::has_our_statusline(&text, &doc, tag) {
+                        continue;
+                    }
                     let owned = e.owned.as_ref().and_then(|o| o.first());
                     let replaced = match owned.and_then(|o| o.replaced_sha256.clone()) {
                         Some(sha) => match fsio::read_regular(&self.layout.backup_path(&sha))?.and_then(|b| String::from_utf8(b).ok()) {

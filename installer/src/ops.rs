@@ -361,6 +361,10 @@ pub fn install_statusline(src: &str, doc: &Doc, st: &Style, tag: &str, make_comm
     Ok(StatusInstall { changes: ch, replaced_text: Some(text.to_string()) })
 }
 
+pub(crate) fn has_our_statusline(src: &str, doc: &Doc, tag: &str) -> bool {
+    doc.root.last("statusLine").is_some_and(|(_, m)| handler_is_ours(src, &m.value, tag))
+}
+
 /// Take our status line out. `replaced` is the exact text of the value it replaced, if any; `owned_sha` is the hash
 /// of the value we wrote. If the value is still exactly what we wrote, the old one goes back byte for byte. If
 /// someone edited it since (a changed `refreshInterval`, say), only the `command` goes back and their edit stays.

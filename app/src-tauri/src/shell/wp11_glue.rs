@@ -37,7 +37,7 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
     }
     // INT-2: tell the collector what the install manifest says, before and without waiting for it to start.
     connector.report_hooks();
-    app.manage(Wp11 { data_dir: data_dir.clone(), connector: Mutex::new(connector), notifier: Mutex::new(Notifier::new()), started: Instant::now() });
+    app.manage(Wp11 { data_dir: data_dir.clone(), connector: Mutex::new(connector), notifier: Mutex::new(Notifier::ordered()), started: Instant::now() });
     // Reminders (re-notify after 5 minutes) need a clock; snapshots only arrive on change.
     let h = app.clone();
     std::thread::Builder::new()
@@ -65,7 +65,6 @@ pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
     let prefs = Prefs::from(&core(app).settings());
     let out = st.notifier.lock().unwrap().on_snapshot(s, st.now(), &prefs);
     deliver(app, out);
-    tray_attention(app, s.attention.needs_you);
 }
 
 pub fn on_moment(app: &AppHandle, m: &Moment) {
@@ -94,7 +93,7 @@ fn deliver(app: &AppHandle, notices: Vec<Notice>) {
 }
 
 /// SPEC 4.3: the tray turns to a flag with a count while an agent needs you.
-fn tray_attention(app: &AppHandle, n: u8) {
+pub(super) fn tray_attention(app: &AppHandle, n: u8) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let tip = match n {
         0 => "Busyholm".to_string(),
@@ -187,7 +186,7 @@ where
     }
     let disconnected_status = connector.lock().unwrap().status().ok();
     stop_collector_and_autostart();
-    *notifier.lock().unwrap() = Notifier::new();
+    *notifier.lock().unwrap() = Notifier::ordered();
     let r = connector.lock().unwrap().delete_data_files();
     match &r {
         Ok(s) => {
@@ -306,7 +305,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, &data_dir).unwrap();
         let connector = Mutex::new(Connector::new(layout.clone(), Some(sources.clone()), home.clone()));
-        let notifier = Mutex::new(Notifier::new());
+        let notifier = Mutex::new(Notifier::ordered());
         let (mut stopped, mut emitted, mut exited) = (false, false, false);
         let res = run_delete_everything(
             &connector,

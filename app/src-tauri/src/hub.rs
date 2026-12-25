@@ -40,6 +40,8 @@ pub trait Collector: Send + 'static {
 
 /// Where the hub delivers. The Tauri implementation emits `bh:snapshot` / `bh:moment`.
 pub trait Outlet: Send + Sync + 'static {
+    /// Validated snapshots in collector order, before UI coalescing can delay them past a Moment.
+    fn observe_snapshot(&self, _s: &Snapshot) {}
     fn snapshot(&self, s: &Snapshot);
     fn moment(&self, m: &Moment);
     fn ledger(&self, _l: &Ledger) {}
@@ -192,6 +194,7 @@ fn dispatch(rx: mpsc::Receiver<Feed>, outlet: Arc<dyn Outlet>, shared: Arc<Share
             }
             Some(Feed::Snapshot(s)) => {
                 if s.validate().is_ok() {
+                    outlet.observe_snapshot(&s);
                     *shared.latest.lock().unwrap() = Some(s);
                     pending = true;
                 } else {

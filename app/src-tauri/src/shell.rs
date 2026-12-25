@@ -1014,6 +1014,9 @@ impl Outlet for TauriOutlet {
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
             c.inner().on_attention(s.attention.needs_you > 0);
         }
+        wp11_glue::tray_attention(&self.app, s.attention.needs_you);
+    }
+    fn observe_snapshot(&self, s: &Snapshot) {
         wp11_glue::on_snapshot(&self.app, s);
     }
     fn moment(&self, m: &Moment) {

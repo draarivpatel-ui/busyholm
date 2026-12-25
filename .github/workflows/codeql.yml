@@ -27,7 +27,7 @@ jobs:
       security-events: write
     steps:
       # The Rust code takes in more than .rs files, so the scan is left out only when every changed file is in a listed
-      # folder that it never reads (the app pages, the world, the shared web code and the docs) or is a Markdown
+      # folder that never gets built into it (the app pages, the world, the shared web code and the docs) or is a Markdown
       # file at the top. A .rs or .toml file is scanned wherever it is. A run on main, the weekly run and a pull request
       # whose list of files cannot be read always do the whole scan.
       - name: Look for Rust changes

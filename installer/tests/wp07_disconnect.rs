@@ -755,3 +755,18 @@ fn p1_1_part2_and_3_foreign_symlinks_foreign_bak_and_foreign_logs_survive_and_ar
     expected.sort();
     assert_eq!(left, expected, "all foreign symlinks, .bak, and log files must be reported");
 }
+
+#[test]
+fn a_missing_backup_is_irrelevant_after_the_user_replaced_or_removed_the_wrapper() {
+    for current in [json!({}), json!({"statusLine": {"type":"command", "command":"echo new"}})] {
+        let sb = sandbox();
+        sb.write_settings(&fixture("ok-statusline-other"));
+        sb.install(&[Component::ClaudeStatusline]);
+        sb.write_settings(current.to_string().as_bytes());
+        std::fs::remove_dir_all(sb.layout.backups_dir()).unwrap();
+        sb.disconnect(&[]);
+        assert_eq!(parse(&sb.read_settings()), current);
+        assert!(sb.manifest().entries.is_empty());
+        assert!(!sb.layout.shim_path().exists());
+    }
+}

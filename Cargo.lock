@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-collector"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-contracts",
  "getrandom 0.2.16",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-collector-claude"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-collector",
  "busyholm-contracts",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-collector-wp06"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-collector",
  "busyholm-contracts",
@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-contracts"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-installer"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-contracts",
  "getrandom 0.2.16",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-shim"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-collector",
  "busyholm-collector-claude",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "busyholm-sidecar"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "busyholm-collector",
  "busyholm-collector-claude",

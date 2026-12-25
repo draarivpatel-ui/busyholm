@@ -108,6 +108,8 @@ fn pop(q:&mut Queue)->Option<CollectorInput> {
         if let CollectorInput::Event(urgent)=&front.input {
             let before=q.normal.iter().position(|queued|queued.sequence<front.sequence&&match &queued.input {
                 CollectorInput::Event(e)=>e.instance==urgent.instance,
+                // A queued disconnect or reconnect decides whether the request can ring.
+                CollectorInput::Hooks{tool,..}=>*tool==urgent.agent,
                 CollectorInput::Rebuild(_)=>true,_=>false,
             });
             if let Some(index)=before {return q.normal.remove(index).map(|q|q.input);}

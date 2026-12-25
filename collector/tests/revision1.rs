@@ -101,3 +101,28 @@ fn identity_is_hmac_domain_separated_and_has_no_raw_id() {
     assert_eq!(id,"03162af9cc97389ef1463738066dd7d6");
     assert_ne!(id,h.instance(Tool::Codex,"bca1a700-0000-4000-8000-000000000001"));
 }
+
+#[test]
+fn an_urgent_request_respects_a_queued_change_to_its_hooks() {
+    use collector::contracts::snapshot::HooksStatus;
+    for (before,after,expected) in [
+        (HooksStatus::Installed,HooksStatus::Missing,0),
+        (HooksStatus::Missing,HooksStatus::Installed,1),
+    ] {
+        let mut c=Collector::new(Arc::new(FakeClock::new(BASE)),1);
+        c.set_hooks(Tool::Claude,before);
+        let bus=EventBus::bounded(8);
+        bus.sender().hooks(Tool::Claude,after).unwrap();
+        bus.sender().send(event("needs_permission",1,BASE)).unwrap();
+        let mut notices=0;
+        while let Ok(input)=bus.receiver.try_recv() {
+            match input {
+                CollectorInput::Hooks{tool,status}=>c.set_hooks(tool,status),
+                CollectorInput::Event(e)=>notices+=c.ingest(e).unwrap().iter().filter(|o|matches!(o,CollectorOutput::Moment(_))).count(),
+                _=>unreachable!(),
+            }
+        }
+        assert_eq!(notices,expected,"after {after:?}");
+        assert_eq!(c.snapshot().attention.needs_you,expected as u8);
+    }
+}

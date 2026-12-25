@@ -23,6 +23,8 @@ test('finishing waits for a strip change that is still saving', async () => {
   const settings = { strip: { layer_mode: 'on_top', height: 112 }, other: { reduced_motion: 'follow_os' } };
   const invoke = (cmd, args) => {
     if (cmd === 'bh_set_settings') {
+      assert.equal(args.base.strip.height, 112);
+      assert.equal(args.settings.strip.height, 136);
       log.push('save started');
       return new Promise((resolve) => { releaseSave = () => { log.push('save done'); resolve(args.settings); }; });
     }

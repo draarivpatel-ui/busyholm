@@ -239,7 +239,7 @@ function saveStrip(mut) {
     mut(next);
     let r;
     try {
-      r = await core.setSettings(next);
+      r = await core.setSettings(next, settings);
     } catch (e) {
       r = { ok: false, error: "Busyholm could not save this setting." };
     }

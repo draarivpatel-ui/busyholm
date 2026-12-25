@@ -234,7 +234,7 @@ $("btn-ambient").addEventListener("click", () => core.open("ambient"));
 $("btn-strip").addEventListener("click", async () => {
   const next = JSON.parse(JSON.stringify(settings));
   next.strip.enabled = !next.strip.enabled;
-  const r = await core.setSettings(next);
+  const r = await core.setSettings(next, settings);
   if (r.ok) settings = r.settings;
   render();
 });

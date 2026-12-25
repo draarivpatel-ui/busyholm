@@ -353,8 +353,8 @@ let localSettings = null;
  * Save settings. Resolves { ok: true, settings } or { ok: false, error: string }.
  * (The core returns Settings v1 or an error string; this normalises both.)
  */
-export async function setSettings(settings) {
-  const r = await call("bh_set_settings", { settings });
+export async function setSettings(settings, base) {
+  const r = await call("bh_set_settings", { settings, base });
   if (r.noCore) {
     localSettings = clone(settings);
     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("bh:settings", { detail: clone(localSettings) }));

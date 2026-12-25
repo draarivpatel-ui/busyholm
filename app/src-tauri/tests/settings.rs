@@ -82,3 +82,19 @@ fn damaged_utf8_in_settings_is_kept_aside_and_does_not_block_startup() {
     assert_eq!(std::fs::read(aside.path()).unwrap(), broken);
     assert_eq!(SettingsStore::load(&dir).unwrap().1, LoadNote::Loaded);
 }
+
+#[test]
+fn a_page_height_change_preserves_a_tray_toggle_across_restart() {
+    let dir = common::temp_dir("settings-tray");
+    let (mut store, _) = SettingsStore::load(&dir).unwrap();
+    let base = store.get().clone();
+    let mut page = base.clone();
+    page.strip.height = 96;
+    let mut tray = store.get().clone();
+    tray.strip.enabled = false;
+    store.set(tray).unwrap();
+    store.set_from_page(&base, page).unwrap();
+    let (again, _) = SettingsStore::load(&dir).unwrap();
+    assert_eq!(again.get().strip.height, 96);
+    assert!(!again.get().strip.enabled);
+}

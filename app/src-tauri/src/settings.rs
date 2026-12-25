@@ -96,6 +96,28 @@ impl SettingsStore {
         &self.current
     }
 
+    /// Apply only fields the page changed since it read `base`. A field such as
+    /// strip.display is one choice, even when its value is itself an object.
+    pub fn set_from_page(&mut self, base: &Settings, edited: Settings) -> Result<(), String> {
+        if base == self.get() {
+            return self.set(edited);
+        }
+        let base = serde_json::to_value(base).map_err(|e| e.to_string())?;
+        let mut merged = serde_json::to_value(self.get()).map_err(|e| e.to_string())?;
+        let page = serde_json::to_value(edited).map_err(|e| e.to_string())?;
+        for (group, fields) in page.as_object().ok_or("invalid settings")? {
+            // Settings v1 has one scalar (schema_version) and groups of fields.
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    if *value != base[group][key] {
+                        merged[group][key] = value.clone();
+                    }
+                }
+            }
+        }
+        self.set(busyholm_contracts::from_value(merged).map_err(|e| e.to_string())?)
+    }
+
     pub fn set(&mut self, s: Settings) -> Result<(), String> {
         s.validate().map_err(|e| e.to_string())?;
         write_atomic(&self.path, &encode(&s)?)?;

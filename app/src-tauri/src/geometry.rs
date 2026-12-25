@@ -146,3 +146,23 @@ pub fn distance_outside(r: PRect, x: f64, y: f64) -> f64 {
     let dy = if y < r.y as f64 { r.y as f64 - y } else if y > r.bottom() as f64 { y - r.bottom() as f64 } else { 0.0 };
     (dx * dx + dy * dy).sqrt()
 }
+
+/// Keep eight points on each side when possible. Center it if the margins do not fit.
+pub fn popover_x(work: PRect, scale: f64, width: f64, x: f64) -> f64 {
+    let left = work.x as f64;
+    let room = (work.w as f64 - width).max(0.0);
+    let margin = 8.0 * scale;
+    if room < 2.0 * margin {
+        return left + room / 2.0;
+    }
+    x.clamp(left + margin, left + room - margin)
+}
+
+#[test]
+fn popover_fits_a_portrait_display_without_room_for_margins() {
+    let work = PRect { x: -720, y: 0, w: 720, h: 1280 };
+    assert_eq!(popover_x(work, 2.0, 720.0, -400.0), -720.0);
+    let wide = PRect { w: 1440, ..work };
+    assert_eq!(popover_x(wide, 2.0, 720.0, -900.0), -704.0);
+    assert_eq!(popover_x(wide, 2.0, 720.0, 200.0), -16.0);
+}

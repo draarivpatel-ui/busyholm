@@ -102,6 +102,9 @@ jobs:
             target
             collector-codex/target
           key: rust-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
+      # Cargo goes by file times. This way changed code always counts as newer than the restored build.
+      - name: Make the checked out files newer than the restored build
+        run: git ls-files -z | xargs -0 touch -c
       - name: Run Rust workspace tests
         env:
           PACKAGES: ${{ matrix.packages }}

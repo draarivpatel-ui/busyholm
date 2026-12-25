@@ -58,15 +58,21 @@ jobs:
           fi
 
   rust:
-    name: Rust tests
+    name: Rust tests ${{ matrix.part }}/2
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Part 2 names the packages it leaves out, so a new package is tested without a change here.
+        include:
+          - { part: 1, packages: "-p busyholm-installer -p busyholm-shim" }
+          - { part: 2, packages: "--workspace --exclude busyholm-installer --exclude busyholm-shim" }
     env:
       # Test failures still name the file and line, but cargo writes far less debug data.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_INCREMENTAL: 0
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,10 +100,13 @@ jobs:
             ~/.cargo/registry/cache
             target
             collector-codex/target
-          key: rust-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
+          key: rust-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
       - name: Run Rust workspace tests
-        run: cargo test --workspace --locked -- --test-threads=1
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: cargo test $PACKAGES --locked -- --test-threads=1
       - name: Run Codex collector tests
+        if: matrix.part == 2
         run: cargo test --locked
         working-directory: collector-codex
       - name: Save compiled dependencies

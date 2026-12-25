@@ -114,7 +114,7 @@ fn run(order: Order, gap: u64) -> Outcome {
         child: find(&child_id), parent_agent: find(&parent_id), parent_id: parent_id.clone(), counts,
         hook_turn: stop.first().and_then(|e| e.turn_id.clone()),
         log_turn: complete.first().and_then(|e| e.turn_id.clone()),
-        expected_turn: rig.ctx.instance(Tool::Codex, &format!("turn:{parent_id}:{TURN_RAW}")),
+        expected_turn: rig.ctx.instance(Tool::Codex, &format!("turn:{child_id}:{TURN_RAW}")),
     }
 }
 
@@ -132,7 +132,7 @@ fn check(order: Order, gap: u64) {
     // 3. After the metadata is known, hook and rollout turn ids for the same raw turn agree (parent scope).
     assert!(o.hook_turn.is_some(), "{label}: Stop hook carries a turn id");
     assert_eq!(o.hook_turn, o.log_turn, "{label}: hook and rollout turn ids agree");
-    assert_eq!(o.hook_turn.as_deref(), Some(o.expected_turn.as_str()), "{label}: turn id is parent scoped");
+    assert_eq!(o.hook_turn.as_deref(), Some(o.expected_turn.as_str()), "{label}: turn id is scoped by its own thread");
 }
 
 #[test] fn log_first_slow_child_is_a_subagent() { check(Order::LogFirst, SLOW_MS); }

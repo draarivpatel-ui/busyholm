@@ -267,7 +267,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 diag.unknown_events = diag.unknown_events.saturating_add(1); return Some(Vec::new());
             }
             let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
-            let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+            let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),
                 MessageKind::Complete => {
@@ -412,8 +412,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let host = hook.host.map(Host::from).or_else(|| described.map(|s| s.host)).unwrap_or(Host::Cli);
     let account_id = usable_id(hook.account_id).map(|id| ctx.instance(Tool::Codex, &format!("account:{id}")))
         .or_else(|| described.and_then(|s| s.account_id.clone()));
-    // A thread the rollout already described keeps its parent and session id, so hook and log events (and their
-    // turn ids) agree.
+    // A thread the rollout already described keeps its parent and session id, so hook and log events agree. A turn
+    // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session { parent: cached.map_or(parent, |s| s.parent.clone()),
         session_id: cached.map_or(main, |s| s.session_id.clone()), instance, host, root_id: root.into(), account_id };
     let kind = match hook.hook_event_name {
@@ -428,7 +428,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         HookKind::Unknown => unreachable!(),
     };
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
-    event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.session_id)));
+    event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
     let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
     if matches!(kind, EventKind::NeedsPermission | EventKind::ToolEnd) {
         event.request_id = call_id.clone();

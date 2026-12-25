@@ -193,3 +193,19 @@ fn the_notification_of_a_waiting_helper_is_no_alert_of_a_finished_main_agent() {
     run.hook("PostToolUse", json!({"agent_id":"child","tool_name":"Bash","tool_use_id":"tool-a"}));
     assert_eq!(run.collector.snapshot().attention.needs_you, 0);
 }
+
+#[test]
+fn registry_interruption_grace_uses_elapsed_time() {
+    for shift in [60_000_i64, -60_000] {
+        let mut run = Run::new();
+        let idle_at = run.clock.now_ms();
+        run.registry(json!({"status":"idle"}));
+        run.clock.set_wall(idle_at.checked_add_signed(shift).unwrap());
+        let poll = |run: &mut Run| run.adapter.poll(&run.ctx).unwrap().into_iter()
+            .filter(|e| e.kind == busyholm_contracts::agent_event::EventKind::TurnInterrupted)
+            .map(|e| e.et).collect::<Vec<_>>();
+        assert!(poll(&mut run).is_empty(), "only one second elapsed");
+        run.clock.advance(2_000);
+        assert_eq!(poll(&mut run), [Some(idle_at)], "three seconds elapsed");
+    }
+}

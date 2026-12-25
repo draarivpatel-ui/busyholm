@@ -301,3 +301,24 @@ fn a_reused_node_pid_does_not_keep_the_alert() {
     }
     assert!(run.collector.snapshot().agents.is_empty(), "the pid was reused");
 }
+
+#[test]
+fn switching_sessions_in_one_terminal_keeps_the_other_terminals_alert() {
+    let mut run = Run::new();
+    let other = run.scratch.path().join("sessions/41002.json");
+    let switch = |session: &str| {
+        std::fs::write(&other, json!({"pid":41002,"sessionId":session,"startedAt":NOW,
+            "procStart":"b","kind":"interactive","entrypoint":"cli","status":"idle"}).to_string()).unwrap();
+    };
+    switch("synthetic-session");
+    run.adapter.core_mut().set_processes([(41001, "a"), (41002, "b")].into_iter().map(|(pid, start)|
+        collector_claude::process::ProcInfo { pid, start: start.into(), exe: "/home/x/.local/share/claude/versions/2.1".into() }
+    ).collect());
+    run.poll();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.asks("Bash");
+    assert_eq!(run.collector.snapshot().attention.needs_you, 1);
+    switch("another-session");
+    for _ in 0..70 { run.poll(); }
+    assert_eq!(run.collector.snapshot().attention.needs_you, 1, "the first terminal is still waiting");
+}

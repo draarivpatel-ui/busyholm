@@ -166,6 +166,9 @@ impl ProcessTracker {
                 events.push(ev(EventKind::ProcessDown, Confidence::Exact, &inst, Host::Other));
             }
         }
+        // A terminal can switch sessions while another still has the old one open.
+        // Check the complete snapshot so process order cannot change the result.
+        events.retain(|e| e.kind != EventKind::ProcessDown || !self.known.values().any(|inst| inst == &e.instance));
         events
     }
 }

@@ -187,3 +187,19 @@ fn repeated_reports_while_full_keep_the_disconnect_before_the_reconnect() {
     }
     assert!(matches!(bus.receiver.try_recv(),Ok(CollectorInput::Shutdown)));
 }
+
+#[test]
+fn an_alert_cannot_start_before_its_session_after_clock_changes() {
+    let clock=Arc::new(FakeClock::new(BASE));
+    let mut c=Collector::new(clock.clone(),1);
+    c.ingest(event("turn_start",1,BASE)).unwrap();
+    clock.set_wall(BASE+3_600_000);
+    c.tick();
+    clock.set_wall(BASE-3_600_000);
+    c.ingest(event("needs_permission",1,clock.now_ms())).unwrap();
+    let s=c.snapshot();
+    let a=&s.agents[0];
+    assert_eq!(s.attention.oldest_since,Some(clock.now_ms()));
+    assert_eq!(a.since,clock.now_ms());
+    assert!(a.started_at<=a.since,"Details shows the session starting after its permission request");
+}

@@ -81,6 +81,9 @@ impl RolloutTailer {
         if self.recent {
             // Recover the session hash from the bounded header before the recent tail.
             let header = read_header(&mut file)?;
+            // Without a complete header the first line may still be growing.
+            // Keep its start even when it already exceeds the backfill window.
+            let partial_header = header.is_none() && metadata.len() <= MAX_LINE as u64;
             let mut fresh = false;
             if let Some((line, end)) = header {
                 let mapped = crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?;
@@ -91,7 +94,7 @@ impl RolloutTailer {
                 events.extend(mapped);
                 self.checkpoint.offset = end;
             }
-            if !fresh && metadata.len() > BACKFILL && metadata.len() - BACKFILL > self.checkpoint.offset {
+            if !partial_header && !fresh && metadata.len().saturating_sub(BACKFILL) > self.checkpoint.offset {
                 let start = metadata.len() - BACKFILL;
                 self.checkpoint.offset = next_newline(&mut file, start, metadata.len())?;
             }

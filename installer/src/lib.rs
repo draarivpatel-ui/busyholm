@@ -224,6 +224,8 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Install plans record ownership BEFORE touching a file; disconnect plans drop it AFTER.
     install: bool,
+    /// Files we leave alone but whose state justifies dropping their manifest entries.
+    recheck: Vec<(PathBuf, Option<Vec<u8>>)>,
     manifest_before: InstallManifest,
     pub manifest_final: InstallManifest,
 }
@@ -501,7 +503,7 @@ impl Installer {
         if m.entries.is_empty() {
             m.owner_tag = manifest_before.owner_tag.clone();
         }
-        Ok(Plan { files, notes, install: true, manifest_before, manifest_final: m })
+        Ok(Plan { files, notes, install: true, recheck: Vec::new(), manifest_before, manifest_final: m })
     }
 
     fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>) -> Result<(), InstallError> {
@@ -789,6 +791,7 @@ impl Installer {
             e.target != InstallTarget::ShimBinary && (comps.is_empty() || comps.iter().any(|c| c.target() == e.target))
         };
 
+        let mut recheck = Vec::new();
         // config files, grouped by path
         let mut paths: Vec<String> = Vec::new();
         for e in m.entries.iter().filter(|e| selected(e) && matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::ClaudeStatusline | InstallTarget::CodexHooks)) {
@@ -803,8 +806,9 @@ impl Installer {
             let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected)?;
             match outcome {
                 Outcome::Skipped(note) => notes.push(note),
-                Outcome::Dropped(note) => {
-                    notes.extend(note);
+                Outcome::Dropped(note, old) => {
+                    recheck.push((PathBuf::from(&p), old));
+                    notes.push(note);
                     m.entries.retain(|e| !(e.path == p && selected(e)));
                 }
                 Outcome::Plan(mut fp, kept) => {
@@ -819,16 +823,17 @@ impl Installer {
         for e in m.entries.clone().iter().filter(|e| selected(e) && e.target == InstallTarget::OpencodePlugin) {
             let path = PathBuf::from(&e.path);
             let old = fsio::read_regular(&path)?;
-            match old {
+            match &old {
                 None => {}
-                Some(bytes) if fsio::sha256_hex(&bytes) == e.after.sha256 => {
-                    let diff = diff::whole(&e.path, Some(&String::from_utf8_lossy(&bytes)), None);
+                Some(bytes) if fsio::sha256_hex(bytes) == e.after.sha256 => {
+                    let diff = diff::whole(&e.path, Some(&String::from_utf8_lossy(bytes)), None);
                     m.entries.retain(|x| x.id != e.id);
-                    files.push(FilePlan { path, target: InstallTarget::OpencodePlugin, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o644, backups: vec![], manifest_after: m.clone() });
+                    files.push(FilePlan { path, target: InstallTarget::OpencodePlugin, diff, allowed: vec![], edits: vec![], new: None, note: None, old, mode: 0o644, backups: vec![], manifest_after: m.clone() });
                     continue;
                 }
                 Some(_) => notes.push(format!("{} was edited after install; it is left in place", e.path)),
             }
+            recheck.push((path, old));
             m.entries.retain(|x| x.id != e.id);
         }
 
@@ -846,9 +851,11 @@ impl Installer {
                         files.push(FilePlan { path, target: InstallTarget::ShimBinary, diff, allowed: vec![], edits: vec![], new: None, note: None, old: Some(bytes), mode: 0o755, backups: vec![], manifest_after: m.clone() });
                     } else {
                         notes.push(format!("{} was replaced after install; it is left in place", e.path));
+                        recheck.push((path, Some(bytes)));
                         m.entries.clear();
                     }
                 } else {
+                    recheck.push((path, None));
                     m.entries.clear();
                 }
             }
@@ -856,14 +863,14 @@ impl Installer {
         if m.entries.is_empty() {
             m.owner_tag = None;
         }
-        Ok(Plan { files, notes, install: false, manifest_before, manifest_final: m })
+        Ok(Plan { files, notes, install: false, recheck, manifest_before, manifest_final: m })
     }
 
     fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
             let away = !path.parent().is_some_and(Path::is_dir);
             let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
-            return Ok(Outcome::Dropped(Some(format!("{} {why}", path.display()))));
+            return Ok(Outcome::Dropped(format!("{} {why}", path.display()), None));
         };
         // the entry that came first describes the file as the user had it
         let mut ordered: Vec<&ManifestEntry> = entries.iter().collect();
@@ -879,7 +886,7 @@ impl Installer {
         };
         let doc = match span::parse(&text) {
             Ok(Parsed::Doc(d)) => d,
-            Ok(Parsed::Empty { .. }) => return Ok(Outcome::Dropped(Some(format!("{} is empty now; nothing of ours is in it", path.display())))),
+            Ok(Parsed::Empty { .. }) => return Ok(Outcome::Dropped(format!("{} is empty now; nothing of ours is in it", path.display()), Some(old))),
             Err(_) => return Ok(Outcome::Skipped(format!("{} is not valid JSON now; left alone, nothing was removed", path.display()))),
         };
         let wants_hooks = entries.iter().any(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks));
@@ -970,7 +977,7 @@ impl Installer {
             return Ok(Outcome::Skipped(format!("{}: {}", path.display(), kept_notes.join("; "))));
         }
         if all.removed == 0 {
-            return Ok(Outcome::Dropped(Some(format!("nothing of ours was found in {}; it was not touched", path.display()))));
+            return Ok(Outcome::Dropped(format!("nothing of ours was found in {}; it was not touched", path.display()), Some(old)));
         }
         let mut edits = all.edits.clone();
         if !all.root_remove.is_empty() {
@@ -1029,10 +1036,10 @@ impl Installer {
         if self.load_manifest()? != plan.manifest_before {
             return Err(InstallError::ChangedSincePreview { path: self.layout.manifest_path() });
         }
-        for f in &plan.files {
-            let now = fsio::read_regular(&f.path)?;
-            if now != f.old {
-                return Err(InstallError::ChangedSincePreview { path: f.path.clone() });
+        let edits = plan.files.iter().map(|f| (&f.path, &f.old));
+        for (path, old) in edits.chain(plan.recheck.iter().map(|(path, old)| (path, old))) {
+            if fsio::read_regular(path)? != *old {
+                return Err(InstallError::ChangedSincePreview { path: path.clone() });
             }
         }
         for f in &plan.files {
@@ -1286,7 +1293,7 @@ enum Outcome {
     /// Nothing is written; the entries stay in the manifest (the file could not be handled safely).
     Skipped(String),
     /// Nothing to write; the entries are dropped from the manifest.
-    Dropped(Option<String>),
+    Dropped(String, Option<Vec<u8>>),
     /// A file plan, plus the ids of selected entries that stay in the manifest.
     Plan(FilePlan, Vec<String>),
 }

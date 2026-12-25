@@ -370,3 +370,14 @@ test('reduced motion removes a departed resident without another collector event
   r.advance(60_000);
   assert.equal(lastFrame(r).residents.length, 0);
 });
+
+test('a working resident takes the place of a departed resident when the workshop is full', () => {
+  const { r } = setup();
+  const agents = [1, 2, 3, 4, 5].map(ordinal => agent(ordinal, { ordinal }));
+  r.setSnapshot(snapshot(agents));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents.length, 4);
+  r.setSnapshot(snapshot(agents.slice(1), { t: T0 + 500 }));
+  r.advance(20_000);
+  assert.deepEqual(lastFrame(r).residents.map(x => x.id).sort(), agents.slice(1).map(a => a.id).sort());
+});

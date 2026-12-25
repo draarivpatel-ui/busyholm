@@ -732,11 +732,14 @@ export class WorldModel {
 
     // residents
     const draws: ResDraw[] = [];
-    for (const r of [...this.res.values()]) {
+    const previousSize = this.res.size;
+    for (const r of this.res.values()) {
       if ((reduced && r.leaving) || (r.removeAt !== null && t >= r.removeAt)) {
         this.res.delete(r.id);
-        continue;
       }
+    }
+    if (this.res.size !== previousSize) this.assignSlots();
+    for (const r of this.res.values()) {
       const plan = this.plan(r, t);
       let anim: Anim = plan.anim;
       let pose: string;

@@ -149,7 +149,7 @@ impl RolloutWatch {
             let Some(path) = self.ready.pop_front() else { break; };
             self.queued.remove(&path);
             let Some(tailer) = self.tails.get_mut(&path) else { continue; };
-            let result = tailer.poll(adapter, ctx);
+            let result = tailer.poll_with_context(adapter, ctx, self.started);
             let more = tailer.needs_more;
             match result {
                 Ok(mapped) => events.extend(mapped),

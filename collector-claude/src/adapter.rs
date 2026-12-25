@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use collector::contracts::common::{Host, InstanceId, Tool};
 use collector::contracts::AgentEvent;
-use collector::{Adapter, AdapterContext, AdapterError, Call, Clock, SystemClock, Waits};
+use collector::{Adapter, AdapterContext, AdapterError, Call, Waits};
 use busyholm_contracts::agent_event::{EventKind, EventSource, StopReason};
 use busyholm_contracts::common::Confidence;
 use serde_json::Value;
@@ -92,8 +92,9 @@ pub struct ClaudeCore {
     dir: Directory,
     tails: HashMap<PathBuf, TailEntry>,
     resume: VecDeque<(PathBuf, TailEntry)>,
-    left_busy: HashMap<InstanceId, u64>,
-    last_discovery: Option<u64>,
+    // Wall time for the event and monotonic time for the grace period.
+    left_busy: HashMap<InstanceId, (u64, u64)>,
+    last_discovery_mono: Option<u64>,
     procs: Option<Vec<ProcInfo>>,
 }
 
@@ -112,7 +113,7 @@ impl ClaudeCore {
             tails: HashMap::new(),
             resume: VecDeque::new(),
             left_busy: HashMap::new(),
-            last_discovery: None,
+            last_discovery_mono: None,
             procs: None,
         }
     }
@@ -168,7 +169,7 @@ impl ClaudeCore {
         now_ms: u64,
         id: &dyn Fn(&str) -> InstanceId,
     ) -> Result<Vec<AgentEvent>, MapError> {
-        self.map_payload_at(body, now_ms, SystemClock.monotonic_ms(), id)
+        self.map_payload_at(body, now_ms, now_ms, id)
     }
 
     fn map_payload_at(
@@ -218,7 +219,7 @@ impl ClaudeCore {
 
     /// Startup: registry, the last 64 KiB of recently modified transcripts, processes.
     pub fn rebuild(&mut self, now_ms: u64, id: &dyn Fn(&str) -> InstanceId) -> Vec<AgentEvent> {
-        self.rebuild_at(now_ms, SystemClock.monotonic_ms(), id)
+        self.rebuild_at(now_ms, now_ms, id)
     }
 
     fn rebuild_at(&mut self, now_ms: u64, mono_ms: u64, id: &dyn Fn(&str) -> InstanceId) -> Vec<AgentEvent> {
@@ -228,7 +229,7 @@ impl ClaudeCore {
 
     /// One bounded pass: registry, process snapshot, transcript tails, grace timers.
     pub fn poll(&mut self, now_ms: u64, id: &dyn Fn(&str) -> InstanceId) -> Vec<AgentEvent> {
-        self.cycle(now_ms, SystemClock.monotonic_ms(), id, false)
+        self.cycle(now_ms, now_ms, id, false)
     }
 
     fn scan_registry(&mut self) -> Vec<RegistryEntry> {
@@ -303,7 +304,6 @@ impl ClaudeCore {
         }
         self.tails.retain(|p, _| present.contains(p));
         self.resume.retain(|(p, _)| present.contains(p));
-        self.last_discovery = Some(now_ms);
     }
 
     fn cycle(&mut self, now_ms: u64, mono_ms: u64, id: &dyn Fn(&str) -> InstanceId, rebuild: bool) -> Vec<AgentEvent> {
@@ -339,7 +339,7 @@ impl ClaudeCore {
             }
         }
         for inst in reg.left_busy {
-            self.left_busy.entry(inst).or_insert(now_ms);
+            self.left_busy.entry(inst).or_insert((now_ms, mono_ms));
         }
         self.admit_all(reg.events, &mut out, mono_ms);
 
@@ -361,8 +361,9 @@ impl ClaudeCore {
         }
 
         // 3. Transcripts.
-        if rebuild || self.last_discovery.map_or(true, |t| now_ms.saturating_sub(t) >= DISCOVERY_MS) {
+        if rebuild || self.last_discovery_mono.is_none_or(|t| mono_ms.saturating_sub(t) >= DISCOVERY_MS) {
             self.discover(now_ms);
+            self.last_discovery_mono = Some(mono_ms);
         }
         let mut events: Vec<PendingEvent> = Vec::new();
         let mut dead: Vec<PathBuf> = Vec::new();
@@ -397,8 +398,9 @@ impl ClaudeCore {
             let mut due: Vec<(InstanceId, u64)> = self
                 .left_busy
                 .iter()
-                .filter(|(_, since)| now_ms.saturating_sub(**since) >= GRACE_MS)
-                .map(|(i, since)| (i.clone(), *since))
+                .filter_map(|(i, &(since, start))| {
+                    (mono_ms.saturating_sub(start) >= GRACE_MS).then(|| (i.clone(), since))
+                })
                 .collect();
             due.sort();
             for (inst, since) in due {

@@ -65,24 +65,37 @@ impl RolloutTailer {
     pub fn checkpoint(&self) -> TailCheckpoint { self.checkpoint.clone() }
 
     pub fn poll(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        self.poll_with_context(adapter, ctx, false)
+    }
+
+    pub(crate) fn poll_with_context(&mut self, adapter: &mut CodexAdapter, ctx: &AdapterContext, live_watch: bool)
+        -> Result<Vec<AgentEvent>, AdapterError>
+    {
         let mut file = open_readonly(&self.path)?;
         let metadata = file.metadata().map_err(|_| AdapterError::Io)?;
         if !metadata.is_file() { return Err(AdapterError::InvalidPayload); }
         let identity = file_identity(&file)?;
-        if self.checkpoint.stream.session.as_ref().is_some_and(|session| session.root_id != adapter.root_id(ctx))
+        let root = adapter.root_id(ctx);
+        if self.checkpoint.stream.session.as_ref().is_some_and(|session| session.root_id != root)
             || self.checkpoint.identity.is_some_and(|previous| previous != identity)
             || metadata.len() < self.checkpoint.offset
         {
-            self.checkpoint = TailCheckpoint::default(); self.recent = false;
+            self.checkpoint = TailCheckpoint::default();
+            // A replacement after rebuild has the same history rules as a newly discovered file.
+            self.recent = live_watch;
+            self.live_only = live_watch;
         }
         self.checkpoint.identity = Some(identity);
         let mut events = Vec::new();
         if self.recent {
             // Recover the session hash from the bounded header before the recent tail.
             let header = read_header(&mut file)?;
+            // Without a complete header the first line may still be growing.
+            // Keep its start even when it already exceeds the backfill window.
+            let partial_header = header.is_none() && metadata.len() <= MAX_LINE as u64;
             let mut fresh = false;
             if let Some((line, end)) = header {
-                let mapped = adapter.decode_record(&mut self.checkpoint.stream, &line, ctx)?;
+                let mapped = crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?;
                 // A file met after startup whose session began recently is a new session: read all of it. Only an
                 // old session resumed skips its history.
                 let now = ctx.now_ms();
@@ -90,7 +103,7 @@ impl RolloutTailer {
                 events.extend(mapped);
                 self.checkpoint.offset = end;
             }
-            if !fresh && metadata.len() > BACKFILL && metadata.len() - BACKFILL > self.checkpoint.offset {
+            if !partial_header && !fresh && metadata.len().saturating_sub(BACKFILL) > self.checkpoint.offset {
                 let start = metadata.len() - BACKFILL;
                 self.checkpoint.offset = next_newline(&mut file, start, metadata.len())?;
             }
@@ -115,7 +128,7 @@ impl RolloutTailer {
                     // CRLF files: a blank CRLF line is blank, not a malformed record.
                     if line.last() == Some(&b'\r') { line.pop(); }
                     if !self.checkpoint.discarding && !line.is_empty() {
-                        events.extend(adapter.decode_record(&mut self.checkpoint.stream, &line, ctx)?);
+                        events.extend(crate::decode::record(&mut self.checkpoint.stream, &line, ctx, &root, &mut adapter.diagnostics)?);
                     }
                     self.checkpoint.discarding = false;
                     self.checkpoint.offset = position;
@@ -141,6 +154,14 @@ impl RolloutTailer {
         if self.live_only {
             let now = ctx.now_ms();
             events.retain(|e| e.et.is_none_or(|et| now.saturating_sub(et) <= RECENT_MS));
+        }
+        // A resumed file can describe an old completion after a live permission hook.
+        // Keep its session metadata, but only let delivered events change live waits.
+        if let Some(session) = &self.checkpoint.stream.session {
+            adapter.sessions.insert(session.instance.clone(), session.clone());
+        }
+        for event in &mut events {
+            adapter.waits.observe(event, None, ctx.clock.monotonic_ms());
         }
         Ok(events)
     }

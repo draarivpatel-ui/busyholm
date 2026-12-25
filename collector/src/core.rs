@@ -24,6 +24,8 @@ struct Instance {
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
+    /// The end of that turn was only inferred, so the real one can still come. Also when its start is unknown.
+    end_inferred:bool,
     /// A tool started although the turn had ended.
     went_on:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
@@ -40,7 +42,7 @@ impl Instance {
         if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
-        if state!=S::Idle {self.silent_turn=None;}
+        if state!=S::Idle {self.silent_turn=None;self.end_inferred=false;}
         self.went_on=false;
     }
     fn deadline(&self,child_waiting:bool)->Option<(u64,Option<S>)> {
@@ -133,7 +135,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,went_on:false,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
         }); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
@@ -289,7 +291,7 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;self.dirty=true;}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;i.turn_started=None;i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
                 else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
@@ -465,9 +467,9 @@ impl Collector {
             E::TurnInterrupted if i.view.state==S::Limited=> {i.turn_started=None;i.codex_open=false;}
             E::TurnEnd|E::TurnInterrupted=> {
                 // A turn whose 90 s of silence was inferred as finished may still end for real later (a long tool).
-                // After another ten minutes the inferred state fades to Idle. The silent turn is remembered in both and
-                // forgotten with its end, so a second copy of that end counts nothing.
-                let late_end=matches!(i.view.state,S::YourTurn|S::Idle)&&i.silent_turn.is_some()
+                // After another ten minutes the inferred state fades to Idle. Both remember that the end was
+                // inferred, until it comes, so a second copy of it counts nothing.
+                let late_end=matches!(i.view.state,S::YourTurn|S::Idle)&&i.end_inferred
                     &&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&!i.codex_open;
                 if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
@@ -600,17 +602,18 @@ impl Collector {
         self.refresh_coverage();self.dirty=true;Ok(())
     }
     pub fn pending_alerts(&self)->PendingAlerts {
-        // A clock correction can put both the start and the last confirmation after this save.
-        // Keep the file ordered even if a repeated hook confirmed the wait after the correction.
-        let saved_at=self.clock.now_ms();
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at).min(saved_at),last_confirmed_at:i.confirmed_at.min(saved_at)}).collect()}
+        // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing
+        // older can close the alert after a restart, and the file stays in order.
+        let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
+        let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         for a in pending.alerts {
-            if a.last_confirmed_at<a.since{return Err(CoreError::InvalidEvent);}
-            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert.
-            let mut a=a;a.since=a.since.min(wall);a.last_confirmed_at=a.last_confirmed_at.min(wall);
+            // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert,
+            // and the time of its confirmation, which decides what is older than the alert.
+            let mut a=a;a.since=a.since.min(a.last_confirmed_at).min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
         }

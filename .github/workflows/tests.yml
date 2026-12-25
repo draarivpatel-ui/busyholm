@@ -56,7 +56,7 @@ jobs:
           fi
 
   rust:
-    name: Rust tests ${{ matrix.part }}/2
+    name: Rust tests ${{ matrix.part }}/${{ strategy.job-total }}
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
@@ -76,11 +76,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Some Rust tests start the Node plugin and the privacy scanner of this repository.
+      # Some Rust tests start the Node plugin and the privacy scanner; the progression engine tests need the packages.
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          cache: npm
+      - name: Install pinned npm dependencies
+        run: npm ci
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -112,7 +115,7 @@ jobs:
         run: cargo test --locked
         working-directory: collector-codex
       - name: Save compiled dependencies
-        if: steps.cache.outputs.cache-hit != 'true' # LAB
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

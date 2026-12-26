@@ -176,12 +176,15 @@ function setError(id, text) {
   e.textContent = text || "";
 }
 
-async function next() {
+async function next(skip = false) {
   if (busy) return;
   const step = current();
   busy = true;
-  $("ob-next").setAttribute("aria-busy", "true");
+  const button = $(skip ? "ob-skip" : "ob-next");
+  button.setAttribute("aria-busy", "true");
   try {
+    // Hold the navigation guard until the completion write and close both settle.
+    if (skip || step === "done") return await finish();
     if (step === "choose") {
       setError("ob-choose-error", "");
       const parts = selected();
@@ -208,12 +211,11 @@ async function next() {
       const s = steps();
       return show(s[s.indexOf("preview") + 1]);
     }
-    if (step === "done") return finish();
     const s = steps();
     return show(s[Math.min(s.length - 1, s.indexOf(step) + 1)]);
   } finally {
     busy = false;
-    $("ob-next").removeAttribute("aria-busy");
+    button.removeAttribute("aria-busy");
   }
 }
 
@@ -275,9 +277,9 @@ document.addEventListener("change", (e) => {
   if (t.name === "height") saveStrip((s) => (s.strip.height = Number(t.value)));
 });
 
-$("ob-next").addEventListener("click", next);
+$("ob-next").addEventListener("click", () => next());
 $("ob-back").addEventListener("click", back);
-$("ob-skip").addEventListener("click", finish);
+$("ob-skip").addEventListener("click", () => next(true));
 
 // Residents on the hero hill (art.js draws the same papercut animals as the strip).
 async function drawHero() {

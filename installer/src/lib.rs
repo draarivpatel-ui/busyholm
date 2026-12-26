@@ -36,6 +36,7 @@ pub enum InstallError {
     WrongShape { path: PathBuf, detail: String },
     NotUtf8 { path: PathBuf },
     ChangedSincePreview { path: PathBuf },
+    ChangedDuringApply { path: PathBuf },
     Symlink { path: PathBuf },
     NotRegularFile { path: PathBuf },
     TooLarge { path: PathBuf },
@@ -59,6 +60,7 @@ impl std::fmt::Display for InstallError {
             WrongShape { path, detail } => write!(f, "{} has an unexpected shape ({detail}); nothing was changed", path.display()),
             NotUtf8 { path } => write!(f, "{} is not valid UTF-8; nothing was changed", path.display()),
             ChangedSincePreview { path } => write!(f, "{} changed after the preview; nothing was written", path.display()),
+            ChangedDuringApply { path } => write!(f, "{} changed while applying the plan. This file was left alone. Earlier changes may have been saved. Please preview again.", path.display()),
             Symlink { path } => write!(f, "{} is a symbolic link, and Busyholm does not follow links here; replace the link with the real file or folder, then try again", path.display()),
             NotRegularFile { path } => write!(f, "{} is not a regular file", path.display()),
             TooLarge { path } => write!(f, "{} is unusually large; nothing was changed", path.display()),
@@ -1060,6 +1062,11 @@ impl Installer {
 
     /// Write a plan. Every file is re-read first and must still be exactly what the plan saw.
     pub fn apply(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
+        self.prepare(plan)?;
+        self.write_files(plan)
+    }
+
+    fn prepare(&self, plan: &Plan) -> Result<(), InstallError> {
         self.check_installer_paths()?;
         if self.load_manifest()? != plan.manifest_before {
             return Err(InstallError::ChangedSincePreview { path: self.layout.manifest_path() });
@@ -1097,6 +1104,10 @@ impl Installer {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn write_files(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
         let mut recorded = &plan.manifest_before;
         for f in &plan.files {
             if let (Some(_), Some(dir)) = (&f.new, f.path.parent()) {
@@ -1112,9 +1123,17 @@ impl Installer {
                 // never an edit without a record
                 self.save_manifest(&f.manifest_after)?;
             }
+            // Another program can save during backups, earlier files or the temporary write.
+            // Recheck right before rename or removal. There is no shared lock with the agent.
+            let recheck = || {
+                if fsio::read_regular(&f.path)? != f.old {
+                    return Err(InstallError::ChangedDuringApply { path: f.path.clone() });
+                }
+                Ok(())
+            };
             match &f.new {
                 Some(bytes) => {
-                    if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
+                    if let Err(e) = fsio::write_atomic_checked(&f.path, bytes, f.mode, recheck) {
                         if plan.install && self.load_manifest().is_ok_and(|m| m == f.manifest_after) {
                             // the file is as it was, so what was just recorded for it is not there
                             let _ = self.save_manifest(recorded);
@@ -1123,6 +1142,7 @@ impl Installer {
                     }
                 }
                 None => {
+                    recheck()?;
                     fsio::remove_file(&f.path)?;
                     if f.target == InstallTarget::ShimBinary {
                         if let Some(dir) = f.path.parent() {
@@ -1701,4 +1721,51 @@ fn clean_known_subdir(
     }
     let _ = std::fs::remove_dir(dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_save_after_backup_survives_the_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.claude_dir).unwrap();
+        let settings = layout.claude_settings();
+        std::fs::write(&settings, b"{}").unwrap();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let plan = inst.plan_install(&[Component::ClaudeHooks], &sources).unwrap();
+
+        // Run the two phases of apply in order, with an agent save between them.
+        inst.prepare(&plan).unwrap();
+        let saved = r#"{"model":"large"}"#;
+        std::fs::write(&settings, saved).unwrap();
+        let result = inst.write_files(&plan);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), saved);
+        assert!(matches!(result, Err(InstallError::ChangedDuringApply { path }) if path == settings));
+        assert_eq!(std::fs::read_dir(&inst.layout.claude_dir).unwrap().count(), 1);
+        assert!(!inst.load_manifest().unwrap().entries.iter().any(|e| e.target == InstallTarget::ClaudeHooks));
+    }
+
+    #[test]
+    fn disconnect_does_not_delete_a_file_the_agent_just_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.codex_dir).unwrap();
+        let hooks = layout.codex_hooks();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let install = inst.plan_install(&[Component::CodexHooks], &sources).unwrap();
+        let connected = inst.apply(&install).unwrap();
+        let plan = inst.plan_disconnect(&[]).unwrap();
+        inst.prepare(&plan).unwrap();
+        std::fs::write(&hooks, b"{}").unwrap();
+        assert!(matches!(inst.write_files(&plan), Err(InstallError::ChangedDuringApply { path }) if path == hooks));
+        assert_eq!(std::fs::read(hooks).unwrap(), b"{}");
+        assert_eq!(inst.load_manifest().unwrap(), connected);
+    }
 }

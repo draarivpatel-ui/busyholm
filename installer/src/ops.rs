@@ -31,6 +31,9 @@ pub struct Changes {
     /// Top-level members to remove (indices).
     pub root_remove: BTreeSet<usize>,
     pub owned: Vec<OwnedDraft>,
+    /// Preview only the hooks we will actually change, even if we already own others.
+    pub added_events: Vec<String>,
+    pub replaced_events: Vec<String>,
     /// Entries already present and unchanged (an idempotent re-install).
     pub unchanged: usize,
     /// How many of our entries a removal pass found.
@@ -186,6 +189,7 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
     let Some((_, hooks_member)) = hooks_member else {
         let obj = J::Obj(groups.iter().map(|(ev, g)| (ev.clone(), J::Arr(vec![g.clone()]))).collect());
         for (ev, g) in groups {
+            ch.added_events.push(ev.clone());
             ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/0"), sha256: canonical_hash(g), replaced_sha256: None });
         }
         ch.root_new.push(("hooks".to_string(), obj));
@@ -200,6 +204,7 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
         match hooks.last(ev) {
             None => {
                 ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/0"), sha256: new_hash, replaced_sha256: None });
+                ch.added_events.push(ev.clone());
                 new_members.push((ev.clone(), J::Arr(vec![group.clone()])));
             }
             Some((_, m)) => {
@@ -221,12 +226,14 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
                                 Some(ind) => group.render(st, ind),
                                 None => group.render_inline(),
                             };
+                            ch.replaced_events.push(ev.clone());
                             ch.edits.push(Edit { start: g.start(), end: g.end(), text });
                             ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{i}"), sha256: new_hash, replaced_sha256: None });
                         }
                     }
                     None => {
                         ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{}", arr.items.len()), sha256: new_hash, replaced_sha256: None });
+                        ch.added_events.push(ev.clone());
                         ch.edits.push(span::append_items(src, arr, st, std::slice::from_ref(group)));
                     }
                 }

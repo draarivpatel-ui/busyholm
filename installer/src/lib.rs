@@ -676,8 +676,14 @@ impl Installer {
             }
             match spec {
                 Spec::Hooks { .. } => {
-                    let events: Vec<&str> = ch.owned.iter().filter_map(|d| d.event.as_deref()).collect();
-                    summary.push(format!("adds Busyholm hooks for {} events ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    if !ch.added_events.is_empty() {
+                        let events = &ch.added_events;
+                        let noun = if events.len() == 1 { "event" } else { "events" };
+                        summary.push(format!("adds Busyholm hooks for {} {noun} ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    }
+                    if !ch.replaced_events.is_empty() {
+                        summary.push(format!("replaces existing Busyholm hook groups for {} and discards any edits to them", ch.replaced_events.join(", ")));
+                    }
                 }
                 Spec::Status { .. } => summary.push(if ch.owned.iter().any(|d| d.replaced_sha256.is_some()) {
                     "wraps your status line: your own command still runs and its output is passed through unchanged".to_string()

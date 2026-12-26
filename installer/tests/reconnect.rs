@@ -60,3 +60,21 @@ fn reconnect_repairs_a_missing_hook_without_duplicating_the_others() {
     sb.disconnect(&[]);
     assert_eq!(parse(&std::fs::read(path).unwrap()), serde_json::json!({"hooks":{"SessionStart":[mine]}}));
 }
+
+#[test]
+fn reconnect_preview_distinguishes_replacing_an_edited_hook_from_adding_a_missing_one() {
+    let sb = sandbox();
+    let parts = [Component::ClaudeHooks];
+    sb.install(&parts);
+    let mut doc = parse(&sb.read_settings());
+    doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 7.into();
+    doc["hooks"].as_object_mut().unwrap().remove("Notification");
+    sb.write_settings(doc.to_string().as_bytes());
+
+    let plan = sb.installer().plan_install(&parts, &sb.sources).unwrap();
+    let note = plan.files[0].note.as_deref().unwrap();
+    assert!(note.contains("replaces") && note.contains("Stop"), "{note}");
+    assert!(note.contains("adds") && note.contains("Notification"), "{note}");
+    assert!(!note.contains("SessionStart"), "unchanged hook listed as new: {note}");
+    assert_eq!(parse(&sb.read_settings()), doc);
+}

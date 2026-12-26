@@ -13,6 +13,9 @@ function element() {
     addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
     removeAttribute() {},
     setAttribute() {},
+    append() {},
+    replaceChildren() {},
+    querySelector: () => null,
     querySelectorAll: () => [],
   };
 }
@@ -27,6 +30,8 @@ async function openPage(name, settings, invoke) {
   };
   globalThis.location = { search: '', pathname: '/onboarding.html', href: '', replace() {} };
   globalThis.document = Object.assign(element(), {
+    createElement: element,
+    createTextNode: element,
     documentElement: element(),
     body: element(),
     getElementById(id) {
@@ -63,6 +68,23 @@ test('finishing waits for a strip change that is still saving', async () => {
   releaseSave();
   await finished;
   assert.deepEqual(log, ['save started', 'save done', 'onboarding done', 'bh_close']);
+});
+
+test('Get started clears an earlier Skip setup error', async () => {
+  globalThis.Node = Object;
+  const elements = await openPage('skip-error', { strip: { height: 112 } }, async (cmd, args) => {
+    if (cmd === 'bh_onboarding' && args.action === 'get') return { done: false };
+    if (cmd === 'bh_onboarding') throw new Error('disk full');
+    return null;
+  });
+  document.querySelector = (selector) => selector === '.ob-main' ? element() : null;
+  await new Promise(setImmediate);
+  assert.equal(document.documentElement.dataset.obStep, 'welcome');
+  await elements.get('ob-skip').listeners.click[0]();
+  assert.equal(elements.get('ob-finish-error').hidden, false);
+  await elements.get('ob-next').listeners.click[0]();
+  assert.equal(document.documentElement.dataset.obStep, 'choose');
+  assert.equal(elements.get('ob-finish-error').hidden, true);
 });
 
 test('a failed completion write leaves onboarding open for retry', async () => {

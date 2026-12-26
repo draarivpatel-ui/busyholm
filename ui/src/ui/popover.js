@@ -19,6 +19,7 @@ let settings = core.boot().settings;
 let worldInputs = core.boot().world_inputs || null;
 let progress = undefined; // undefined: not computed yet; null: no ledger yet
 let progressSeq = 0;
+let progressDay = null;
 
 applyAppearance(settings, core.boot().os);
 
@@ -30,6 +31,10 @@ fill($("btn-ambient"), icon("moon"), h("span", { text: "Ambient" }));
 
 function render() {
   const now = clock.now();
+  if (progressDay !== null && progressDay !== M.localDay(now)) {
+    progress = undefined;
+    refreshProgress();
+  }
   const agents = M.agentsOf(snapshot);
   const sum = M.summary(snapshot);
   $("demo-badge").hidden = !(snapshot && snapshot.demo);
@@ -131,11 +136,14 @@ function applySnapshot(s) {
 
 async function refreshProgress() {
   const seq = ++progressSeq;
+  const now = clock.now();
+  progressDay = M.localDay(now);
   try {
-    const p = await computeProgress(worldInputs, clock.now());
+    const p = await computeProgress(worldInputs, now);
     if (seq !== progressSeq) return;
     progress = p;
   } catch (e) {
+    if (seq !== progressSeq) return;
     console.warn("busyholm: island progress unavailable", e);
     progress = null;
   }

@@ -1047,6 +1047,14 @@ impl Installer {
             }
         }
         for f in &plan.files {
+            if f.old.is_some() && f.target != InstallTarget::ShimBinary {
+                let permissions = std::fs::metadata(&f.path).map_err(|e| io_err(&f.path, e))?.permissions();
+                if permissions.readonly() {
+                    return Err(io_err(&f.path, std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is read-only")));
+                }
+            }
+        }
+        for f in &plan.files {
             for (sha, bytes) in &f.backups {
                 let p = self.layout.backup_path(sha);
                 if fsio::read_regular(&p)?.as_deref() != Some(bytes.as_slice()) {

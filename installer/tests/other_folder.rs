@@ -10,6 +10,23 @@ const OLD: &[u8] = b"{\n  \"model\": \"stand-in\",\n  \"statusLine\": { \"type\"
 const NEW: &[u8] = b"{\n    \"theme\": \"dark\",\n    \"hooks\": { \"Stop\": [] }\n}\n";
 const BOTH: [Component; 2] = [Component::ClaudeHooks, Component::ClaudeStatusline];
 
+#[cfg(unix)]
+#[test]
+fn connecting_does_not_write_through_a_linked_backup_folder() {
+    let sb = sandbox();
+    sb.write_settings(OLD);
+    let inst = sb.installer();
+    let plan = inst.plan_install(&BOTH, &sb.sources).unwrap();
+    let elsewhere = sb.tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::create_dir(&sb.layout.data_dir).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, sb.layout.data_dir.join("backups")).unwrap();
+    assert!(matches!(inst.apply(&plan), Err(busyholm_installer::InstallError::Symlink { .. })));
+    assert_eq!(std::fs::read_dir(elsewhere).unwrap().count(), 0);
+    assert_eq!(sb.read_settings(), OLD);
+    assert!(!sb.layout.manifest_path().exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_path_too_long_for_the_manifest_is_refused_before_other_agents_are_changed() {

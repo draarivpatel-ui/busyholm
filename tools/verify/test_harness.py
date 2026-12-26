@@ -1,6 +1,7 @@
 """Seeded negative controls. Inputs are synthetic and confined to temp folders."""
 import importlib.util
 from pathlib import Path
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -219,6 +220,18 @@ class HarnessAcceptance(unittest.TestCase):
     def run_licences(self, package):
         with patch.object(licenses, 'REPO', self.root), patch.object(licenses, 'metadata', return_value={'packages': [package]}):
             return licenses.generate(self.root / 'notices', 'aarch64-apple-darwin')
+
+    def test_mpl_archive_omits_local_ownership_and_keeps_sources(self):
+        package = self.licence_world('Mozilla Public License Version 2.0')
+        package['license'] = 'MPL-2.0'
+        self.file('dependency/src/lib.rs', 'pub fn example() {}')
+        self.assertTrue(self.run_licences(package)['passed'])
+        with tarfile.open(self.root / 'notices/third-party-sources.tar.gz') as archive:
+            source = archive.extractfile('cargo/synthetic-1.0.0/src/lib.rs')
+            self.assertEqual(source.read(), b'pub fn example() {}')
+            for item in archive:
+                self.assertFalse(item.uname or item.gname, item.name)
+                self.assertEqual((item.uid, item.gid), (0, 0), item.name)
 
     def test_licence_override_supplies_text_the_archive_lacks(self):
         package = self.licence_world()

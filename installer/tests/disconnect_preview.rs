@@ -20,6 +20,8 @@ fn disconnect_does_not_restore_a_damaged_status_line_copy() {
     assert!(current.get("hooks").is_none());
     assert_eq!(current["statusLine"], wrapper);
     assert!(plan.diff_text().contains("saved copy"));
+    // Disconnect all and Delete everything show plan notes without file diffs.
+    assert!(plan.notes.iter().any(|n| n.contains("saved copy") && n.contains("status line")), "{:?}", plan.notes);
     assert!(sb.layout.shim_path().exists());
     std::fs::write(copy, saved).unwrap();
     sb.disconnect(&[]);

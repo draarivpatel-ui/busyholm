@@ -1050,11 +1050,10 @@ impl Installer {
         };
         let diff = diff::unified(&path_string(path), &text, &String::from_utf8_lossy(&new_bytes), &edits);
         let mode = fsio::mode_of(path).unwrap_or(0o644);
-        let note = match (note, kept_notes.is_empty()) {
-            (n, true) => n,
-            (Some(n), false) => Some(format!("{n}; {}", kept_notes.join("; "))),
-            (None, false) => Some(kept_notes.join("; ")),
-        };
+        // Disconnect all and Delete everything only show the plan notes.
+        for reason in kept_notes {
+            notes.push(format!("{}: {reason}", path.display()));
+        }
         Ok(Outcome::Plan(FilePlan { path: path.to_path_buf(), target: earliest.target, diff, allowed, edits, new: Some(new_bytes), note, old: Some(old), mode, backups: vec![], manifest_after: self.empty_manifest() }, kept))
     }
 

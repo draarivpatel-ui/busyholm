@@ -4,7 +4,7 @@
  * beneath lit buildings, campfire, and lanterns, plus extra decorative village lanterns.
  */
 import { tok, mix, css } from '../../../art/src/color.ts';
-import { Paper, ellipse, rect, type Ctx2D } from '../../../art/src/paper.ts';
+import { Paper, rect, type Ctx2D } from '../../../art/src/paper.ts';
 import { rng, hash } from '../../../art/src/rng.ts';
 import type { Layout } from '../layout.ts';
 

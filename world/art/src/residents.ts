@@ -524,12 +524,6 @@ function egg(cx: number, cy: number, rx: number, ry: number, pear: number): Pt[]
   return pts.map(([x, y]) => [cx + (x - cx) * (1 + pear * ((y - cy) / ry)), y]);
 }
 
-/** Hand position for an arm angle. */
-function handAt(d: SpeciesDef, angle: number, sh: Pt): Pt {
-  const a = angle * DEG;
-  return [sh[0] + Math.sin(a) * d.arm.len, sh[1] + Math.cos(a) * d.arm.len];
-}
-
 function drawArm(P: Paper, d: SpeciesDef, angle: number, sh: Pt, fill: Fill, prop?: PropId, propAngle = 0, mirror = false): void {
   const a = (mirror ? -angle : angle) * DEG;
   P.at(sh[0], sh[1], -a, () => {

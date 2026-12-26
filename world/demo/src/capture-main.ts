@@ -16,7 +16,7 @@ import {
   type VideoScenarioSession,
 } from './scenario.ts';
 import { drawDesktopBackground, drawStripContainerFrame, getDesktopStripRect } from './desktop.ts';
-import { drawTimelapseStamp, generateThreeWeekTimelapseDays, getTimelapseDayAt, type TimelapseDay } from './timelapse.ts';
+import { drawTimelapseStamp, generateThreeWeekTimelapseDays, getTimelapseDayAt } from './timelapse.ts';
 import { drawEndCard } from './end-card.ts';
 import { FPS, frameMs } from './clips.ts';
 

@@ -585,7 +585,6 @@ const bakery: StructureDef = {
 
 // ---------------------------------------------------------------- markethall (orchard)
 
-const MARKET_PITCH = 12;
 const MARKET_BAYS = [-24, -12, 0, 12, 24];
 const MARKET_PIERS = [-30, -18, -6, 6, 18, 30];
 

@@ -13,7 +13,7 @@ import { STRUCTURES, type StructureKind, type Stage } from './structures.ts';
 import { SPECIES_DEFS, type Species } from './residents.ts';
 import { structureBounds } from './sprites.ts';
 import { drawFrame, type Atlas } from './atlas.ts';
-import { firefly, rainbow, rainStroke, snowflake, leaf } from './props.ts';
+import { firefly, rainbow, rainStroke, snowflake } from './props.ts';
 import type { AlertIcon } from './alert.ts';
 import {
   makeFrame,
@@ -27,7 +27,6 @@ import {
   drawReedsLayer,
   layer,
   emissive,
-  paperFor,
   horizonY,
   type View,
   type Frame,

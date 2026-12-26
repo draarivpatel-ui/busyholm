@@ -144,3 +144,24 @@ fn a_symlink_planted_at_the_root_is_not_attached_and_is_counted() {
     assert!(adapter.poll(&ctx()).unwrap().is_empty());
     assert_eq!(adapter.diagnostics().io_errors, 1);
 }
+
+#[test]
+fn restoring_the_sessions_folder_after_startup_does_not_count_old_turns() {
+    let scratch = Scratch::new();
+    let root = scratch.0.join("sessions");
+    let mut adapter = CodexAdapter::watch_or_wait(&root).unwrap();
+    assert!(adapter.rebuild(&ctx()).unwrap().is_empty());
+
+    // Codex resumes a restored session before Busyholm attaches its watcher.
+    fs::create_dir(&root).unwrap();
+    let old = now_ms() - 3_600_000;
+    append(&root.join("rollout-restored.jsonl"), &[
+        envelope("session_meta", json!({"id": SID}), old),
+        envelope("event_msg", json!({"type":"task_started"}), old),
+        envelope("event_msg", json!({"type":"task_complete"}), old),
+        task_started(),
+    ]);
+    let seen = poll_until(&mut adapter, Duration::from_secs(5), |s| s.iter().any(|e| e.kind == EventKind::TurnStart));
+    assert_eq!(seen.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::TurnStart]);
+    assert_eq!(seen[0].instance, adapter.map_hook(&hook("PermissionRequest"), &ctx()).unwrap()[0].instance);
+}

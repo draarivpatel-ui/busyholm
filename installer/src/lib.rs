@@ -454,7 +454,7 @@ impl Installer {
 
     /// Plan an install. Writes nothing.
     pub fn plan_install(&self, comps: &[Component], sources: &Sources) -> Result<Plan, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         // The manifest has one entry per component: a second folder would replace the only record of the first.
         if let Some(e) = comps.iter().find_map(|c| self.layout.elsewhere(*c, &manifest_before)) {
@@ -795,7 +795,7 @@ impl Installer {
 
     /// Plan a disconnect of `comps` (empty means everything in the manifest). Removes only entries we own.
     pub fn plan_disconnect(&self, comps: &[Component]) -> Result<Plan, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         let mut m = manifest_before.clone();
         let mut files: Vec<FilePlan> = Vec::new();
@@ -1049,7 +1049,7 @@ impl Installer {
 
     /// Write a plan. Every file is re-read first and must still be exactly what the plan saw.
     pub fn apply(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         if self.load_manifest()? != plan.manifest_before {
             return Err(InstallError::ChangedSincePreview { path: self.layout.manifest_path() });
         }
@@ -1173,6 +1173,16 @@ impl Installer {
     /// Check that `self.layout.data_dir`, if present, is a real directory and that none of its known
     /// subdirectories (`bin`, `backups`, `backups/install`, `logs`) or `install-manifest.json` is a symlink.
     pub fn check_data_dir(&self) -> Result<bool, InstallError> {
+        let exists = self.check_installer_paths()?;
+        let logs = self.layout.data_dir.join("logs");
+        if exists && is_symlink_entry(&logs) {
+            return Err(InstallError::Symlink { path: logs });
+        }
+        Ok(exists)
+    }
+
+    // Only Delete everything touches logs. A linked log directory must not block hook changes.
+    fn check_installer_paths(&self) -> Result<bool, InstallError> {
         match std::fs::symlink_metadata(&self.layout.data_dir) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -1186,7 +1196,6 @@ impl Installer {
                     self.layout.data_dir.join("bin"),
                     self.layout.data_dir.join("backups"),
                     self.layout.backups_dir(),
-                    self.layout.data_dir.join("logs"),
                 ] {
                     if is_symlink_entry(&p) {
                         return Err(InstallError::Symlink { path: p });
@@ -1281,7 +1290,7 @@ impl Installer {
     /// Refresh the installed `busyholm-hook` binary in the app's data folder when at least one
     /// component is connected and the bundled binary differs from the installed copy (P2-8).
     pub fn refresh_shim(&self, sources: &Sources) -> Result<bool, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let mut m = self.load_manifest()?;
         if !m.entries.iter().any(|e| e.target != InstallTarget::ShimBinary) {
             return Ok(false);

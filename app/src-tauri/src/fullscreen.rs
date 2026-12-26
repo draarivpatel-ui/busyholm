@@ -71,7 +71,9 @@ pub fn classify_mac_window(d: &MacDisplay, w: &FRect) -> Verdict {
     // A zoomed window is confined to the work area; reaching past it is only possible when fullscreen.
     let beyond_top = w.y < k.y - TOL;
     let beyond_bottom = w.y + w.h > k.y + k.h + TOL;
-    if beyond_top || beyond_bottom {
+    let beyond_left = w.x < k.x - TOL;
+    let beyond_right = w.x + w.w > k.x + k.w + TOL;
+    if beyond_top || beyond_bottom || beyond_left || beyond_right {
         Verdict::Yes
     } else {
         Verdict::Ambiguous

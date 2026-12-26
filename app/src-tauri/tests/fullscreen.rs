@@ -31,6 +31,19 @@ fn mac_native_fullscreen_with_the_dock_visible_is_fullscreen() {
 }
 
 #[test]
+fn mac_full_width_window_over_a_side_dock_is_not_a_zoomed_window() {
+    // An external display to the left, with the Dock on either side.
+    let bounds = rect(-1920.0, 0.0, 1920.0, 1080.0);
+    let full = win(rect(-1920.0, 25.0, 1920.0, 1055.0));
+    for x in [-1850.0, -1920.0] {
+        let work = rect(x, 25.0, 1850.0, 1055.0);
+        let d = MacDisplay { bounds, work };
+        assert!(mac_display_fullscreen(&d, &[full], ME, true));
+        assert!(!mac_display_fullscreen(&d, &[win(work)], ME, true));
+    }
+}
+
+#[test]
 fn mac_borderless_game_over_the_menu_bar_is_fullscreen() {
     let w = [win(rect(0.0, 0.0, 1512.0, 982.0))];
     assert!(mac_display_fullscreen(&with_dock(), &w, ME, true));

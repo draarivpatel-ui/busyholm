@@ -105,3 +105,15 @@ for (const blocked of [true, false]) {
     }
   });
 }
+
+for (const notes of [[], ['The Claude status line stays.']]) {
+  test('Disconnect all says the bell and flag stop ' + (notes.length ? 'only when nothing stays' : 'when everything goes'), async () => {
+    const { ids } = await openSettings('bell-' + notes.length, async (cmd) => {
+      if (cmd === 'bh_connect_status') return { parts: [{ part: 'claude_hooks', connected: true }] };
+      if (cmd === 'bh_disconnect_preview') return { token: 1, noop: false, notes, files: [{ path: 'settings.json' }] };
+      return null;
+    });
+    await ids.get('disconnect-all').click();
+    assert.equal(document.body.options.at(-1).text.includes('The bell and flag stop until you connect again.'), !notes.length);
+  });
+}

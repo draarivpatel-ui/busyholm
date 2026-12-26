@@ -134,6 +134,15 @@ def installed_or_override(name, version, expression, files, errors):
     return files
 
 
+def source_member(item):
+    if '/target/' in item.name or '/.git/' in item.name:
+        return None
+    # The distributable archive must not identify the local build account.
+    item.uname = item.gname = ''
+    item.uid = item.gid = 0
+    return item
+
+
 def generate(output, target=None):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -193,7 +202,7 @@ def generate(output, target=None):
     if ofl.is_file(): shutil.copy2(ofl, output / 'OFL.txt')
     with tarfile.open(output / 'third-party-sources.tar.gz', 'w:gz') as archive:
         for name, folder in sorted(sources.items()):
-            archive.add(folder, arcname=name, filter=lambda item: None if '/target/' in item.name or '/.git/' in item.name else item)
+            archive.add(folder, arcname=name, filter=source_member)
     lines = ['Busyholm third-party notices', f'Target: {target}',
              'INCOMPLETE: release is blocked by licence-check.json.' if errors else 'Generated offline from the locked, locally installed dependencies.',
              'MPL-2.0 package sources accompany this file in third-party-sources.tar.gz.', '']

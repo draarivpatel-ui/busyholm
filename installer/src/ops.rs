@@ -218,8 +218,9 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
                         let existing = node_value(src, g).map(|v| sha256_hex(canonical_json(&v).as_bytes()));
                         let sole = group_handlers(g).is_some_and(|h| h.items.len() == 1);
                         if existing.as_deref() == Some(new_hash.as_str()) || !sole {
+                            // A shared group stays intact, but only our original handler is ours to compare.
                             ch.unchanged += 1;
-                            ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{i}"), sha256: existing.unwrap_or(new_hash), replaced_sha256: None });
+                            ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{i}"), sha256: new_hash, replaced_sha256: None });
                         } else {
                             // our entry exists but differs (a new shim path, say): replace exactly that group
                             let text = match span::own_line_indent(src, g.start()) {

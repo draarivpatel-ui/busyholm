@@ -519,7 +519,7 @@ impl Installer {
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
             recheck.push((target, old));
             return Ok(());
         }
@@ -1332,7 +1332,7 @@ impl Installer {
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
             return Ok(false);
         }
         let first = m.entries.iter().find(|e| e.target == InstallTarget::ShimBinary).cloned();
@@ -1596,6 +1596,11 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
         }
     }
     Ok(())
+}
+
+// A restored helper may have the right bytes but no longer run for its owner.
+fn shim_is_executable(path: &Path) -> bool {
+    fsio::mode_of(path).is_none_or(|mode| mode & 0o100 != 0)
 }
 
 fn is_real_dir(path: &Path) -> bool {

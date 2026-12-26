@@ -44,3 +44,27 @@ fn read_only_settings_are_neither_replaced_nor_deleted() {
         assert_eq!(sb.manifest(), manifest);
     }
 }
+
+#[test]
+fn startup_and_reconnect_repair_a_helper_that_lost_execute_permission() {
+    for startup in [true, false] {
+        let sb = sandbox();
+        let parts = [Component::ClaudeHooks, Component::CodexHooks];
+        sb.install(&parts);
+        let settings = sb.read_settings();
+        let hooks = std::fs::read(sb.layout.codex_hooks()).unwrap();
+        let helper = sb.layout.shim_path();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        if startup {
+            assert!(sb.installer().refresh_shim(&sb.sources).unwrap());
+        } else {
+            sb.install(&parts);
+        }
+        assert_ne!(std::fs::metadata(&helper).unwrap().permissions().mode() & 0o100, 0);
+        assert_eq!(sb.read_settings(), settings);
+        assert_eq!(std::fs::read(sb.layout.codex_hooks()).unwrap(), hooks);
+        assert!(!sb.installer().refresh_shim(&sb.sources).unwrap());
+        assert!(sb.installer().plan_install(&parts, &sb.sources).unwrap().is_noop());
+    }
+}

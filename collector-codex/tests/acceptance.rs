@@ -522,3 +522,20 @@ fn startup_keeps_a_partial_session_header_larger_than_the_backfill_window() {
     assert_eq!(seen.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::SessionStart, EventKind::TurnStart]);
     assert_eq!(adapter.diagnostics().malformed_records, 0);
 }
+
+#[test]
+fn startup_reads_a_complete_record_at_the_backfill_boundary() {
+    let scratch = Scratch::new();
+    let path = scratch.file();
+    let start = event("task_started", NOW);
+    let context = |n| envelope("turn_context", json!({"pad":"x".repeat(n)}), NOW);
+    // The last 64 KiB begin exactly at the first byte of the open turn.
+    let padding = 65_536 - start.len() - context(0).len() - 2;
+    append(&path, &[meta(SID), context(100), start, context(padding)]);
+    fs::File::options().write(true).open(&path).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(NOW)).unwrap();
+    let mut adapter = CodexAdapter::watch(&scratch.0).unwrap();
+    let seen = adapter.rebuild(&ctx()).unwrap();
+    assert_eq!(seen.iter().map(|e| e.kind).collect::<Vec<_>>(), [EventKind::SessionStart, EventKind::TurnStart]);
+    assert!(adapter.poll(&ctx()).unwrap().is_empty());
+}

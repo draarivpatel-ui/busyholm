@@ -105,7 +105,8 @@ impl RolloutTailer {
             }
             if !partial_header && !fresh && metadata.len().saturating_sub(BACKFILL) > self.checkpoint.offset {
                 let start = metadata.len() - BACKFILL;
-                self.checkpoint.offset = next_newline(&mut file, start, metadata.len())?;
+                // Include the preceding LF when the window starts exactly on a record.
+                self.checkpoint.offset = next_newline(&mut file, start - 1, metadata.len())?;
             }
             self.recent = false;
         }

@@ -217,6 +217,8 @@ pub struct FilePlan {
     manifest_after: InstallManifest,
 }
 
+type Rechecks = Vec<(PathBuf, Option<Vec<u8>>)>;
+
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub files: Vec<FilePlan>,
@@ -224,8 +226,8 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Install plans record ownership BEFORE touching a file; disconnect plans drop it AFTER.
     install: bool,
-    /// Files we leave alone but whose state justifies dropping their manifest entries.
-    recheck: Vec<(PathBuf, Option<Vec<u8>>)>,
+    /// Files left alone whose contents the plan still depends on.
+    recheck: Rechecks,
     manifest_before: InstallManifest,
     pub manifest_final: InstallManifest,
 }
@@ -464,8 +466,9 @@ impl Installer {
         let mut files: Vec<FilePlan> = Vec::new();
         let mut notes = Vec::new();
 
+        let mut recheck = Vec::new();
         if !comps.is_empty() {
-            self.plan_shim(&mut m, sources, &mut files)?;
+            self.plan_shim(&mut m, sources, &mut files, &mut recheck)?;
         }
         let want = |c: Component| comps.contains(&c);
 
@@ -486,7 +489,7 @@ impl Installer {
             // Parts that share a file share its recorded name too.
             let now = self.layout.claude_settings();
             let path = m.entries.iter().find(|e| same_file(&e.path, &now)).map_or(now, |e| PathBuf::from(&e.path));
-            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files)?;
+            self.plan_config_install(&mut m, &tag, &path, &self.layout.claude_dir, claude, &mut files, &mut recheck)?;
         }
         if want(Component::CodexHooks) {
             let spec = Spec::Hooks {
@@ -496,25 +499,26 @@ impl Installer {
                 state: InstallState::PendingReview,
                 groups: self.codex_groups(&tag),
             };
-            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &mut files)?;
+            self.plan_config_install(&mut m, &tag, &self.layout.codex_hooks(), &self.layout.codex_dir, vec![spec], &mut files, &mut recheck)?;
         }
         if want(Component::OpencodePlugin) {
-            self.plan_plugin_install(&mut m, sources, &mut files, &mut notes)?;
+            self.plan_plugin_install(&mut m, sources, &mut files, &mut notes, &mut recheck)?;
         }
         if m.entries.is_empty() {
             m.owner_tag = manifest_before.owner_tag.clone();
         }
         // A later component must not fail manifest validation after earlier files were written.
         m.validate().map_err(|e| InstallError::Manifest { detail: e.to_string() })?;
-        Ok(Plan { files, notes, install: true, recheck: Vec::new(), manifest_before, manifest_final: m })
+        Ok(Plan { files, notes, install: true, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>) -> Result<(), InstallError> {
+    fn plan_shim(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, recheck: &mut Rechecks) -> Result<(), InstallError> {
         let bytes = fsio::read_regular(&sources.shim_binary)?.ok_or_else(|| InstallError::Foreign { path: sources.shim_binary.clone(), detail: "the busyholm-hook binary to install does not exist".into() })?;
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
         if old.as_deref() == Some(bytes.as_slice()) && known {
+            recheck.push((target, old));
             return Ok(());
         }
         let first = m.entries.iter().find(|e| e.target == InstallTarget::ShimBinary).cloned();
@@ -553,6 +557,7 @@ impl Installer {
         parent: &Path,
         specs: Vec<Spec>,
         files: &mut Vec<FilePlan>,
+        recheck: &mut Rechecks,
     ) -> Result<(), InstallError> {
         if !parent.is_dir() {
             return Err(InstallError::ToolNotFound { dir: parent.to_path_buf() });
@@ -597,6 +602,7 @@ impl Installer {
             })
             .collect();
         if !changed.iter().any(|c| *c) && !owned_missing.iter().any(|c| *c) {
+            recheck.push((path.to_path_buf(), old));
             return Ok(()); // already installed, nothing to do
         }
 
@@ -734,7 +740,7 @@ impl Installer {
         Ok(())
     }
 
-    fn plan_plugin_install(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, notes: &mut Vec<String>) -> Result<(), InstallError> {
+    fn plan_plugin_install(&self, m: &mut InstallManifest, sources: &Sources, files: &mut Vec<FilePlan>, notes: &mut Vec<String>, recheck: &mut Rechecks) -> Result<(), InstallError> {
         let path = self.layout.opencode_plugin();
         if !self.layout.opencode_dir.is_dir() {
             return Err(InstallError::ToolNotFound { dir: self.layout.opencode_dir.clone() });
@@ -749,9 +755,13 @@ impl Installer {
         let old = fsio::read_regular(&path)?;
         let entry = m.entries.iter().find(|e| e.target == InstallTarget::OpencodePlugin).cloned();
         match (&old, &entry) {
-            (Some(o), _) if *o == bytes && entry.is_some() => return Ok(()),
+            (Some(o), _) if *o == bytes && entry.is_some() => {
+                recheck.push((path, old));
+                return Ok(());
+            }
             (Some(o), Some(e)) if fsio::sha256_hex(o) != e.after.sha256 => {
                 notes.push(format!("{} was edited after install and is left as it is", path.display()));
+                recheck.push((path, old));
                 return Ok(());
             }
             (Some(_), None) => {

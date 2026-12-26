@@ -198,3 +198,27 @@ fn a_link_to_the_same_folder_counts_without_the_plugins_folder() {
     sb.install(&[Component::OpencodePlugin]);
     assert!(sb.layout.opencode_plugin().is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn linked_logs_do_not_block_hook_changes_but_still_block_delete_everything() {
+    let sb = sandbox();
+    sb.write_settings(OLD);
+    sb.install(&BOTH);
+    let elsewhere = sb.tmp.path().join("other logs");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("app.log"), b"keep").unwrap();
+    let logs = sb.layout.data_dir.join("logs");
+    std::os::unix::fs::symlink(&elsewhere, &logs).unwrap();
+
+    let inst = sb.installer();
+    assert!(matches!(inst.delete_everything(), Err(busyholm_installer::InstallError::Symlink { path }) if path == logs));
+    assert_ne!(sb.read_settings(), OLD);
+    sb.disconnect(&[]);
+    assert_eq!(sb.read_settings(), OLD);
+    sb.install(&BOTH);
+    std::fs::write(&sb.sources.shim_binary, b"new helper").unwrap();
+    assert!(inst.refresh_shim(&sb.sources).unwrap());
+    assert_eq!(std::fs::read(elsewhere.join("app.log")).unwrap(), b"keep");
+    assert!(logs.is_symlink());
+}

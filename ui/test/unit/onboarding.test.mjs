@@ -104,3 +104,35 @@ test('a failed completion write leaves onboarding open for retry', async () => {
   await finish();
   assert.deepEqual(log, ['bh_onboarding', 'bh_onboarding', 'bh_close']);
 });
+
+for (const button of ['ob-skip', 'ob-next']) {
+  test(`double clicking ${button} finishes onboarding only once`, async () => {
+    globalThis.Node = Object;
+    const log = [];
+    let release;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const elements = await openPage(button, { strip: { height: 112 } }, async (cmd, args) => {
+      if (cmd === 'bh_onboarding' && args.action === 'get') return { done: false };
+      if (cmd === 'bh_onboarding') {
+        log.push(args.action);
+        await pending;
+      }
+      if (cmd === 'bh_close') log.push('close');
+    });
+    document.querySelector = (selector) => selector === '.ob-main' ? element() : null;
+    await new Promise(setImmediate);
+    const click = elements.get(button).listeners.click[0];
+    if (button === 'ob-next') {
+      await click(); // choose
+      await click(); // strip
+      await click(); // done
+      assert.equal(document.documentElement.dataset.obStep, 'done');
+    }
+    const first = click();
+    await new Promise(setImmediate);
+    const second = click();
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(log, ['done', 'close']);
+  });
+}

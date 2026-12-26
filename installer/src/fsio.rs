@@ -51,6 +51,15 @@ fn temp_sibling(path: &Path) -> PathBuf {
 
 /// Write `bytes` to `path` through a temp file in the same folder and a rename. `mode` is applied on unix.
 pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), InstallError> {
+    write_atomic_checked(path, bytes, mode, || Ok(()))
+}
+
+pub(crate) fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    check: impl FnOnce() -> Result<(), InstallError>,
+) -> Result<(), InstallError> {
     let tmp = temp_sibling(path);
     let result = (|| -> std::io::Result<()> {
         let mut opts = fs::OpenOptions::new();
@@ -72,13 +81,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), InstallE
         }
         #[cfg(not(unix))]
         let _ = mode;
-        fs::rename(&tmp, path)
-    })();
-    if let Err(e) = result {
+        Ok(())
+    })()
+    .map_err(|e| io(path, e))
+    .and_then(|_| check())
+    .and_then(|_| fs::rename(&tmp, path).map_err(|e| io(path, e)));
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        return Err(io(path, e));
     }
-    Ok(())
+    result
 }
 
 pub fn ensure_dir(path: &Path) -> Result<(), InstallError> {

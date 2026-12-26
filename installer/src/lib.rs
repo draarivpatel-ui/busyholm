@@ -36,6 +36,7 @@ pub enum InstallError {
     WrongShape { path: PathBuf, detail: String },
     NotUtf8 { path: PathBuf },
     ChangedSincePreview { path: PathBuf },
+    ChangedDuringApply { path: PathBuf },
     Symlink { path: PathBuf },
     NotRegularFile { path: PathBuf },
     TooLarge { path: PathBuf },
@@ -59,6 +60,7 @@ impl std::fmt::Display for InstallError {
             WrongShape { path, detail } => write!(f, "{} has an unexpected shape ({detail}); nothing was changed", path.display()),
             NotUtf8 { path } => write!(f, "{} is not valid UTF-8; nothing was changed", path.display()),
             ChangedSincePreview { path } => write!(f, "{} changed after the preview; nothing was written", path.display()),
+            ChangedDuringApply { path } => write!(f, "{} changed while applying the plan. This file was left alone. Earlier changes may have been saved. Please preview again.", path.display()),
             Symlink { path } => write!(f, "{} is a symbolic link, and Busyholm does not follow links here; replace the link with the real file or folder, then try again", path.display()),
             NotRegularFile { path } => write!(f, "{} is not a regular file", path.display()),
             TooLarge { path } => write!(f, "{} is unusually large; nothing was changed", path.display()),
@@ -454,7 +456,7 @@ impl Installer {
 
     /// Plan an install. Writes nothing.
     pub fn plan_install(&self, comps: &[Component], sources: &Sources) -> Result<Plan, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         // The manifest has one entry per component: a second folder would replace the only record of the first.
         if let Some(e) = comps.iter().find_map(|c| self.layout.elsewhere(*c, &manifest_before)) {
@@ -676,8 +678,14 @@ impl Installer {
             }
             match spec {
                 Spec::Hooks { .. } => {
-                    let events: Vec<&str> = ch.owned.iter().filter_map(|d| d.event.as_deref()).collect();
-                    summary.push(format!("adds Busyholm hooks for {} events ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    if !ch.added_events.is_empty() {
+                        let events = &ch.added_events;
+                        let noun = if events.len() == 1 { "event" } else { "events" };
+                        summary.push(format!("adds Busyholm hooks for {} {noun} ({}), each running busyholm-hook", events.len(), events.join(", ")));
+                    }
+                    if !ch.replaced_events.is_empty() {
+                        summary.push(format!("replaces existing Busyholm hook groups for {} and discards any edits to them", ch.replaced_events.join(", ")));
+                    }
                 }
                 Spec::Status { .. } => summary.push(if ch.owned.iter().any(|d| d.replaced_sha256.is_some()) {
                     "wraps your status line: your own command still runs and its output is passed through unchanged".to_string()
@@ -795,7 +803,7 @@ impl Installer {
 
     /// Plan a disconnect of `comps` (empty means everything in the manifest). Removes only entries we own.
     pub fn plan_disconnect(&self, comps: &[Component]) -> Result<Plan, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         let mut m = manifest_before.clone();
         let mut files: Vec<FilePlan> = Vec::new();
@@ -817,7 +825,7 @@ impl Installer {
             let all_here: Vec<ManifestEntry> = m.entries.iter().filter(|e| e.path == p).cloned().collect();
             let sel_here: Vec<ManifestEntry> = all_here.iter().filter(|e| selected(e)).cloned().collect();
             let all_selected = all_here.len() == sel_here.len();
-            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected)?;
+            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected, &mut notes)?;
             match outcome {
                 Outcome::Skipped(note) => notes.push(note),
                 Outcome::Dropped(note, old) => {
@@ -880,7 +888,7 @@ impl Installer {
         Ok(Plan { files, notes, install: false, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
+    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool, notes: &mut Vec<String>) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
             let away = !path.parent().is_some_and(Path::is_dir);
             let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
@@ -955,6 +963,11 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
+                    let edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
+                    if !edited.is_empty() {
+                        // Disconnect all displays the plan notes without the individual file diffs.
+                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
+                    }
                     let c = ops::remove_hooks(&text, &doc, tag, &before);
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
@@ -1049,7 +1062,12 @@ impl Installer {
 
     /// Write a plan. Every file is re-read first and must still be exactly what the plan saw.
     pub fn apply(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
-        self.check_data_dir()?;
+        self.prepare(plan)?;
+        self.write_files(plan)
+    }
+
+    fn prepare(&self, plan: &Plan) -> Result<(), InstallError> {
+        self.check_installer_paths()?;
         if self.load_manifest()? != plan.manifest_before {
             return Err(InstallError::ChangedSincePreview { path: self.layout.manifest_path() });
         }
@@ -1086,6 +1104,10 @@ impl Installer {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn write_files(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
         let mut recorded = &plan.manifest_before;
         for f in &plan.files {
             if let (Some(_), Some(dir)) = (&f.new, f.path.parent()) {
@@ -1101,9 +1123,17 @@ impl Installer {
                 // never an edit without a record
                 self.save_manifest(&f.manifest_after)?;
             }
+            // Another program can save during backups, earlier files or the temporary write.
+            // Recheck right before rename or removal. There is no shared lock with the agent.
+            let recheck = || {
+                if fsio::read_regular(&f.path)? != f.old {
+                    return Err(InstallError::ChangedDuringApply { path: f.path.clone() });
+                }
+                Ok(())
+            };
             match &f.new {
                 Some(bytes) => {
-                    if let Err(e) = fsio::write_atomic(&f.path, bytes, f.mode) {
+                    if let Err(e) = fsio::write_atomic_checked(&f.path, bytes, f.mode, recheck) {
                         if plan.install && self.load_manifest().is_ok_and(|m| m == f.manifest_after) {
                             // the file is as it was, so what was just recorded for it is not there
                             let _ = self.save_manifest(recorded);
@@ -1112,6 +1142,7 @@ impl Installer {
                     }
                 }
                 None => {
+                    recheck()?;
                     fsio::remove_file(&f.path)?;
                     if f.target == InstallTarget::ShimBinary {
                         if let Some(dir) = f.path.parent() {
@@ -1173,6 +1204,16 @@ impl Installer {
     /// Check that `self.layout.data_dir`, if present, is a real directory and that none of its known
     /// subdirectories (`bin`, `backups`, `backups/install`, `logs`) or `install-manifest.json` is a symlink.
     pub fn check_data_dir(&self) -> Result<bool, InstallError> {
+        let exists = self.check_installer_paths()?;
+        let logs = self.layout.data_dir.join("logs");
+        if exists && is_symlink_entry(&logs) {
+            return Err(InstallError::Symlink { path: logs });
+        }
+        Ok(exists)
+    }
+
+    // Only Delete everything touches logs. A linked log directory must not block hook changes.
+    fn check_installer_paths(&self) -> Result<bool, InstallError> {
         match std::fs::symlink_metadata(&self.layout.data_dir) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
@@ -1186,7 +1227,6 @@ impl Installer {
                     self.layout.data_dir.join("bin"),
                     self.layout.data_dir.join("backups"),
                     self.layout.backups_dir(),
-                    self.layout.data_dir.join("logs"),
                 ] {
                     if is_symlink_entry(&p) {
                         return Err(InstallError::Symlink { path: p });
@@ -1281,7 +1321,7 @@ impl Installer {
     /// Refresh the installed `busyholm-hook` binary in the app's data folder when at least one
     /// component is connected and the bundled binary differs from the installed copy (P2-8).
     pub fn refresh_shim(&self, sources: &Sources) -> Result<bool, InstallError> {
-        self.check_data_dir()?;
+        self.check_installer_paths()?;
         let mut m = self.load_manifest()?;
         if !m.entries.iter().any(|e| e.target != InstallTarget::ShimBinary) {
             return Ok(false);
@@ -1681,4 +1721,51 @@ fn clean_known_subdir(
     }
     let _ = std::fs::remove_dir(dir);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_save_after_backup_survives_the_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.claude_dir).unwrap();
+        let settings = layout.claude_settings();
+        std::fs::write(&settings, b"{}").unwrap();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let plan = inst.plan_install(&[Component::ClaudeHooks], &sources).unwrap();
+
+        // Run the two phases of apply in order, with an agent save between them.
+        inst.prepare(&plan).unwrap();
+        let saved = r#"{"model":"large"}"#;
+        std::fs::write(&settings, saved).unwrap();
+        let result = inst.write_files(&plan);
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), saved);
+        assert!(matches!(result, Err(InstallError::ChangedDuringApply { path }) if path == settings));
+        assert_eq!(std::fs::read_dir(&inst.layout.claude_dir).unwrap().count(), 1);
+        assert!(!inst.load_manifest().unwrap().entries.iter().any(|e| e.target == InstallTarget::ClaudeHooks));
+    }
+
+    #[test]
+    fn disconnect_does_not_delete_a_file_the_agent_just_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = Layout::from_env_with(tmp.path(), tmp.path().join("data"), &|_| None);
+        std::fs::create_dir(&layout.codex_dir).unwrap();
+        let hooks = layout.codex_hooks();
+        let sources = Sources { shim_binary: tmp.path().join("helper"), opencode_plugin: String::new() };
+        std::fs::write(&sources.shim_binary, b"helper").unwrap();
+        let inst = Installer::new(layout);
+        let install = inst.plan_install(&[Component::CodexHooks], &sources).unwrap();
+        let connected = inst.apply(&install).unwrap();
+        let plan = inst.plan_disconnect(&[]).unwrap();
+        inst.prepare(&plan).unwrap();
+        std::fs::write(&hooks, b"{}").unwrap();
+        assert!(matches!(inst.write_files(&plan), Err(InstallError::ChangedDuringApply { path }) if path == hooks));
+        assert_eq!(std::fs::read(hooks).unwrap(), b"{}");
+        assert_eq!(inst.load_manifest().unwrap(), connected);
+    }
 }

@@ -64,3 +64,46 @@ fn disconnect_rechecks_a_restored_plugin_or_helper_before_removing_any_file() {
         assert!(sb.layout.codex_hooks().is_file());
     }
 }
+
+#[test]
+fn disconnect_all_warns_about_removing_edited_hooks_even_when_it_deletes_the_file() {
+    for part in [Component::ClaudeHooks, Component::CodexHooks] {
+        let sb = sandbox();
+        sb.install(&[part]);
+        let path = sb.layout.path_of(part);
+        let mut doc = parse(&std::fs::read(&path).unwrap());
+        let inst = sb.installer();
+        // Reformatting alone does not change a hook.
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert!(inst.plan_disconnect(&[]).unwrap().notes.is_empty());
+
+        doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 7.into();
+        std::fs::write(&path, doc.to_string()).unwrap();
+        let plan = inst.plan_disconnect(&[]).unwrap();
+        assert!(plan.files.iter().any(|f| f.path == path && f.new.is_none()));
+        // The Disconnect all dialog shows plan notes, without individual diffs.
+        assert!(plan.notes.iter().any(|n| n.contains("Stop") && n.contains("edit") && n.contains("remove")), "{:?}", plan.notes);
+        assert_eq!(parse(&std::fs::read(&path).unwrap()), doc);
+    }
+}
+
+#[test]
+fn edits_to_other_hooks_do_not_trigger_the_warning_or_hide_a_changed_busyholm_hook() {
+    let sb = sandbox();
+    sb.install(&[Component::ClaudeHooks]);
+    let mut doc = parse(&sb.read_settings());
+    let other = serde_json::json!({"type": "command", "command": "echo mine"});
+    let groups = doc["hooks"]["Stop"].as_array_mut().unwrap();
+    groups[0]["hooks"].as_array_mut().unwrap().push(other.clone());
+    groups.insert(0, serde_json::json!({"hooks": [other]}));
+    sb.write_settings(doc.to_string().as_bytes());
+    assert!(sb.installer().plan_disconnect(&[]).unwrap().notes.is_empty());
+
+    doc["hooks"]["Stop"][1]["hooks"][0]["timeout"] = 7.into();
+    sb.write_settings(doc.to_string().as_bytes());
+    let plan = sb.disconnect(&[]);
+    assert!(plan.notes.iter().any(|n| n.contains("Stop")));
+    let after = parse(&sb.read_settings());
+    assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], other);
+    assert_eq!(after["hooks"]["Stop"][1]["hooks"][0], other);
+}

@@ -6,7 +6,7 @@ import * as core from "./core.js";
 import * as M from "./model.js";
 import { h, fill, applyAppearance } from "./dom.js";
 import { icon } from "./icons.js";
-import { makeClock, loadPortraits, hydratePortraits, agentRow, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
+import { makeClock, refreshWhileVisible, loadPortraits, hydratePortraits, agentRow, limitItem, coverageRow, computeProgress, holmBlock } from "./views.js";
 
 const $ = (id) => document.getElementById(id);
 const clock = makeClock();
@@ -280,6 +280,4 @@ loadPortraits().then(() => hydratePortraits($("agent-list"), 44));
   if (!worldInputs) worldInputs = await core.getWorldInputs();
   refreshProgress();
 })();
-setInterval(() => {
-  if (document.visibilityState !== "hidden" && !(core.boot().test && core.boot().test.freeze)) render();
-}, 30000);
+refreshWhileVisible(render);

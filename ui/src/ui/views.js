@@ -10,6 +10,15 @@ import { boot, hasCore } from "./core.js";
 // Clock: fixtures and demo snapshots carry their own time; live snapshots use the wall clock.
 // ---------------------------------------------------------------------------------------------
 
+// A view hidden across midnight needs a fresh day as soon as it returns.
+export function refreshWhileVisible(render) {
+  function refresh() {
+    if (document.visibilityState !== "hidden" && !(boot().test && boot().test.freeze)) render();
+  }
+  document.addEventListener("visibilitychange", refresh);
+  setInterval(refresh, 30000);
+}
+
 export function makeClock() {
   let anchorT = null;
   let anchorPerf = 0;

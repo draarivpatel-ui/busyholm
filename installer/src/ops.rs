@@ -31,6 +31,9 @@ pub struct Changes {
     /// Top-level members to remove (indices).
     pub root_remove: BTreeSet<usize>,
     pub owned: Vec<OwnedDraft>,
+    /// Preview only the hooks we will actually change, even if we already own others.
+    pub added_events: Vec<String>,
+    pub replaced_events: Vec<String>,
     /// Entries already present and unchanged (an idempotent re-install).
     pub unchanged: usize,
     /// How many of our entries a removal pass found.
@@ -186,6 +189,7 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
     let Some((_, hooks_member)) = hooks_member else {
         let obj = J::Obj(groups.iter().map(|(ev, g)| (ev.clone(), J::Arr(vec![g.clone()]))).collect());
         for (ev, g) in groups {
+            ch.added_events.push(ev.clone());
             ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/0"), sha256: canonical_hash(g), replaced_sha256: None });
         }
         ch.root_new.push(("hooks".to_string(), obj));
@@ -200,6 +204,7 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
         match hooks.last(ev) {
             None => {
                 ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/0"), sha256: new_hash, replaced_sha256: None });
+                ch.added_events.push(ev.clone());
                 new_members.push((ev.clone(), J::Arr(vec![group.clone()])));
             }
             Some((_, m)) => {
@@ -221,12 +226,14 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
                                 Some(ind) => group.render(st, ind),
                                 None => group.render_inline(),
                             };
+                            ch.replaced_events.push(ev.clone());
                             ch.edits.push(Edit { start: g.start(), end: g.end(), text });
                             ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{i}"), sha256: new_hash, replaced_sha256: None });
                         }
                     }
                     None => {
                         ch.owned.push(OwnedDraft { event: Some(ev.clone()), pointer: format!("/hooks/{ev}/{}", arr.items.len()), sha256: new_hash, replaced_sha256: None });
+                        ch.added_events.push(ev.clone());
                         ch.edits.push(span::append_items(src, arr, st, std::slice::from_ref(group)));
                     }
                 }
@@ -242,6 +249,30 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
 // ---------------------------------------------------------------------------------------------
 // hooks: remove
 // ---------------------------------------------------------------------------------------------
+
+/// Compare the tagged group wherever it is now. Another tool may have inserted groups
+/// ahead of it or added its own handlers, which disconnect leaves alone.
+pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a [crate::OwnedEntry]) -> Vec<&'a str> {
+    let Some(hooks) = doc.root.last("hooks").and_then(|(_, m)| m.value.as_obj()) else { return Vec::new() };
+    owned.iter().filter_map(|entry| {
+        let event = entry.event.as_deref()?;
+        let groups = hooks.last(event)?.1.value.as_arr()?;
+        groups.items.iter().any(|g| {
+            if !group_has_ours(src, g, tag) {
+                return false;
+            }
+            let Some(mut group) = node_value(src, g) else { return false };
+            let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
+            if hash(&group) == entry.sha256 {
+                return false;
+            }
+            if let Some(handlers) = group["hooks"].as_array_mut() {
+                handlers.retain(|h| value_is_ours(h, tag));
+            }
+            hash(&group) != entry.sha256
+        }).then_some(event)
+    }).collect()
+}
 
 /// Remove every handler that carries `tag`, and the matcher groups, event arrays and `hooks` object that
 /// this leaves empty AND that the install created.

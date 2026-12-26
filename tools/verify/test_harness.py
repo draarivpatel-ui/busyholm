@@ -283,6 +283,15 @@ class HarnessAcceptance(unittest.TestCase):
         self.file("depot/Busyholm-setup.exe", "MZ installer")
         self.assertTrue(packaging.validate_depot(self.root / "depot", "windows"))
 
+    def test_packaging_does_not_embed_the_build_account_in_the_helper_path(self):
+        for target in packaging.TARGETS:
+            with self.subTest(target=target):
+                plan = packaging.build_plan(REPO, target, Path('/Users/builder/release'))
+                helper, = plan['overlay']['bundle']['externalBin']
+                self.assertFalse(Path(helper).is_absolute(), helper)
+                self.assertNotIn('builder', helper)
+                self.assertEqual(Path(helper).name, 'busyholm-hook')
+
     def test_packaging_plan_is_unsigned_offline_and_uses_real_collector(self):
         for target in ["macos", "windows-x64", "windows-arm64", "linux"]:
             plan = packaging.build_plan(REPO, target, self.root / "out")

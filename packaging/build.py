@@ -23,8 +23,9 @@ def build_plan(repo, target, output):
     triple = TARGETS[target]
     os_name = 'macos' if target.startswith('macos') else ('windows' if target.startswith('windows') else 'linux')
     bundles = {'macos': ['app'], 'windows': ['nsis'], 'linux': ['appimage', 'deb']}[os_name]
-    helper = output / 'support/busyholm-hook'
-    overlay = dict(bundle=dict(targets=bundles, externalBin=[str(helper)], resources={
+    # Tauri embeds externalBin literally. Resolve it from app/src-tauri even for an external --out.
+    helper = 'target/packaging/busyholm-hook'
+    overlay = dict(bundle=dict(targets=bundles, externalBin=[helper], resources={
         str(output / 'notices/THIRD-PARTY-NOTICES.txt'): 'THIRD-PARTY-NOTICES.txt',
         str(output / 'notices/OFL.txt'): 'OFL.txt',
         str(output / 'notices/third-party-sources.tar.gz'): 'third-party-sources.tar.gz'}))
@@ -161,8 +162,8 @@ def build(args):
     (output / 'bundle-config.json').write_text(json.dumps(plan['overlay'], indent=2) + '\n')
     log = output / 'build.txt'
     for command in plan['commands'][:3]: run(command, log)
-    support = output / 'support'
-    support.mkdir()
+    support = REPO / 'app/src-tauri' / Path(plan['overlay']['bundle']['externalBin'][0]).parent
+    support.mkdir(parents=True, exist_ok=True)
     suffix = '.exe' if plan['os'] == 'windows' else ''
     helper = REPO / 'target' / plan['triple'] / 'release' / ('busyholm-hook' + suffix)
     shutil.copy2(helper, support / ('busyholm-hook-' + plan['triple'] + suffix))

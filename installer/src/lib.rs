@@ -1273,7 +1273,9 @@ impl Installer {
                 return Err(InstallError::Symlink { path: backups_dir });
             }
             Ok(meta) if meta.file_type().is_dir() => {
-                clean_known_subdir(&backups_dir.join("install"), is_known_install_backup_file, &[], &mut foreign)?;
+                clean_known_subdir(&backups_dir.join("install"), |name| {
+                    is_known_install_backup_file(name) || is_install_backup_temp(name)
+                }, &[], &mut foreign)?;
                 clean_known_subdir(&backups_dir, is_known_rolling_backup_file, &["install"], &mut foreign)?;
             }
             Ok(_) => {}
@@ -1668,6 +1670,14 @@ fn is_known_bin_file(name: &str) -> bool {
 fn is_known_install_backup_file(name: &str) -> bool {
     name.strip_suffix(".bak")
         .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+// Only Delete everything removes these. Normal backup pruning must leave live writes alone.
+fn is_install_backup_temp(name: &str) -> bool {
+    let Some((target, suffix)) = name.strip_prefix('.')
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .and_then(|s| s.rsplit_once(".busyholm-")) else { return false };
+    is_known_install_backup_file(target) && suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_dated_json(name: &str, prefix: &str) -> bool {

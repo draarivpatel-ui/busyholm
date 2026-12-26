@@ -770,3 +770,29 @@ fn a_missing_backup_is_irrelevant_after_the_user_replaced_or_removed_the_wrapper
         assert!(!sb.layout.shim_path().exists());
     }
 }
+
+#[test]
+fn delete_everything_removes_an_interrupted_status_line_backup() {
+    let sb = sandbox();
+    let backups = sb.layout.backups_dir();
+    std::fs::create_dir_all(&backups).unwrap();
+    let status = br#"{"type":"command","command":"echo mine"}"#;
+    // An interrupted write leaves the temporary sibling created by fsio::write_atomic.
+    let name = format!("{}.bak", sha(status));
+    let temporary = backups.join(format!(".{name}.busyholm-012345abcdef.tmp"));
+    std::fs::write(&temporary, status).unwrap();
+    let unrelated = [
+        backups.join(".personal.bak.busyholm-012345abcdef.tmp"),
+        backups.join(format!(".{name}.busyholm-notes.tmp")),
+    ];
+    for file in &unrelated {
+        std::fs::write(file, b"keep").unwrap();
+    }
+
+    let left = sb.installer().delete_everything().unwrap();
+    assert!(!temporary.exists(), "a copy of the status line survived deletion");
+    for file in unrelated {
+        assert!(left.contains(&file));
+        assert_eq!(std::fs::read(file).unwrap(), b"keep");
+    }
+}

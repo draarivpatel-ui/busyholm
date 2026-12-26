@@ -5,6 +5,24 @@ use busyholm_installer::Component;
 use common::*;
 
 #[test]
+fn connecting_another_agent_rechecks_the_already_installed_files() {
+    for part in [Component::ClaudeHooks, Component::OpencodePlugin] {
+        for change_helper in [false, true] {
+            let sb = sandbox();
+            sb.install(&[part]);
+            let before = sb.manifest();
+            let inst = sb.installer();
+            let plan = inst.plan_install(&[part, Component::CodexHooks], &sb.sources).unwrap();
+            let changed = if change_helper { sb.layout.shim_path() } else { sb.layout.path_of(part) };
+            std::fs::remove_file(&changed).unwrap();
+            assert!(matches!(inst.apply(&plan), Err(busyholm_installer::InstallError::ChangedSincePreview { path }) if path == changed));
+            assert!(!sb.layout.codex_hooks().exists());
+            assert_eq!(sb.manifest(), before);
+        }
+    }
+}
+
+#[test]
 fn adding_the_other_part_while_reselecting_the_first_preserves_both() {
     let parts = [Component::ClaudeHooks, Component::ClaudeStatusline];
     let original = br#"{"statusLine":{"type":"command","command":"echo mine"}}"#;

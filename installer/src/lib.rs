@@ -1052,6 +1052,13 @@ impl Installer {
                 if permissions.readonly() {
                     return Err(io_err(&f.path, std::io::Error::new(std::io::ErrorKind::PermissionDenied, "file is read-only")));
                 }
+                #[cfg(unix)]
+                if f.new.is_some() && f.target != InstallTarget::OpencodePlugin {
+                    use std::os::unix::fs::PermissionsExt;
+                    if permissions.mode() & 0o7777 != f.mode {
+                        return Err(InstallError::ChangedSincePreview { path: f.path.clone() });
+                    }
+                }
             }
         }
         for f in &plan.files {

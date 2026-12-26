@@ -1,9 +1,25 @@
 #![cfg(unix)]
 mod common;
 
-use busyholm_installer::Component;
+use busyholm_installer::{Component, InstallError};
 use common::*;
 use std::os::unix::fs::PermissionsExt;
+
+#[test]
+fn applying_a_preview_never_undoes_tighter_settings_permissions() {
+    let sb = sandbox();
+    sb.write_settings(b"{}");
+    let mode = |bits| std::fs::set_permissions(sb.settings(), std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o644);
+    let inst = sb.installer();
+    let plan = inst.plan_install(&[Component::ClaudeHooks], &sb.sources).unwrap();
+    mode(0o600);
+    assert!(matches!(inst.apply(&plan), Err(InstallError::ChangedSincePreview { path }) if path == sb.settings()));
+    assert_eq!(std::fs::metadata(sb.settings()).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(sb.read_settings(), b"{}");
+    assert!(!sb.layout.manifest_path().exists());
+}
+
 #[test]
 fn read_only_settings_are_neither_replaced_nor_deleted() {
     for connected in [false, true] {

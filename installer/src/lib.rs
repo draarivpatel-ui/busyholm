@@ -519,7 +519,7 @@ impl Installer {
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
             recheck.push((target, old));
             return Ok(());
         }
@@ -1050,11 +1050,10 @@ impl Installer {
         };
         let diff = diff::unified(&path_string(path), &text, &String::from_utf8_lossy(&new_bytes), &edits);
         let mode = fsio::mode_of(path).unwrap_or(0o644);
-        let note = match (note, kept_notes.is_empty()) {
-            (n, true) => n,
-            (Some(n), false) => Some(format!("{n}; {}", kept_notes.join("; "))),
-            (None, false) => Some(kept_notes.join("; ")),
-        };
+        // Disconnect all and Delete everything only show the plan notes.
+        for reason in kept_notes {
+            notes.push(format!("{}: {reason}", path.display()));
+        }
         Ok(Outcome::Plan(FilePlan { path: path.to_path_buf(), target: earliest.target, diff, allowed, edits, new: Some(new_bytes), note, old: Some(old), mode, backups: vec![], manifest_after: self.empty_manifest() }, kept))
     }
 
@@ -1274,7 +1273,9 @@ impl Installer {
                 return Err(InstallError::Symlink { path: backups_dir });
             }
             Ok(meta) if meta.file_type().is_dir() => {
-                clean_known_subdir(&backups_dir.join("install"), is_known_install_backup_file, &[], &mut foreign)?;
+                clean_known_subdir(&backups_dir.join("install"), |name| {
+                    is_known_install_backup_file(name) || is_install_backup_temp(name)
+                }, &[], &mut foreign)?;
                 clean_known_subdir(&backups_dir, is_known_rolling_backup_file, &["install"], &mut foreign)?;
             }
             Ok(_) => {}
@@ -1333,7 +1334,7 @@ impl Installer {
         let target = self.layout.shim_path();
         let old = fsio::read_regular(&target)?;
         let known = m.entries.iter().any(|e| e.target == InstallTarget::ShimBinary);
-        if old.as_deref() == Some(bytes.as_slice()) && known {
+        if known && old.as_deref() == Some(bytes.as_slice()) && shim_is_executable(&target) {
             return Ok(false);
         }
         let first = m.entries.iter().find(|e| e.target == InstallTarget::ShimBinary).cloned();
@@ -1599,6 +1600,11 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
     Ok(())
 }
 
+// A restored helper may have the right bytes but no longer run for its owner.
+fn shim_is_executable(path: &Path) -> bool {
+    fsio::mode_of(path).is_none_or(|mode| mode & 0o100 != 0)
+}
+
 fn is_real_dir(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
 }
@@ -1664,6 +1670,14 @@ fn is_known_bin_file(name: &str) -> bool {
 fn is_known_install_backup_file(name: &str) -> bool {
     name.strip_suffix(".bak")
         .is_some_and(|sha| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+// Only Delete everything removes these. Normal backup pruning must leave live writes alone.
+fn is_install_backup_temp(name: &str) -> bool {
+    let Some((target, suffix)) = name.strip_prefix('.')
+        .and_then(|s| s.strip_suffix(".tmp"))
+        .and_then(|s| s.rsplit_once(".busyholm-")) else { return false };
+    is_known_install_backup_file(target) && suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_dated_json(name: &str, prefix: &str) -> bool {

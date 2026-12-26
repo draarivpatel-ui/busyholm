@@ -32,7 +32,9 @@ Written 2026-10-12. Contract-level points are in `contracts/CHANGES.md` under "F
   inside text is put back, so an untouched file returns byte for byte (checked on 35 fixtures plus 500 generated documents).
   It never restores a whole file over later edits. A file created by us is deleted only if it still equals `after`.
 - Preview: `plan_*` writes nothing and returns the exact edits and a unified diff; `apply` re-reads every file and the manifest
-  and refuses if anything changed since the plan. Install plans save the manifest before each file edit, disconnect plans after,
+  and refuses if anything changed since the plan, or if an agent file to be edited or deleted is read-only. Each file is read
+  once more right before it is replaced or deleted; if it changed, that file is left alone, and files written earlier in the same
+  plan stay written. Install plans save the manifest before each file edit, disconnect plans after,
   so a crash can leave a record without an edit but never an edit without a record.
 - Status line wrap is a separate consent (`claude-statusline`). Only a `type: "command"` status line is wrapped; its other keys
   (`padding`, `refreshInterval`) are kept. Anything else is refused rather than replaced.
@@ -71,12 +73,13 @@ Each fix has a test that failed first (`wp07_claude.rs`, `wp07_disconnect.rs`, f
 4. **Gemini lead: a status line edited by a third party** (for example `refreshInterval` changed) lost the edit on disconnect.
    Confirmed. If the value is still exactly what we wrote, the old one goes back byte for byte; if it changed, only the `command`
    goes back and their edit stays.
-5. **Gemini lead: a lost saved status line blocked every other disconnect.** Confirmed. The status line entry is now kept (and the
-   plan says so) while hooks and the rest disconnect normally. Gemini's fix (drop the wrapper without restoring) was rejected: it
+5. **Gemini lead: a lost saved status line blocked every other disconnect.** Confirmed. The status line entry is now kept (also when
+   the saved copy is damaged, and the plan says so) while hooks and the rest disconnect normally. Gemini's fix (drop the wrapper without restoring) was rejected: it
    would delete the user's own command.
 
 Gemini leads rejected: Windows `cmd.exe` quoting (already a documented limitation, not testable here); the `apply` window between the
-pre-write check and the rename (milliseconds, and agents write by rename too; no cross-tool lock exists to take); `write_atomic` without
+last check and the rename (very short since the file is read again right before the rename, and agents write by rename too; no
+cross-tool lock exists to take); `write_atomic` without
 `O_EXCL` (the temp name carries 48 random bits, so it cannot be pre-planted; the file is now created with `O_EXCL` and its final mode anyway, as a defensive change without a failing test); manifest saved before the file write (deliberate: a record without an edit is harmless, an edit without a record is
 not); a matcher group with extra keys removed when our handler was its only one (only happens if someone put our tagged handler into
 their own group); diff context off by one at newline boundaries (cosmetic, the written bytes are exact).

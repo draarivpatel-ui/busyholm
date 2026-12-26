@@ -9,11 +9,18 @@ on:
 
 permissions: {}
 
+concurrency:
+  # A new push to a pull request stops the run of the push before it. Runs on main are never stopped.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    name: test (macos-latest)
-    runs-on: macos-latest
-    timeout-minutes: 60
+  # Nothing here depends on macOS, so it runs on Linux, which starts sooner. The progression engine tests do: one
+  # of them compares Node with macOS's own JavaScriptCore, so they run beside the Rust tests.
+  web:
+    name: npm tests and checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -26,24 +33,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
       - name: Install pinned npm dependencies
         run: npm ci
       - name: Run npm tests
         run: npm test
       - name: Run OpenCode plugin tests
         run: npm run test:wp06
-      - name: Run progression engine tests
-        run: npm test
-        working-directory: world/grow
-      - name: Run Rust workspace tests
-        run: cargo test --workspace --locked -- --test-threads=1
-      - name: Run Codex collector tests
-        run: cargo test --locked
-        working-directory: collector-codex
       - name: Check that the app code opens no internet connection
         run: |
           python3 tools/verify/run.py self-test
@@ -59,3 +54,91 @@ jobs:
             echo "expected exit 1 (leak found) for a planted canary, got $rc" >&2
             exit 1
           fi
+
+  rust:
+    name: Rust tests ${{ matrix.part }}/${{ strategy.job-total }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Part 2 names the packages it leaves out, so a new package is tested without a change here.
+        include:
+          - { part: 1, packages: "-p busyholm-installer -p busyholm-shim" }
+          - { part: 2, packages: "--workspace --exclude busyholm-installer --exclude busyholm-shim" }
+    env:
+      # Test failures still name the file and line, but cargo writes far less debug data.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Some Rust tests start the Node plugin and the privacy scanner; the progression engine tests need the packages.
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install pinned npm dependencies
+        run: npm ci
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Name the compiler for the cache
+        id: rust
+        run: echo "version=$(rustc -V | tr -d '() ')" >> "$GITHUB_OUTPUT"
+      # The compiled dependencies. Only main saves them, so a pull request can read them and never change them.
+      - name: Restore compiled dependencies
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            collector-codex/target
+          key: rust-${{ matrix.part }}-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'collector-codex/Cargo.lock') }}
+      # Cargo goes by file times. This way changed code always counts as newer than the restored build.
+      - name: Make the checked out files newer than the restored build
+        run: git ls-files -z | xargs -0 touch -c
+      - name: Run Rust workspace tests
+        env:
+          PACKAGES: ${{ matrix.packages }}
+        run: cargo test $PACKAGES --locked -- --test-threads=1
+      - name: Run progression engine tests
+        if: matrix.part == 1
+        run: npm test
+        working-directory: world/grow
+      - name: Run Codex collector tests
+        if: matrix.part == 2
+        run: cargo test --locked
+        working-directory: collector-codex
+      - name: Save compiled dependencies
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+            collector-codex/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # One name to look at, and to require, however many jobs there are.
+  test:
+    name: test
+    needs: [web, rust]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: All jobs passed
+        env:
+          WEB: ${{ needs.web.result }}
+          RUST: ${{ needs.rust.result }}
+        run: test "$WEB $RUST" = "success success"

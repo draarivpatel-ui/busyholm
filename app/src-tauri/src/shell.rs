@@ -806,30 +806,35 @@ impl Core {
             "settings" => ("Busyholm Settings", "settings.html", 560.0, 640.0),
             _ => ("Busyholm", "details.html", 440.0, 560.0),
         };
+        // Only on macOS. On Linux a hidden window does not know its size yet, and GTK drops the
+        // focus request of a window that is not on the screen.
+        let fit = cfg!(target_os = "macos");
         let r = WebviewWindowBuilder::new(&self.app, label, WebviewUrl::App(page.into()))
             .title(title)
             .inner_size(w, h)
             .min_inner_size(320.0, 320.0)
             .center()
-            .visible(false)
+            .visible(!fit)
             .focused(true)
             .initialization_script(self.boot_script(label))
             .build();
         match r {
             Ok(win) => {
-                // Measure the title bar and borders before showing the window. Tauri sets
-                // the outer position but takes the inner size.
-                if let (Some((area, scale)), Ok(pos), Ok(outer), Ok(inner)) =
-                    (self.window_area(&win), win.outer_position(), win.outer_size(), win.inner_size())
-                {
-                    let frame = PRect { x: pos.x, y: pos.y, w: outer.width, h: outer.height };
-                    let fitted = geometry::fit_window(area, frame);
-                    if fitted != frame {
-                        let h = inner.height.saturating_sub(frame.h - fitted.h).max(1);
-                        set_frame(&win, PRect { w: inner.width, h, ..fitted }, scale);
+                if fit {
+                    // Measure the title bar and borders before showing the window. Tauri sets
+                    // the outer position but takes the inner size.
+                    if let (Some((area, scale)), Ok(pos), Ok(outer), Ok(inner)) =
+                        (self.window_area(&win), win.outer_position(), win.outer_size(), win.inner_size())
+                    {
+                        let frame = PRect { x: pos.x, y: pos.y, w: outer.width, h: outer.height };
+                        let fitted = geometry::fit_window(area, frame);
+                        if fitted != frame {
+                            let h = inner.height.saturating_sub(frame.h - fitted.h).max(1);
+                            set_frame(&win, PRect { w: inner.width, h, ..fitted }, scale);
+                        }
                     }
+                    let _ = win.show();
                 }
-                let _ = win.show();
                 let _ = win.set_focus();
                 log("window", json!({ "label": label }));
             }

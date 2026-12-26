@@ -126,7 +126,7 @@ A shipping build must contain the live collector, the `busyholm-hook` shim and t
 | Shim | `src-tauri/tauri.release.conf.json` sets `bundle.externalBin = ["binaries/busyholm-hook"]`; the file `src-tauri/binaries/busyholm-hook-<target triple>[.exe]` must exist (built from `-p busyholm-shim` in the root workspace) | Kept out of the base `tauri.conf.json` because `tauri-build` checks `externalBin` on every cargo build, including `cargo test`. Tauri puts the shim beside the app executable (`Contents/MacOS/` on macOS), which is where `connect.rs` looks. |
 | All of it | `node app/scripts/build-release.mjs [--target <triple>] [--bundles app\|nsis\|deb\|appimage] [--cross-windows]` (`npm run build`, `build:app`, `build:win-x64`, `build:win-arm64`) | Builds the shim, runs `tauri build --features collector --config src-tauri/tauri.release.conf.json`, then checks that the app binary and the shim exist in the output and exits 1 otherwise. |
 
-`packaging/build.py` does the same steps with its own overlay config (an absolute `externalBin` path and resources) and passes `--features collector` itself; the `build_guard.rs` check applies to it too.
+`packaging/build.py` does the same steps with its own overlay config (its own `externalBin` folder under `target/` and resources) and passes `--features collector` itself; the `build_guard.rs` check applies to it too.
 
 Verified 2026-10-12 on macOS: `node scripts/build-release.mjs --bundles app` produced `Busyholm.app` (7.57 MiB) with `Contents/MacOS/busyholm-hook` inside, and `cargo check --release` without the feature fails with the guard message.
 

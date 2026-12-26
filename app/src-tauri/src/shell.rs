@@ -774,6 +774,27 @@ impl Core {
         }
     }
 
+    /// First run can open Settings before create_strip has recorded its placement.
+    fn window_area(&self, win: &WebviewWindow) -> Option<(PRect, f64)> {
+        let strip = self.settings().strip;
+        if !strip.enabled || platform::strip_support() != StripSupport::Supported {
+            return None;
+        }
+        let current = win.current_monitor().ok()??;
+        let m = monitor_to_info(&current, None, false);
+        let ms = monitors(&self.app);
+        let named = match &strip.display { StripDisplay::Named { name } => Some(name.as_str()), _ => None };
+        let reserved = self.strip.lock().unwrap().reserved;
+        let placement = geometry::place(&ms, named, OS, strip.height, reserved)?;
+        if m.bounds != ms[placement.monitor].bounds {
+            return None;
+        }
+        // A reserved strip may already be outside the reported work area.
+        let bottom = reserved.unwrap_or(placement.rect).y.min(m.work.bottom());
+        let h = u32::try_from(bottom - m.work.y).ok()?;
+        Some((PRect { h, ..m.work }, m.scale))
+    }
+
     /// Main thread. Ordinary decorated, focusable windows (settings, details).
     fn open_window(self: &Arc<Self>, label: &str) {
         if let Some(w) = self.app.get_webview_window(label) {
@@ -790,11 +811,25 @@ impl Core {
             .inner_size(w, h)
             .min_inner_size(320.0, 320.0)
             .center()
+            .visible(false)
             .focused(true)
             .initialization_script(self.boot_script(label))
             .build();
         match r {
             Ok(win) => {
+                // Measure the title bar and borders before showing the window. Tauri sets
+                // the outer position but takes the inner size.
+                if let (Some((area, scale)), Ok(pos), Ok(outer), Ok(inner)) =
+                    (self.window_area(&win), win.outer_position(), win.outer_size(), win.inner_size())
+                {
+                    let frame = PRect { x: pos.x, y: pos.y, w: outer.width, h: outer.height };
+                    let fitted = geometry::fit_window(area, frame);
+                    if fitted != frame {
+                        let h = inner.height.saturating_sub(frame.h - fitted.h).max(1);
+                        set_frame(&win, PRect { w: inner.width, h, ..fitted }, scale);
+                    }
+                }
+                let _ = win.show();
                 let _ = win.set_focus();
                 log("window", json!({ "label": label }));
             }

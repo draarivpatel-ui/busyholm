@@ -823,7 +823,7 @@ impl Installer {
             let all_here: Vec<ManifestEntry> = m.entries.iter().filter(|e| e.path == p).cloned().collect();
             let sel_here: Vec<ManifestEntry> = all_here.iter().filter(|e| selected(e)).cloned().collect();
             let all_selected = all_here.len() == sel_here.len();
-            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected)?;
+            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected, &mut notes)?;
             match outcome {
                 Outcome::Skipped(note) => notes.push(note),
                 Outcome::Dropped(note, old) => {
@@ -886,7 +886,7 @@ impl Installer {
         Ok(Plan { files, notes, install: false, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool) -> Result<Outcome, InstallError> {
+    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool, notes: &mut Vec<String>) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
             let away = !path.parent().is_some_and(Path::is_dir);
             let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
@@ -961,6 +961,11 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
+                    let edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
+                    if !edited.is_empty() {
+                        // Disconnect all displays the plan notes without the individual file diffs.
+                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
+                    }
                     let c = ops::remove_hooks(&text, &doc, tag, &before);
                     all.removed += c.removed;
                     all.edits.extend(c.edits);

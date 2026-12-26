@@ -10,6 +10,22 @@ const OLD: &[u8] = b"{\n  \"model\": \"stand-in\",\n  \"statusLine\": { \"type\"
 const NEW: &[u8] = b"{\n    \"theme\": \"dark\",\n    \"hooks\": { \"Stop\": [] }\n}\n";
 const BOTH: [Component; 2] = [Component::ClaudeHooks, Component::ClaudeStatusline];
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_too_long_for_the_manifest_is_refused_before_other_agents_are_changed() {
+    let mut sb = sandbox();
+    while sb.layout.codex_dir.as_os_str().len() < 1025 {
+        sb.layout.codex_dir.push("long-folder-name".repeat(8));
+    }
+    std::fs::create_dir_all(&sb.layout.codex_dir).unwrap();
+    sb.write_settings(OLD);
+    let inst = sb.installer();
+    let plan = inst.plan_install(&[Component::ClaudeHooks, Component::CodexHooks], &sb.sources);
+    assert!(plan.and_then(|p| inst.apply(&p)).is_err());
+    assert_eq!(parse(&sb.read_settings()), parse(OLD));
+    assert!(!sb.layout.data_dir.exists());
+}
+
 /// `parts` are installed, then the agents use other folders. Returns the old Claude settings file.
 fn installed_then_moved(sb: &mut Sandbox, parts: &[Component]) -> PathBuf {
     sb.write_settings(OLD);

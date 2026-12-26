@@ -503,6 +503,8 @@ impl Installer {
         if m.entries.is_empty() {
             m.owner_tag = manifest_before.owner_tag.clone();
         }
+        // A later component must not fail manifest validation after earlier files were written.
+        m.validate().map_err(|e| InstallError::Manifest { detail: e.to_string() })?;
         Ok(Plan { files, notes, install: true, recheck: Vec::new(), manifest_before, manifest_final: m })
     }
 

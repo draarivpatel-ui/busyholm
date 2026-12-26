@@ -455,7 +455,10 @@ impl Collector {
                     && (matches!(i.view.state,S::Working|S::Starting|S::Unknown|S::NeedsYou)) {
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
-                    if !same {i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
+                    if !same {
+                        // After a clock rollback the session must still start no later than this request.
+                        i.view.started_at=i.view.started_at.min(wall);
+                        i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
                     i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
                 }
             }

@@ -10,7 +10,7 @@ import { createRenderer } from '../src/index.ts';
 import type { DebugFrame, Renderer, RendererOptions } from '../src/api.ts';
 import { WorldModel, type DisplayList, type ModelOptions } from '../src/model.ts';
 import { buildLayout } from '../src/layout.ts';
-import { cardMetrics } from '../src/pages/card.ts';
+import { cardKey, cardMetrics } from '../src/pages/card.ts';
 import { agent, hamlet, moment, snapshot, tools, hexId, T0 } from './helpers.ts';
 
 const A = hexId(1);
@@ -349,4 +349,54 @@ describe('M10 follow-up: a stale snapshot does not undo a terminal moment', () =
     assert.equal(dl.flag.raised, false);
     assert.deepEqual(m.waiting(), []);
   });
+});
+
+test('reduced motion redraws a change of species even when the pose stays still', () => {
+  const { r } = setup({ reducedMotion: true });
+  r.setSnapshot(snapshot([agent(1)]));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents[0].species, 'beaver');
+  r.updateSettings({ species: { claude: 'frog' } });
+  r.advance(500);
+  assert.equal(lastFrame(r).residents[0].species, 'frog');
+});
+
+test('reduced motion removes a departed resident without another collector event', () => {
+  const { r } = setup({ reducedMotion: true });
+  r.setSnapshot(snapshot([agent(1)]));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents.length, 1);
+  r.setSnapshot(snapshot([], { t: T0 + 500 }));
+  r.advance(60_000);
+  assert.equal(lastFrame(r).residents.length, 0);
+});
+
+test('a working resident takes the place of a departed resident when the workshop is full', () => {
+  const { r } = setup();
+  const agents = [1, 2, 3, 4, 5].map(ordinal => agent(ordinal, { ordinal }));
+  r.setSnapshot(snapshot(agents));
+  r.advance(500);
+  assert.equal(lastFrame(r).residents.length, 4);
+  r.setSnapshot(snapshot(agents.slice(1), { t: T0 + 500 }));
+  r.advance(20_000);
+  assert.deepEqual(lastFrame(r).residents.map(x => x.id).sort(), agents.slice(1).map(a => a.id).sort());
+});
+
+test('opening ambient with two waits shows the oldest request on the flag', () => {
+  const m = ambient();
+  m.setSnapshot(snapshot([
+    agent(1, { state: 'needs_you', reason: 'permission', since: T0 - 1000 }),
+    agent(2, { ordinal: 2, state: 'needs_you', reason: 'question', since: T0 - 60000 }),
+  ]), 1);
+  assert.equal(m.waiting()[0].id, hexId(2));
+  assert.equal(m.step(1, false).flag.icon, 'question');
+});
+
+test('the ambient card refreshes when a snapshot identifies a waiting resident', () => {
+  const m = ambient();
+  m.pushMoment(moment({ kind: 'needs_you', agent: A, tool: 'claude', reason: 'permission' }), 1);
+  const initial = cardKey(m.waiting());
+  m.setSnapshot(snapshot([agent(1, { ordinal: 2, state: 'needs_you', since: T0 })]), 2);
+  assert.equal(m.waiting()[0].ordinal, 2);
+  assert.notEqual(cardKey(m.waiting()), initial);
 });

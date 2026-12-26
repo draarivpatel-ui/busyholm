@@ -17,21 +17,7 @@ function element() {
   };
 }
 
-test('finishing waits for a strip change that is still saving', async () => {
-  const log = [];
-  let releaseSave;
-  const settings = { strip: { layer_mode: 'on_top', height: 112 }, other: { reduced_motion: 'follow_os' } };
-  const invoke = (cmd, args) => {
-    if (cmd === 'bh_set_settings') {
-      assert.equal(args.base.strip.height, 112);
-      assert.equal(args.settings.strip.height, 136);
-      log.push('save started');
-      return new Promise((resolve) => { releaseSave = () => { log.push('save done'); resolve(args.settings); }; });
-    }
-    if (cmd === 'bh_onboarding' && args.action === 'get') return new Promise(() => {}); // keep the page from rendering
-    log.push(cmd === 'bh_onboarding' ? 'onboarding ' + args.action : cmd);
-    return Promise.resolve(null);
-  };
+async function openPage(name, settings, invoke) {
   const elements = new Map();
   globalThis.window = {
     __TAURI__: { core: { invoke }, event: { listen: async () => () => {} } },
@@ -48,7 +34,27 @@ test('finishing waits for a strip change that is still saving', async () => {
       return elements.get(id);
     },
   });
-  await import('../../src/ui/onboarding.js');
+  await import('../../src/ui/onboarding.js?' + name);
+
+  return elements;
+}
+
+test('finishing waits for a strip change that is still saving', async () => {
+  const log = [];
+  let releaseSave;
+  const settings = { strip: { layer_mode: 'on_top', height: 112 }, other: { reduced_motion: 'follow_os' } };
+  const invoke = (cmd, args) => {
+    if (cmd === 'bh_set_settings') {
+      assert.equal(args.base.strip.height, 112);
+      assert.equal(args.settings.strip.height, 136);
+      log.push('save started');
+      return new Promise((resolve) => { releaseSave = () => { log.push('save done'); resolve(args.settings); }; });
+    }
+    if (cmd === 'bh_onboarding' && args.action === 'get') return new Promise(() => {}); // keep the page from rendering
+    log.push(cmd === 'bh_onboarding' ? 'onboarding ' + args.action : cmd);
+    return Promise.resolve(null);
+  };
+  const elements = await openPage('pending', settings, invoke);
 
   for (const fn of document.listeners.change) fn({ target: { name: 'height', value: '136' } });
   const finished = elements.get('ob-skip').listeners.click[0]();
@@ -57,4 +63,22 @@ test('finishing waits for a strip change that is still saving', async () => {
   releaseSave();
   await finished;
   assert.deepEqual(log, ['save started', 'save done', 'onboarding done', 'bh_close']);
+});
+
+test('a failed completion write leaves onboarding open for retry', async () => {
+  const log = [];
+  let fail = true;
+  const elements = await openPage('retry', {}, async (cmd, args) => {
+    if (cmd === 'bh_onboarding' && args.action === 'get') return new Promise(() => {});
+    log.push(cmd);
+    if (cmd === 'bh_onboarding' && fail) throw new Error('disk full');
+  });
+  const finish = elements.get('ob-skip').listeners.click[0];
+  await finish();
+  assert.deepEqual(log, ['bh_onboarding']);
+  assert.equal(elements.get('ob-finish-error').hidden, false);
+  assert.match(elements.get('ob-finish-error').textContent, /could not save/i);
+  fail = false;
+  await finish();
+  assert.deepEqual(log, ['bh_onboarding', 'bh_onboarding', 'bh_close']);
 });

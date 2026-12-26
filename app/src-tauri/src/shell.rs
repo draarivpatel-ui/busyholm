@@ -732,7 +732,7 @@ impl Core {
         let mut x = ax + aw / 2.0 - w_px / 2.0;
         let below = ay + ah / 2.0 < (m.bounds.y as f64 + m.bounds.h as f64 / 2.0);
         let mut y = if below { ay + ah + 6.0 * s } else { ay - h_px - 6.0 * s };
-        x = x.clamp(m.work.x as f64 + 8.0 * s, (m.work.right() as f64 - w_px - 8.0 * s).max(m.work.x as f64));
+        x = geometry::popover_x(m.work, s, w_px, x);
         y = y.clamp(m.work.y as f64, (m.work.bottom() as f64 - h_px).max(m.work.y as f64));
         let r = WebviewWindowBuilder::new(&self.app, "popover", WebviewUrl::App("popover.html".into()))
             .title("Busyholm")

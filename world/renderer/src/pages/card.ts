@@ -98,6 +98,10 @@ function cssOf(t: Parameters<typeof tok>[0], a = 1): string {
   return css(tok(t), a);
 }
 
+export function cardKey(list: WaitingAgent[]): string {
+  return JSON.stringify([list.length, list.slice(0, 3)]);
+}
+
 /** Mount the card; it refreshes once a second while anyone waits and hides itself otherwise. */
 export function mountNeedsYouCard(r: Renderer, now: () => number, stepped = false): void {
   const card = document.createElement('div');
@@ -124,7 +128,7 @@ export function mountNeedsYouCard(r: Renderer, now: () => number, stepped = fals
   document.body.appendChild(card);
   const rows = document.createElement('div');
   card.appendChild(rows);
-  let shownIds = '';
+  let shownKey = '';
 
   const render = () => {
     const list = r.waiting();
@@ -135,16 +139,16 @@ export function mountNeedsYouCard(r: Renderer, now: () => number, stepped = fals
         setTimeout(() => {
           if (!r.waiting().length) card.style.display = 'none';
         }, 420);
-      shownIds = '';
+      shownKey = '';
       return;
     }
     card.style.display = 'block';
     if (stepped) card.style.opacity = '1';
     else requestAnimationFrame(() => (card.style.opacity = '1'));
-    const ids = list.map((a) => a.id).join(',');
+    const key = cardKey(list);
     const head = list.slice(0, 3);
-    if (ids !== shownIds) {
-      shownIds = ids;
+    if (key !== shownKey) {
+      shownKey = key;
       rows.replaceChildren();
       for (const a of head) {
         const row = document.createElement('div');
@@ -184,7 +188,7 @@ export function mountNeedsYouCard(r: Renderer, now: () => number, stepped = fals
       padding: `${14 * m.k}px ${18 * m.k}px ${14 * m.k}px ${14 * m.k}px`,
       borderRadius: `${14 * m.k}px`,
     });
-    shownIds = '';
+    shownKey = '';
     render();
   });
   render();

@@ -128,6 +128,10 @@ export interface DisplayList {
   animating: boolean;
 }
 
+function oldestFirst(a: AlertRec, b: AlertRec): number {
+  return a.since - b.since || (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0);
+}
+
 interface AlertRec {
   agent: string;
   tool: Tool;
@@ -420,7 +424,7 @@ export class WorldModel {
   /** Agents waiting on the user, oldest first (for the ambient card and tests). Ids, tools and times only. */
   waiting(): { id: string; tool: Tool; species: Species; scarf: number; ordinal: number; reason: NeedsYouReason; since: number }[] {
     return [...this.alerts.values()]
-      .sort((a, b) => a.since - b.since || (a.agent < b.agent ? -1 : 1))
+      .sort(oldestFirst)
       .map((al) => {
         const r = this.res.get(al.agent);
         return { id: al.agent, tool: al.tool, species: r?.species ?? this.speciesFor(al.tool), scarf: r?.scarf ?? 0, ordinal: r?.ordinal ?? 1, reason: al.reason, since: al.since };
@@ -590,7 +594,7 @@ export class WorldModel {
     }
 
     if (this.alerts.has(r.id) || r.state === 'needs_you') {
-      const waiting = [...this.alerts.values()].sort((a, b) => a.at - b.at || (a.agent < b.agent ? -1 : 1));
+      const waiting = [...this.alerts.values()].sort(oldestFirst);
       const q = Math.max(0, waiting.findIndex((a) => a.agent === r.id));
       const spot = L.bell.rope - q * 13;
       const arrived = r.arrivedAt;
@@ -732,11 +736,14 @@ export class WorldModel {
 
     // residents
     const draws: ResDraw[] = [];
-    for (const r of [...this.res.values()]) {
-      if (r.removeAt !== null && t >= r.removeAt) {
+    const previousSize = this.res.size;
+    for (const r of this.res.values()) {
+      if ((reduced && r.leaving) || (r.removeAt !== null && t >= r.removeAt)) {
         this.res.delete(r.id);
-        continue;
       }
+    }
+    if (this.res.size !== previousSize) this.assignSlots();
+    for (const r of this.res.values()) {
       const plan = this.plan(r, t);
       let anim: Anim = plan.anim;
       let pose: string;
@@ -749,7 +756,6 @@ export class WorldModel {
         r.facing = plan.facing;
         pose = plan.loop[0][0];
         if (intent === 'alert') pose = 'ring-0';
-        if (r.leaving) r.removeAt = t;
       } else if (ov && t >= ov.at && t < ov.at + ov.dur) {
         anim = ov.kind === 'cheer' ? 'cheer' : ov.kind === 'turn' ? 'turn' : 'stretch';
         if (ov.kind === 'cheer') intent = 'celebrate';
@@ -839,7 +845,7 @@ export class WorldModel {
     let raised = this.alerts.size > 0;
     if (!raised) this.flagRaisedAt = null;
     else if (this.flagRaisedAt === null) this.flagRaisedAt = t;
-    const oldest = [...this.alerts.values()].sort((a, b) => a.t - b.t)[0];
+    const oldest = [...this.alerts.values()].sort(oldestFirst)[0];
     const icon: FlagIcon = oldest ? oldest.reason : 'none';
     let ringing = false;
     let swing: -1 | 0 | 1 = 0;

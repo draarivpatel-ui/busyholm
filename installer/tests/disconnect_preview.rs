@@ -107,3 +107,31 @@ fn edits_to_other_hooks_do_not_trigger_the_warning_or_hide_a_changed_busyholm_ho
     assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], other);
     assert_eq!(after["hooks"]["Stop"][1]["hooks"][0], other);
 }
+
+#[test]
+fn reconnect_keeps_the_edit_warning_specific_to_our_handler_in_a_shared_group() {
+    for edited in [true, false] {
+        let sb = sandbox();
+        let parts = [Component::ClaudeHooks];
+        sb.install(&parts);
+        let mut doc = parse(&sb.read_settings());
+        let handlers = doc["hooks"]["Stop"][0]["hooks"].as_array_mut().unwrap();
+        if edited {
+            handlers[0]["timeout"] = 7.into();
+        }
+        handlers.push(serde_json::json!({"type": "command", "command": "echo mine"}));
+        // Repair a different event so reconnect writes the ownership record again.
+        doc["hooks"].as_object_mut().unwrap().remove("Notification");
+        sb.write_settings(doc.to_string().as_bytes());
+        sb.install(&parts);
+
+        let mut repaired = parse(&sb.read_settings());
+        assert_eq!(repaired["hooks"]["Stop"], doc["hooks"]["Stop"]);
+        if !edited {
+            repaired["hooks"]["Stop"][0]["hooks"][1]["command"] = "echo changed".into();
+            sb.write_settings(repaired.to_string().as_bytes());
+        }
+        let plan = sb.installer().plan_disconnect(&[]).unwrap();
+        assert_eq!(plan.notes.iter().any(|n| n.contains("Stop")), edited, "{:?}", plan.notes);
+    }
+}

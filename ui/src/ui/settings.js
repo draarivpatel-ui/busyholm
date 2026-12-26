@@ -561,11 +561,11 @@ async function startDisconnectAll() {
   const files = preview.files || [];
   const noop = !!preview.noop && !files.length;
   const body = noop
-    ? [h("p.dialog-text", { text: "Nothing is connected, so nothing needs to change." })]
+    ? [h("p.dialog-text", { text: "There are no changes to apply." })]
     : [
         h("p.dialog-text", { text: "Busyholm removes only the entries it added. Everything else in these files stays exactly as it is, and a file Busyholm created is removed again." }),
         h("ul.file-list", null, files.map((f) => h("li", null, h("code.path", { text: f.path })))),
-        h("p.dialog-text", { text: "Your island and its progress stay. The bell and flag stop until you connect again." }),
+        h("p.dialog-text", { text: "Your island and its progress stay." }),
       ];
   openDialog({
     title: "Disconnect all hooks?",
@@ -579,7 +579,8 @@ async function startDisconnectAll() {
       if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not make these changes." };
       if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
       else await refreshConnect();
-      announce("All hooks disconnected.");
+      const remaining = connect.parts.filter((p) => p.connected).map((p) => PARTS[p.part]?.title || p.part);
+      announce(remaining.length ? remaining.join(", ") + " still connected." : "All hooks disconnected.");
       return { ok: true };
     },
   });

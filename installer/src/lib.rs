@@ -955,12 +955,14 @@ impl Installer {
                     }
                     let owned = e.owned.as_ref().and_then(|o| o.first());
                     let replaced = match owned.and_then(|o| o.replaced_sha256.clone()) {
-                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(&sha))?.and_then(|b| String::from_utf8(b).ok()) {
+                        Some(sha) => match fsio::read_regular(&self.layout.backup_path(&sha))?
+                            .filter(|b| fsio::sha256_hex(b) == sha)
+                            .and_then(|b| String::from_utf8(b).ok()) {
                             Some(t) => Some(t),
                             None => {
                                 // never block the other disconnects on a lost copy: leave this one in place and say so
                                 kept.push(e.id.clone());
-                                kept_notes.push("the saved copy of your previous status line is missing, so the Busyholm status line was left in place and its entry kept".to_string());
+                                kept_notes.push("the saved copy of your previous status line is missing or damaged, so the Busyholm status line was left in place and its entry kept".to_string());
                                 continue;
                             }
                         },

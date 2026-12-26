@@ -4,7 +4,7 @@
  */
 import type { World } from '../../../contracts/ts/src/types.ts';
 import { PROFILES, profileLedger } from '../../grow/sim/profiles.ts';
-import { simulateWithShop, type SimDay } from '../../grow/sim/simulate.ts';
+import { simulateWithShop } from '../../grow/sim/simulate.ts';
 
 export interface TimelapseDay {
   n: number;

@@ -15,7 +15,7 @@ import { shadowFor } from '../../../art/src/shadow.ts';
 import { drawSunBloom, celestialPos } from '../../../art/src/compose.ts';
 import { STRUCTURES } from '../../../art/src/structures.ts';
 import { SCARVES, SIZES } from '../../../art/src/tokens.ts';
-import { firefly, rainStroke, snowflake, leaf } from '../../../art/src/props.ts';
+import { firefly, snowflake, leaf } from '../../../art/src/props.ts';
 import { rng, range, hash } from '../../../art/src/rng.ts';
 import { LAND, type Season } from '../../../art/src/terrain.ts';
 import type { RendererOptions } from '../api.ts';
@@ -23,7 +23,7 @@ import type { View } from '../renderer.ts';
 import type { DisplayList } from '../model.ts';
 import { mapX, type ViewXf } from '../viewxf.ts';
 import { buildPlanes, type Planes, type Job } from './planes.ts';
-import { canvas, ctx2d, frameFor, makeBand, releaseScratch, scratchBytes, type AnyCanvas, type Light } from './compose.ts';
+import { canvas, ctx2d, frameFor, releaseScratch, scratchBytes, type AnyCanvas, type Light } from './compose.ts';
 import { LitSprites } from './sprites.ts';
 import { getVariantParams } from './variants.ts';
 import { drawWaterReflections } from './reflections.ts';
@@ -57,7 +57,6 @@ export class CanvasView implements View {
   private bgKey = '';
   private fly: AnyCanvas | null = null;
   private now = 0;
-  private fadeOn = false;
 
   constructor(c: HTMLCanvasElement, xf: ViewXf, opts: RendererOptions) {
     this.c = c;
@@ -87,7 +86,6 @@ export class CanvasView implements View {
   }
 
   setFade(on: boolean): void {
-    this.fadeOn = on;
     this.c.style.opacity = on ? '0.2' : '1';
   }
 

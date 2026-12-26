@@ -26,7 +26,7 @@ import { sampleSky } from '../../art/src/sky.ts';
 import { hash } from '../../art/src/rng.ts';
 import { STRUCTURES, type Stage } from '../../art/src/structures.ts';
 import type { Anim, FlagIcon, Intent, LiveSettings, Surface } from './api.ts';
-import { buildLayout, campSpot, nearestTree, CANON_W, type Layout, type Placed } from './layout.ts';
+import { buildLayout, campSpot, nearestTree, CANON_W, type Layout } from './layout.ts';
 import { LOOPS, WORK, STEP, quantize, poseAt, onceAt, loopLength, runSpeed, WALK_SPEED, ease, type Loop } from './motion.ts';
 import { skyPhase, weatherFor, seasonFor, lerpPhase } from './environment.ts';
 

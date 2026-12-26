@@ -159,7 +159,7 @@ Command-line flags (debug and test use; none is needed in normal use):
 
 ## Collector
 
-The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json` and `pending-alerts.json` itself; the shell writes only `settings.json`.
+The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json` and `pending-alerts.json` itself; the shell writes `settings.json` and records completed onboarding in `onboarding.json`.
 
 ## Acceptance tests (SPEC 9.1 WP-02)
 

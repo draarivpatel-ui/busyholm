@@ -51,6 +51,7 @@ function selected() {
 }
 
 function show(step, focus = true) {
+  setError("ob-finish-error", "");
   flow = steps();
   index = Math.max(0, flow.indexOf(step));
   for (const sec of document.querySelectorAll("section[data-step]")) sec.hidden = sec.dataset.step !== step;

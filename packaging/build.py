@@ -110,6 +110,11 @@ def stage_depot(plan, output):
     depot.mkdir(parents=True)
     if os_name == 'macos':
         source = release / 'bundle/macos/Busyholm.app'
+        # Seal nested code first, then the finished bundle shared by all three outputs.
+        log = output / 'build.txt'
+        for path in [source / 'Contents/MacOS/busyholm-hook', source]:
+            run(['codesign', '--force', '--sign', '-', str(path)], log)
+        run(['codesign', '--verify', '--deep', '--strict', str(source)], log)
         shutil.copytree(source, depot / source.name, symlinks=True)
     else:
         suffix = '.exe' if os_name == 'windows' else ''

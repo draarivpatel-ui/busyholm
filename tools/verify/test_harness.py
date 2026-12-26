@@ -1,6 +1,10 @@
 """Seeded negative controls. Inputs are synthetic and confined to temp folders."""
 import importlib.util
 from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -291,6 +295,28 @@ class HarnessAcceptance(unittest.TestCase):
                 self.assertFalse(Path(helper).is_absolute(), helper)
                 self.assertNotIn('builder', helper)
                 self.assertEqual(Path(helper).name, 'busyholm-hook')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS codesign')
+    def test_packaging_seals_the_app_before_copying_it_to_the_depot(self):
+        output = self.root / 'out'
+        plan = packaging.build_plan(self.root, 'macos', output)
+        app = Path('app/src-tauri/target') / plan['triple'] / 'release/bundle/macos/Busyholm.app'
+        info = dict(CFBundleExecutable='busyholm', CFBundleIdentifier='dev.busyholm.fixture',
+                    CFBundlePackageType='APPL', CFBundleVersion='1')
+        self.file(app / 'Contents/Info.plist', plistlib.dumps(info).decode())
+        for name in ['THIRD-PARTY-NOTICES.txt', 'OFL.txt']:
+            self.file(app / 'Contents/Resources' / name, 'synthetic notice')
+        # Stand-ins for the two Mach-O executables. Neither is launched.
+        for name in ['busyholm', 'busyholm-hook']:
+            binary = self.file(app / 'Contents/MacOS' / name, '')
+            shutil.copyfile('/usr/bin/true', binary)
+            binary.chmod(0o755)
+        with patch.object(packaging, 'REPO', self.root):
+            depot = packaging.stage_depot(plan, output)
+        for bundle in [self.root / app, depot / 'Busyholm.app']:
+            check = subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)],
+                                   capture_output=True, text=True)
+            self.assertEqual(check.returncode, 0, check.stderr)
 
     def test_packaging_plan_is_unsigned_offline_and_uses_real_collector(self):
         for target in ["macos", "windows-x64", "windows-arm64", "linux"]:

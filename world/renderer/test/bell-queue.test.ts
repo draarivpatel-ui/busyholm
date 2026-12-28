@@ -144,10 +144,17 @@ test('a long queue stays in the picture, in order', () => {
   }
   r.setSnapshot(snapshot(agents, { t: T0 }));
   r.advance(2000);
-  const xs = ids.map((id) => last(r).residents.find((d) => d.id === id)?.x).filter((x) => x !== undefined);
-  assert.ok(xs.length >= 9, `${xs.length} waiting residents are drawn`);
-  assert.equal(xs[0], rope);
-  for (let i = 1; i < xs.length; i++) assert.ok(xs[i - 1] - xs[i] >= 13, `resident ${i} stands ${xs[i - 1] - xs[i]} units behind the one ahead`);
-  assert.ok(xs[xs.length - 1] >= 16, `the last one stands at ${xs[xs.length - 1]}`);
+  const f = last(r);
+  const order = ids.filter((id) => f.residents.some((d) => d.id === id));
+  assert.ok(order.length >= 9, `${order.length} waiting residents are drawn`);
+  const x = (id: string) => f.residents.find((d) => d.id === id)!.x;
+  assert.equal(x(order[0]), rope);
+  // everybody, helpers too, stands behind the one ahead with room left, and nobody leaves the picture
+  const line = order.flatMap((id) => {
+    const i = ids.indexOf(id);
+    return [id, hexId(900 + i * 2, 'h'), hexId(900 + i * 2 + 1, 'h')];
+  });
+  for (let i = 1; i < line.length; i++) assert.ok(x(line[i - 1]) - x(line[i]) >= 5, `figure ${i} stands ${x(line[i - 1]) - x(line[i])} units behind the one ahead`);
+  assert.ok(x(line[line.length - 1]) >= 16, `the last one stands at ${x(line[line.length - 1])}`);
   r.destroy();
 });

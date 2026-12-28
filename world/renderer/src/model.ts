@@ -33,7 +33,7 @@ import { skyPhase, weatherFor, seasonFor, lerpPhase } from './environment.ts';
 export const MAX_PER_TOOL = 4;
 const JOG_SPEED = 85;
 const MAX_HELPERS = 2;
-/** The last resident in the queue at the bell stands no further left than this. */
+/** Nobody in the queue at the bell stands further left than this. */
 const QUEUE_END = 16;
 /** ambient camera: units of clear space kept left and right of the bell post while an alert is raised */
 const BELL_MARGIN_L = 30;
@@ -570,6 +570,31 @@ export class WorldModel {
     return room;
   }
 
+  /**
+   * Who waits at the bell, oldest alert first, and how far behind the rope each one stands. Helpers stand behind
+   * their resident, so everybody leaves the room of the helpers ahead. `scale` is below 1 when the queue is too
+   * long for the picture: residents and helpers then close ranks alike.
+   */
+  private bellQueue(): { list: string[]; back: Map<string, number>; scale: number } {
+    const waiting = new Set<string>();
+    for (const a of [...this.alerts.values()].sort(oldestFirst)) {
+      const agent = this.res.get(a.agent);
+      waiting.add(agent?.parent ?? a.agent);
+    }
+    const list = [...waiting];
+    const back = new Map<string, number>();
+    let next = 0;
+    let end = 0;
+    for (const id of list) {
+      back.set(id, next);
+      end = next + this.helperRoom(id);
+      next = end + 13;
+    }
+    const scale = Math.min(1, (this.layout.bell.rope - QUEUE_END) / Math.max(1, end));
+    for (const [id, x] of back) back.set(id, x * scale);
+    return { list, back, scale };
+  }
+
   private workshopX(tool: Tool): number {
     const ws = this.layout.workshop.get(tool);
     return ws ? ws.x + (ws.pts.work?.[0] ?? 0) : campSpot(this.layout);
@@ -603,30 +628,18 @@ export class WorldModel {
       const px = p ? p.x : workX;
       const pf = p ? p.facing : 1;
       const parentWorks = !!p && p.state === 'working';
-      return { intent: 'helper', x: px - pf * (11 + hk * 8), dy: 0, facing: pf, loop: parentWorks ? LOOPS.helperWork : LOOPS.helperIdle, key: parentWorks ? 'hw' : 'hi', anim: parentWorks ? 'work' : 'follow', run: p?.move?.mode === 'run', glow: false };
+      const queue = this.bellQueue();
+      const close = p && queue.list.includes(p.id) ? queue.scale : 1;
+      return { intent: 'helper', x: px - pf * (11 + hk * 8) * close, dy: 0, facing: pf, loop: parentWorks ? LOOPS.helperWork : LOOPS.helperIdle, key: parentWorks ? 'hw' : 'hi', anim: parentWorks ? 'work' : 'follow', run: p?.move?.mode === 'run', glow: false };
     }
 
     if (r.leaving) {
       return { intent: 'leaving', x: this.doorX(r), dy: 0, facing: 1, loop: LOOPS.stand, key: 'leave', anim: 'stand', run: false, glow: false };
     }
 
-    const waiting = new Set<string>();
-    for (const a of [...this.alerts.values()].sort(oldestFirst)) {
-      const agent = this.res.get(a.agent);
-      waiting.add(agent?.parent ?? a.agent);
-    }
-    if (waiting.has(r.id) || r.state === 'needs_you') {
-      const list = [...waiting];
-      const q = Math.max(0, list.indexOf(r.id));
-      // helpers stand behind their resident, so the queue leaves the helper room of every resident ahead of it
-      let back = 0;
-      let end = 0;
-      for (let i = 1; i < list.length; i++) {
-        end += 13 + this.helperRoom(list[i - 1]);
-        if (i === q) back = end;
-      }
-      // a long queue closes ranks instead of leaving the picture
-      const spot = L.bell.rope - back * Math.min(1, (L.bell.rope - QUEUE_END) / Math.max(1, end));
+    const queue = this.bellQueue();
+    if (queue.list.includes(r.id) || r.state === 'needs_you') {
+      const spot = L.bell.rope - (queue.back.get(r.id) ?? 0);
       const arrived = r.arrivedAt;
       const ringing = arrived !== null && t - arrived < 1.25;
       return { intent: 'alert', x: spot, dy: 0, facing: 1, loop: ringing ? LOOPS.ring : LOOPS.waitBell, key: ringing ? 'ring' : 'wait', anim: ringing ? 'ring' : 'wait-bell', run: true, glow: false };

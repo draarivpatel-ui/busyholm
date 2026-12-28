@@ -112,3 +112,42 @@ test('a helper alert sends its main resident to the bell, and the queue still le
     r.destroy();
   }
 });
+
+test('a helper that is not drawn takes no room in the queue', () => {
+  const r = setup();
+  const rope = buildLayout(hamlet(), 11).bell.rope;
+  const [first, second] = [hexId(600, 'w'), hexId(601, 'w')];
+  const agents: SnapshotAgent[] = [
+    agent(600, { id: first, tool: 'claude', ordinal: 1, state: 'needs_you', reason: 'permission', since: T0 - 60000 }),
+    agent(601, { id: second, tool: 'codex', ordinal: 2, state: 'needs_you', reason: 'permission', since: T0 - 50000 }),
+  ];
+  // two helpers are drawn, the first two that came; the ids of the later ones sort before them
+  const ids = [9, 8, 1, 2, 3].map((k) => hexId(700 + k, 'h'));
+  ids.forEach((id, k) => agents.push(agent(700 + k, { id, tool: 'claude', ordinal: 100 + k, parent: first, state: 'working', activity: 'edit' })));
+  r.setSnapshot(snapshot(agents, { t: T0 }));
+  r.advance(2000);
+  expectQueue(last(r), rope, [{ id: first, helpers: [ids[1], ids[0]] }, { id: second, helpers: [] }], 2);
+  r.destroy();
+});
+
+test('a long queue stays in the picture, in order', () => {
+  const r = setup();
+  const rope = buildLayout(hamlet(), 11).bell.rope;
+  const agents: SnapshotAgent[] = [];
+  const ids: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    const id = hexId(800 + i, 'w');
+    const tool = TOOLS[i % TOOLS.length];
+    ids.push(id);
+    agents.push(agent(800 + i, { id, tool, ordinal: i + 1, state: 'needs_you', reason: 'permission', since: T0 - 60000 + i * 1000 }));
+    for (let k = 0; k < 2; k++) agents.push(agent(900 + i * 2 + k, { id: hexId(900 + i * 2 + k, 'h'), tool, ordinal: 100 + i * 2 + k, parent: id, state: 'working', activity: 'edit' }));
+  }
+  r.setSnapshot(snapshot(agents, { t: T0 }));
+  r.advance(2000);
+  const xs = ids.map((id) => last(r).residents.find((d) => d.id === id)?.x).filter((x) => x !== undefined);
+  assert.ok(xs.length >= 9, `${xs.length} waiting residents are drawn`);
+  assert.equal(xs[0], rope);
+  for (let i = 1; i < xs.length; i++) assert.ok(xs[i - 1] - xs[i] >= 13, `resident ${i} stands ${xs[i - 1] - xs[i]} units behind the one ahead`);
+  assert.ok(xs[xs.length - 1] >= 16, `the last one stands at ${xs[xs.length - 1]}`);
+  r.destroy();
+});

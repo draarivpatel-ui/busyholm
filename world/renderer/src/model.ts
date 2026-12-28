@@ -33,6 +33,8 @@ import { skyPhase, weatherFor, seasonFor, lerpPhase } from './environment.ts';
 export const MAX_PER_TOOL = 4;
 const JOG_SPEED = 85;
 const MAX_HELPERS = 2;
+/** The last resident in the queue at the bell stands no further left than this. */
+const QUEUE_END = 16;
 /** ambient camera: units of clear space kept left and right of the bell post while an alert is raised */
 const BELL_MARGIN_L = 30;
 const BELL_MARGIN_R = 50;
@@ -553,9 +555,9 @@ export class WorldModel {
     return k;
   }
 
-  /** A helper's place among its parent's helpers by id: the first stands 11 units back, each next 8 more. */
+  /** A helper's place among its parent's visible helpers by id: the first stands 11 units back, each next 8 more. */
   private helperIndex(r: Res): number {
-    return [...this.res.values()].filter((o) => o.helper && o.parent === r.parent && o.id < r.id).length;
+    return [...this.res.values()].filter((o) => o.helper && o.visible && o.parent === r.parent && o.id < r.id).length;
   }
 
   /** Units the visible helpers of a resident reach behind it, so the queue at the bell can leave that room. */
@@ -618,8 +620,13 @@ export class WorldModel {
       const q = Math.max(0, list.indexOf(r.id));
       // helpers stand behind their resident, so the queue leaves the helper room of every resident ahead of it
       let back = 0;
-      for (let i = 0; i < q; i++) back += this.helperRoom(list[i]);
-      const spot = L.bell.rope - (q * 13 + back);
+      let end = 0;
+      for (let i = 1; i < list.length; i++) {
+        end += 13 + this.helperRoom(list[i - 1]);
+        if (i === q) back = end;
+      }
+      // a long queue closes ranks instead of leaving the picture
+      const spot = L.bell.rope - back * Math.min(1, (L.bell.rope - QUEUE_END) / Math.max(1, end));
       const arrived = r.arrivedAt;
       const ringing = arrived !== null && t - arrived < 1.25;
       return { intent: 'alert', x: spot, dy: 0, facing: 1, loop: ringing ? LOOPS.ring : LOOPS.waitBell, key: ringing ? 'ring' : 'wait', anim: ringing ? 'ring' : 'wait-bell', run: true, glow: false };

@@ -570,6 +570,8 @@ fn p1_1_delete_everything_disconnects_first_then_removes_data_folder() {
     std::fs::write(sb.layout.data_dir.join("ledger.json"), b"{\"turns\":3}\n").unwrap();
     std::fs::write(sb.layout.data_dir.join("coverage.json"), b"{}\n").unwrap();
     let bdir = sb.layout.data_dir.join("backups");
+    std::fs::write(sb.layout.data_dir.join("codex-resumed.json"), b"[]\n").unwrap();
+    std::fs::write(sb.layout.data_dir.join("codex-resumed.json.corrupt"), b"bad\n").unwrap();
     std::fs::create_dir_all(&bdir).unwrap();
     std::fs::write(bdir.join("ledger-2026-10-17.json"), b"{}\n").unwrap();
     let ldir = sb.layout.data_dir.join("logs");

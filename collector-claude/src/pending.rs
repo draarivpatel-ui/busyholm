@@ -85,6 +85,9 @@ impl Draft {
             notification: None,
             stop_reason: None,
             end_reason: None,
+            resumed: false,
+            codex_parent_hook: None,
+            legacy_codex_request: None,
         });
         f(&mut d);
         self.event.detail = Some(d);

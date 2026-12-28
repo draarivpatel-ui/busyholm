@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap,BTreeSet},sync::Arc};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
@@ -6,6 +6,13 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
 use jiff::ToSpan;
+// A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
+fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
+    i.restored&&i.view.reason==Some(NeedsYouReason::Question)&&i.view.root_id==e.root_id
+        &&e.detail.as_ref().and_then(|d|d.legacy_codex_request.as_ref())
+            .is_some_and(|legacy|i.view.request_id.as_ref()==Some(legacy))
+}
+
 const FRESH:u64=5000;
 const QUIET:u64=1800000;
 // A Claude permission notification comes about 6 s after the request. Within 2 s of the turn end it can
@@ -13,6 +20,7 @@ const QUIET:u64=1800000;
 const NETWORK_NOTIFICATION_MS:u64=2000;
 /// Agents in the list at the same time.
 const MAX_INSTANCES:usize=64;
+const MAX_RESUMED_SESSIONS:usize=256;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
@@ -102,6 +110,19 @@ struct Evidence {
 fn valid_id(s:&str)->bool {s.len()==32&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))}
 /// Tools the product cannot raise alerts for in this version, whatever adapters exist.
 fn alerts_unsupported(tool:Tool)->bool {matches!(tool,Tool::Antigravity|Tool::Gemini|Tool::Cursor|Tool::Aider|Tool::Other)}
+/// Stored Codex relationship overrides. A string is the original standalone record.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CodexRelationship {
+    Standalone(String),
+    Attached { instance: String, parent: String },
+}
+impl CodexRelationship {
+    fn instance(&self)->&str {
+        match self {Self::Standalone(id)=>id,Self::Attached{instance,..}=>instance}
+    }
+}
+
 pub struct Collector {
     clock:Arc<dyn Clock>, instances:BTreeMap<String,Instance>, connectors:BTreeMap<(Tool,String),ToolStatus>,
     usage:UsageStore, ledger:LedgerStore, ordinals:BTreeMap<Tool,u16>,
@@ -112,6 +133,7 @@ pub struct Collector {
     failed:BTreeMap<(String,String,String),u64>,
     /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
     ended:BTreeMap<String,u64>,
+    resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
     /// What the installer last reported for each tool (`set_hooks`), also before the connector exists.
@@ -126,7 +148,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -254,6 +276,57 @@ impl Collector {
         if let Some(at)=i.main_session_at.take() {self.ledger.uncount(e.agent,at,Counter::Sessions);}
         self.dirty=true;Ok(())
     }
+
+    fn reconcile_resume(&mut self,e:&mut AgentEvent,wall:u64,live:bool) {
+        if e.agent!=Tool::Codex {return;}
+        let previous=self.resumed_sessions.iter().find(|record|record.instance()==e.instance);
+        let mut update=None;
+        if e.detail.as_ref().is_some_and(|d|d.resumed) {
+            update=Some(CodexRelationship::Standalone(e.instance.clone()));
+        } else if previous.is_some() {
+            if let Some(parent)=e.detail.as_ref().and_then(|d|d.codex_parent_hook.as_ref()) {
+                let mut ancestor=Some(parent.as_str());
+                let mut steps=0;
+                while let Some(id)=ancestor {
+                    if id==e.instance||steps==64 {break;}
+                    ancestor=self.instances.get(id).and_then(|i|i.view.parent.as_deref());
+                    steps+=1;
+                }
+                if ancestor.is_none() {
+                    update=Some(CodexRelationship::Attached{instance:e.instance.clone(),parent:parent.clone()});
+                }
+            }
+        }
+        if let Some(record)=update.filter(|record|previous!=Some(record)) {
+            self.resumed_sessions.retain(|old|old.instance()!=e.instance);
+            if self.resumed_sessions.len()==MAX_RESUMED_SESSIONS {self.resumed_sessions.pop_front();}
+            self.resumed_sessions.push_back(record);
+        }
+        match self.resumed_sessions.iter().find(|record|record.instance()==e.instance) {
+            Some(CodexRelationship::Attached{parent,..})=>{
+                e.parent=Some(parent.clone());e.session_id=e.parent.clone();
+                if let Some(i)=self.instances.get_mut(&e.instance) {
+                    if i.view.parent.as_ref()!=Some(parent) {
+                        i.view.parent=None;
+                        // A completed standalone period was real, unlike a provisional main inferred before its rollout.
+                        i.main_session_at=None;
+                    }
+                }
+            }
+            Some(CodexRelationship::Standalone(_))=>{
+                e.parent=None;e.session_id=Some(e.instance.clone());
+                if let Some(i)=self.instances.get_mut(&e.instance) {
+                    let was_child=i.view.parent.is_some()||i.view.session_id.as_ref().is_some_and(|id|id!=&e.instance);
+                    i.view.parent=None;i.view.session_id=e.session_id.clone();
+                    if live&&was_child&&i.main_session_at.is_none() {
+                        self.ledger.count(e.agent,wall,Counter::Sessions);i.main_session_at=Some(wall);i.placeholder=false;
+                    }
+                    self.dirty|=was_child;
+                }
+            }
+            None=>{}
+        }
+    }
     /// Somebody below `id` (the way `remove` goes down, so also a child of a child) still waits for an answer or
     /// is limited.
     fn child_waiting(&self,id:&str)->bool {self.child_in(id,&[S::NeedsYou,S::Limited])}
@@ -352,6 +425,7 @@ impl Collector {
             if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
         }
+        self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
         // Before any dedup or authority rejection: identity metadata is never "stale" (r1 H6).
@@ -434,7 +508,7 @@ impl Collector {
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it.
-        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&matched_request {
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
@@ -573,12 +647,14 @@ impl Collector {
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
         let mut ordered=events;ordered.sort_by_key(|e|(e.et.unwrap_or(e.t),rank(e)));
         let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();
-        for e in ordered {
+        for mut e in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
+            self.reconcile_resume(&mut e,wall,false);
             self.place_parent(&e,wall,mono)?;
-            self.ensure(&e,wall,mono,false)?;self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
+            self.ensure(&e,wall,mono,false)?;
+            self.adopt_parent(&e,wall,mono)?;let i=self.instances.get_mut(&e.instance).unwrap();
             // The current turn and its failures, as the live path keeps them: a copy of an old failure must not show or
             // count again after a restart. A normal end is not remembered here: a Stop hook that was blocked looks the
             // same, and the real end of that turn has to get through.
@@ -600,7 +676,7 @@ impl Collector {
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
             // observation from before it, or a tool result for another request, says nothing about it (r1 H3).
             if i.view.state==S::NeedsYou {
-                let other_request=i.view.request_id.is_some()&&e.request_id!=i.view.request_id
+                let other_request=i.view.request_id.is_some()&&e.request_id!=i.view.request_id&&!matches_restored_codex_question(i,&e)
                     &&(e.kind==E::ToolEnd||(e.kind==E::Answered&&e.request_id.is_some()));
                 if at<=i.alert_at||other_request {continue;}
             }
@@ -688,6 +764,18 @@ impl Collector {
             ev.verified_at=Some(e.verified_at);ev.hooked=true;
         }
         self.refresh_coverage();self.dirty=true;Ok(())
+    }
+    pub fn resumed_sessions(&self)->&VecDeque<CodexRelationship> {&self.resumed_sessions}
+    pub fn restore_resumed_sessions(&mut self,ids:VecDeque<CodexRelationship>)->Result<(),CoreError> {
+        let valid_id=|id:&str|id.len()==32&&id.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b));
+        let valid=ids.len()<=MAX_RESUMED_SESSIONS
+            &&ids.iter().map(CodexRelationship::instance).collect::<BTreeSet<_>>().len()==ids.len()
+            &&ids.iter().all(|record|valid_id(record.instance())&&match record {
+                CodexRelationship::Standalone(_)=>true,
+                CodexRelationship::Attached{instance,parent}=>parent!=instance&&valid_id(parent),
+            });
+        if !valid {return Err(CoreError::InvalidEvent);}
+        self.resumed_sessions=ids;Ok(())
     }
     pub fn pending_alerts(&self)->PendingAlerts {
         // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing

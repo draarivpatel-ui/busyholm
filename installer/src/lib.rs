@@ -1734,7 +1734,8 @@ fn is_symlink_entry(path: &Path) -> bool {
 
 /// Known top-level files written inside `data_dir`:
 /// - `collector/src/service.rs`: `ledger.json`, `ledger.json.corrupt`, `pending-alerts.json`,
-///   `pending-alerts.json.corrupt`, `coverage.json`, `coverage.json.corrupt`, `runtime.json`
+///   `pending-alerts.json.corrupt`, `coverage.json`, `coverage.json.corrupt`, `codex-resumed.json`,
+///   `codex-resumed.json.corrupt`, `runtime.json`
 /// - `collector/src/receiver.rs`: `receiver-keys.json`
 /// - `collector/src/private_io.rs`: `salt`, `.busyholm-<pid>-<hex>.tmp`
 /// - `installer/src/lib.rs` & `fsio.rs`: `install-manifest.json`, `.<name>.busyholm-<hex>.tmp`
@@ -1749,6 +1750,8 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "pending-alerts.json.corrupt",
     "coverage.json",
     "coverage.json.corrupt",
+    "codex-resumed.json",
+    "codex-resumed.json.corrupt",
     "runtime.json",
     "receiver-keys.json",
     "salt",

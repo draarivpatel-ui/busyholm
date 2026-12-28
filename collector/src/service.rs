@@ -113,6 +113,12 @@ pub fn run_service(
             .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p}).and_then(|p|core.restore_pending(p).ok());
         if loaded.is_none() {quarantine(&pending_path);}
     }
+    let resumed_path=config.data_dir.join("codex-resumed.json");
+    if std::fs::symlink_metadata(&resumed_path).is_ok() {
+        let loaded=private_io::read_json(&resumed_path,64*1024).ok().and_then(|ids|core.restore_resumed_sessions(ids).ok());
+        if loaded.is_none() {quarantine(&resumed_path);}
+    }
+    let mut resumed=core.resumed_sessions().clone();
     // The proof that hooks deliver survives a restart (INT-1); a bad file is set aside like the others.
     let coverage_path=config.data_dir.join("coverage.json");
     if let Some(router)=&config.router {core.set_adapters(router.registered());}
@@ -169,6 +175,9 @@ pub fn run_service(
         // changes them; pure time accrual is flushed every 30 s. When saving fails the announcement still goes out.
         let mut flushed_now=false;
         if config.data_dir.is_dir() {
+            if &resumed!=core.resumed_sessions()&&save(&resumed_path,core.resumed_sessions(),&mut failing) {
+                resumed=core.resumed_sessions().clone();
+            }
             let current=core.pending_alerts();
             if pending.as_ref()!=Some(&current.alerts)&&save(&pending_path,&current,&mut failing) {pending=Some(current.alerts);}
             let current=core.coverage_record();
@@ -192,7 +201,8 @@ pub fn run_service(
         roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
         let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts());
         let record=private_io::atomic_json(&coverage_path,&core.coverage_record());
-        ledger.and(alerts).and(record)?;
+        let resumed=private_io::atomic_json(&resumed_path,core.resumed_sessions());
+        ledger.and(alerts).and(record).and(resumed)?;
         for o in outputs {let _=output(o);}
         let _=output(CollectorOutput::Ledger(core.ledger().clone()));
     }

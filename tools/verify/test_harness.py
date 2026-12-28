@@ -160,8 +160,10 @@ class HarnessAcceptance(unittest.TestCase):
         (self.root / "outputs/link").symlink_to(outside)
         self.assertTrue(checks.scan_canaries([self.root / "outputs"], ["WP14_SECRET"]))
 
-    def test_data_inventory_includes_coverage_and_rejects_unknown(self):
+    def test_data_inventory_includes_coverage_and_codex_resumes_and_rejects_unknown(self):
         self.file("data/coverage.json", "{}")
+        self.file("data/codex-resumed.json", "[]")
+        self.file("data/codex-resumed.json.corrupt", "invalid")
         self.assertEqual(inventory_errors(self.root / "data"), [])
         self.file("data/raw-prompt.json", "{}")
         self.assertTrue(inventory_errors(self.root / "data"))

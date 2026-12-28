@@ -41,21 +41,21 @@ Download the `.dmg` or the `.app.zip` for Apple silicon Macs from the [latest re
 
 You need these to build Busyholm yourself. The download above needs only macOS 11 or newer.
 
-- macOS 11 or newer (Apple silicon or Intel).
+- macOS 11 or newer (Apple silicon or Intel). Windows and Linux build too, with the limits in the table above.
 - Node.js 22.18 or newer and npm.
 - Rust 1.92 or newer. `rustup` is the easiest way.
-- Xcode Command Line Tools on macOS (`xcode-select --install`).
+- Xcode Command Line Tools on macOS (`xcode-select --install`). On Windows, the MSVC build tools that `rustup` asks for.
 - Python 3 for a release build.
 - Optional, for the browser tests only: `playwright-core` 1.64.0, `axe-core` 4.14.0 and a Chrome or Chromium install.
 
-If `cargo` is not on your PATH, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell.
+If `cargo` is not on your PATH on macOS or Linux, `source tools/env.sh` adds the usual Homebrew and `~/.cargo` locations for the current shell. On Windows, `rustup` adds `cargo` to PATH during installation.
 
 ## Build and run
 
 ```sh
 npm ci                        # root workspaces: contracts, world, ui
-(cd world/art && npm ci)      # pinned esbuild, used by the renderer and ui builds
-(cd app && npm ci)            # pinned Tauri CLI
+npm ci --prefix world/art     # pinned esbuild, used by the renderer and ui builds
+npm ci --prefix app           # pinned Tauri CLI
 node app/scripts/assemble-frontend.mjs --build-real   # the island and the settings pages, else dev shows plain placeholders
 
 cd app
@@ -71,8 +71,8 @@ More detail on the shell, its command-line flags and per-OS behaviour is in [`ap
 ### Try the world without the app
 
 ```sh
-(cd world/demo && node tools/run-demo.mjs)    # prints a deterministic demo state as JSON
-(cd world/art && npm run build)               # builds gallery.html, open it straight from disk
+node world/demo/tools/run-demo.mjs              # prints a deterministic demo state as JSON
+npm run build --prefix world/art                # builds gallery.html, open it straight from disk
 ```
 
 ## Repository layout
@@ -95,11 +95,11 @@ Code comments cite sections of an original design spec (written as "SPEC x.y") t
 ```sh
 npm test                                   # contract fixtures, type-check, privacy canary self-tests
 cargo test --workspace --locked            # Rust crates against the same fixtures and their own suites
-(cd collector-codex && cargo test)         # separate workspace
+cargo test --manifest-path collector-codex/Cargo.toml   # separate workspace
 node app/scripts/assemble-frontend.mjs     # builds app/dist, which the app shell compiles in (placeholders are fine)
-(cd app/src-tauri && cargo test)           # app shell logic (needs the WebKit build dependencies)
-(cd world/grow && npm test)                # progression engine
-(cd world/renderer && npm test)            # renderer, headless in virtual time (one test needs Playwright, below)
+cargo test --manifest-path app/src-tauri/Cargo.toml     # app shell logic (needs the WebKit build dependencies)
+npm test --prefix world/grow               # progression engine
+npm test --prefix world/renderer           # renderer, headless in virtual time (one test needs Playwright, below)
 python3 tools/verify/run.py self-test      # negative controls for the verification harness
 ```
 

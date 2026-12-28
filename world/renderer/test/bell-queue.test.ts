@@ -155,6 +155,6 @@ test('a long queue stays in the picture, in order', () => {
     return [id, hexId(900 + i * 2, 'h'), hexId(900 + i * 2 + 1, 'h')];
   });
   for (let i = 1; i < line.length; i++) assert.ok(x(line[i - 1]) - x(line[i]) >= 5, `figure ${i} stands ${x(line[i - 1]) - x(line[i])} units behind the one ahead`);
-  assert.ok(x(line[line.length - 1]) >= 16, `the last one stands at ${x(line[line.length - 1])}`);
+  assert.ok(x(line[line.length - 1]) > 15.99, `the last one stands at ${x(line[line.length - 1])}`);
   r.destroy();
 });

@@ -10,8 +10,8 @@ Node.js 22.18 or newer, npm, and Rust 1.92 or newer (from [rustup.rs](https://ru
 
 ```sh
 npm ci
-(cd world/art && npm ci)
-(cd app && npm ci)
+npm ci --prefix world/art
+npm ci --prefix app
 node app/scripts/assemble-frontend.mjs --build-real
 ```
 

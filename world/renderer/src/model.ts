@@ -553,6 +553,21 @@ export class WorldModel {
     return k;
   }
 
+  /** A helper's place among its parent's helpers by id: the first stands 11 units back, each next 8 more. */
+  private helperIndex(r: Res): number {
+    return [...this.res.values()].filter((o) => o.helper && o.parent === r.parent && o.id < r.id).length;
+  }
+
+  /** Units the visible helpers of a resident reach behind it, so the queue at the bell can leave that room. */
+  private helperRoom(id: string): number {
+    let room = 0;
+    for (const o of this.res.values()) {
+      if (!o.helper || o.parent !== id || !o.visible) continue;
+      room = Math.max(room, 11 + this.helperIndex(o) * 8);
+    }
+    return room;
+  }
+
   private workshopX(tool: Tool): number {
     const ws = this.layout.workshop.get(tool);
     return ws ? ws.x + (ws.pts.work?.[0] ?? 0) : campSpot(this.layout);
@@ -582,7 +597,7 @@ export class WorldModel {
 
     if (r.helper) {
       const p = r.parent ? this.res.get(r.parent) : undefined;
-      const hk = [...this.res.values()].filter((o) => o.helper && o.parent === r.parent && o.id < r.id).length;
+      const hk = this.helperIndex(r);
       const px = p ? p.x : workX;
       const pf = p ? p.facing : 1;
       const parentWorks = !!p && p.state === 'working';
@@ -599,8 +614,12 @@ export class WorldModel {
       waiting.add(agent?.parent ?? a.agent);
     }
     if (waiting.has(r.id) || r.state === 'needs_you') {
-      const q = Math.max(0, [...waiting].indexOf(r.id));
-      const spot = L.bell.rope - q * 13;
+      const list = [...waiting];
+      const q = Math.max(0, list.indexOf(r.id));
+      // helpers stand behind their resident, so the queue leaves the helper room of every resident ahead of it
+      let back = 0;
+      for (let i = 0; i < q; i++) back += this.helperRoom(list[i]);
+      const spot = L.bell.rope - (q * 13 + back);
       const arrived = r.arrivedAt;
       const ringing = arrived !== null && t - arrived < 1.25;
       return { intent: 'alert', x: spot, dy: 0, facing: 1, loop: ringing ? LOOPS.ring : LOOPS.waitBell, key: ringing ? 'ring' : 'wait', anim: ringing ? 'ring' : 'wait-bell', run: true, glow: false };

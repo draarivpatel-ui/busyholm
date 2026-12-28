@@ -250,9 +250,15 @@ pub(crate) fn base(session: &Session, kind: EventKind, source: EventSource, ctx:
         detail: None, usage: None, limit: None, tokens_delta: None }
 }
 fn request_id(session: &Session, id: &str, ctx: &AdapterContext) -> String {
-    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.session_id))
+    ctx.instance(Tool::Codex, &format!("request:{}:{id}",session.instance))
 }
-fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false } }
+fn add_legacy_answer_id(event: &mut AgentEvent, session: &Session, id: &str, ctx: &AdapterContext) {
+    if event.kind == EventKind::Answered && event.request_id.is_some() && session.session_id != session.instance {
+        event.detail.get_or_insert_with(detail).legacy_codex_request =
+            Some(ctx.instance(Tool::Codex, &format!("request:{}:{id}", session.session_id)));
+    }
+}
+fn detail() -> EventDetail { EventDetail { activity: None, error_class: None, notification: None, stop_reason: None, end_reason: None, resumed: false, codex_parent_hook: None, legacy_codex_request: None } }
 /// The process of a thread is gone.
 pub(crate) fn gone(session: &Session, ctx: &AdapterContext) -> AgentEvent {
     let mut event = base(session, EventKind::SessionEnd, EventSource::Process, ctx, None);
@@ -386,6 +392,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             }
             let mut event = base(&session, EventKind::Answered, EventSource::Log, ctx, et);
             event.request_id = Some(request_id(&session, call_id, ctx));
+            add_legacy_answer_id(&mut event, &session, call_id, ctx);
             Some(vec![event])
         },
         _ => Some(Vec::new()),
@@ -539,6 +546,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     let child = matches!(hook.hook_event_name, HookKind::SubagentStart | HookKind::SubagentStop);
     if child && agent.is_none() { return Ok(Vec::new()); }
     let parent = agent.as_ref().map(|_| main.clone());
+    let codex_parent_hook = parent.is_some() && matches!(hook.hook_event_name,
+        HookKind::SubagentStart | HookKind::UserPromptSubmit | HookKind::PreToolUse | HookKind::PermissionRequest);
     let instance = agent.unwrap_or_else(|| main.clone());
     let cached = known.get(&instance);
     // Codex dispatches SessionStart with a source only for a top-level session.
@@ -552,7 +561,7 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     // id is scoped by the thread itself: a hook can come before the rollout has told about a parent.
     let session = Session {
         parent: if resumed { None } else { cached.map_or(parent, |s| s.parent.clone()) },
-        session_id: if resumed { main } else { cached.map_or(main, |s| s.session_id.clone()) },
+        session_id: if resumed { main.clone() } else { cached.map_or_else(|| main.clone(), |s| s.session_id.clone()) },
         instance, host, root_id: root.into(), account_id,
     };
     // Codex keeps the bare hook name for this synchronous function. The async
@@ -573,7 +582,8 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
     };
     let mut event = base(&session, kind, EventSource::Hook, ctx, source_time(hook.timestamp));
     event.turn_id = usable_id(hook.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
-    let call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id)).map(|id| request_id(&session, id, ctx));
+    let raw_call_id = usable_id(hook.request_id.or(hook.tool_use_id).or(hook.call_id));
+    let call_id = raw_call_id.map(|id| request_id(&session, id, ctx));
     if matches!(kind, EventKind::NeedsPermission | EventKind::NeedsAnswer | EventKind::Answered | EventKind::ToolEnd) {
         event.request_id = call_id.clone();
     }
@@ -590,7 +600,9 @@ pub(crate) fn hook(bytes: &[u8], ctx: &AdapterContext, root: &str,
         },
         _ => {},
     }
+    if codex_parent_hook { event.detail.get_or_insert_with(detail).codex_parent_hook = Some(main); }
     waits.observe(&mut event, hook.tool_name.map(|name| Call { name: Some(name), id: call_id }), ctx.clock.monotonic_ms());
+    if let Some(id) = raw_call_id { add_legacy_answer_id(&mut event, &session, id, ctx); }
     validated(vec![event])
 }
 

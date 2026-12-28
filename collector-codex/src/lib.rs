@@ -33,7 +33,7 @@ pub struct CodexAdapter {
     root: Option<PathBuf>,
     pending: Option<Pending>,
     sessions: BTreeMap<String, decode::Session>,
-    resumed: BTreeSet<String>,
+    hook_relationships: BTreeSet<String>,
     waits: Waits,
     /// The threads waiting for permission or an answer.
     asked: BTreeMap<String, decode::Session>,
@@ -43,7 +43,7 @@ pub struct CodexAdapter {
 
 impl Default for CodexAdapter {
     fn default() -> Self {
-        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), resumed: BTreeSet::new(), asked: BTreeMap::new(),
+        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), hook_relationships: BTreeSet::new(), asked: BTreeMap::new(),
             waits: Waits::new(Some(WENT_ON_MS)), waker: Default::default() }
     }
 }
@@ -159,14 +159,15 @@ impl CodexAdapter {
 
     fn observe_rollout(&mut self, session: Option<&decode::Session>, events: &mut [AgentEvent], ctx: &AdapterContext) {
         if let Some(session) = session {
-            if !self.resumed.contains(&session.instance) {
+            if !self.hook_relationships.contains(&session.instance) {
                 self.sessions.insert(session.instance.clone(), session.clone());
             }
         }
         for event in events {
-            if self.resumed.contains(&event.instance) {
-                event.parent = None;
-                event.session_id = Some(event.instance.clone());
+            if self.hook_relationships.contains(&event.instance) {
+                let known = &self.sessions[&event.instance];
+                event.parent = known.parent.clone();
+                event.session_id = Some(known.session_id.clone());
             }
             self.waits.observe(event, None, ctx.clock.monotonic_ms());
         }
@@ -193,23 +194,35 @@ impl Adapter for CodexAdapter {
 
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let root = self.root_id(ctx);
-        let events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
-        for e in events.iter().filter(|e| e.detail.as_ref().is_some_and(|d| d.resumed)) {
-            self.resumed.insert(e.instance.clone());
-            if let Some(session) = self.sessions.get_mut(&e.instance) {
-                session.parent = None;
-                session.session_id = e.instance.clone();
+        let mut events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
+        for e in &mut events {
+            let waits_for_user = matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer);
+            // The root in an ordinary helper hook does not identify its direct parent.
+            // Only change the cache if this adapter saw the explicit standalone resume.
+            let mut explicit_relationship = e.detail.as_ref().is_some_and(|d| d.resumed);
+            if self.hook_relationships.contains(&e.instance) {
+                if let Some(root) = e.detail.as_ref().and_then(|d| d.codex_parent_hook.as_ref()) {
+                    e.parent = Some(root.clone());
+                    e.session_id = e.parent.clone();
+                    explicit_relationship = true;
+                }
             }
-            if let Some(session) = self.asked.get_mut(&e.instance) {
-                session.parent = None;
-                session.session_id = e.instance.clone();
+            if !waits_for_user && !explicit_relationship { continue; }
+            let session = decode::Session {
+                instance: e.instance.clone(), parent: e.parent.clone(), host: e.host,
+                root_id: e.root_id.clone(), account_id: e.account_id.clone(),
+                session_id: e.session_id.clone().unwrap_or_else(|| e.instance.clone()),
+            };
+            if explicit_relationship {
+                self.hook_relationships.insert(e.instance.clone());
+                self.sessions.insert(e.instance.clone(), session.clone());
+                if let Some(asked) = self.asked.get_mut(&e.instance) { *asked = session.clone(); }
             }
-        }
-        for e in events.iter().filter(|e| matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)) {
-            let waits = &self.waits;
-            self.asked.retain(|id, _| waits.waiting().any(|w| w == id));
-            self.asked.insert(e.instance.clone(), decode::Session { instance: e.instance.clone(), parent: e.parent.clone(), host: e.host,
-                root_id: e.root_id.clone(), account_id: e.account_id.clone(), session_id: e.session_id.clone().unwrap_or_else(|| e.instance.clone()) });
+            if waits_for_user {
+                let waits = &self.waits;
+                self.asked.retain(|id, _| waits.waiting().any(|w| w == id));
+                self.asked.insert(e.instance.clone(), session);
+            }
         }
         Ok(events)
     }

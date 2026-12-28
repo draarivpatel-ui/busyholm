@@ -115,7 +115,7 @@ pub fn run_service(
     }
     let resumed_path=config.data_dir.join("codex-resumed.json");
     if std::fs::symlink_metadata(&resumed_path).is_ok() {
-        let loaded=private_io::read_json(&resumed_path,16*1024).ok().and_then(|ids|core.restore_resumed_sessions(ids).ok());
+        let loaded=private_io::read_json(&resumed_path,64*1024).ok().and_then(|ids|core.restore_resumed_sessions(ids).ok());
         if loaded.is_none() {quarantine(&resumed_path);}
     }
     let mut resumed=core.resumed_sessions().clone();

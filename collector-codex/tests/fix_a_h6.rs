@@ -120,6 +120,178 @@ fn an_explicit_resume_before_the_rollout_survives_a_restart_without_a_pending_al
 fn child_log(kind: &str) -> Vec<u8> { envelope("event_msg", json!({"type": kind, "turn_id": TURN_RAW})) }
 
 #[test]
+fn a_nested_helper_keeps_its_direct_parent_and_its_rollout_answer_clears_the_alert() {
+    let mut rig = Rig::new();
+    let nested = "H6-SYNTHETIC-NESTED-THREAD";
+    rig.streams.push(RolloutStream::default());
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    rig.log(2, &envelope("session_meta", json!({"id": nested,
+        "source": {"subagent": {"thread_spawn": {"parent_thread_id": CHILD_RAW}}}})));
+    rig.log(2, &child_log("task_started"));
+    question_is_closed_by_its_answer(&mut rig, 2, PARENT_RAW, nested, CHILD_RAW);
+}
+
+#[test]
+fn a_reattached_helpers_rollout_answer_clears_the_alert() {
+    let mut rig = Rig::new();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    let current = "H6-SYNTHETIC-NEW-PARENT";
+    for (id, source) in [(current, "startup"), (CHILD_RAW, "resume")] {
+        rig.hook(&serde_json::to_vec(&json!({
+            "hook_event_name": "SessionStart", "session_id": id, "source": source,
+        })).unwrap());
+    }
+    rig.log(1, &child_log("task_started"));
+    question_is_closed_by_its_answer(&mut rig, 1, current, CHILD_RAW, current);
+}
+
+#[test]
+fn a_saved_standalone_resume_accepts_an_explicit_parent_hook_after_restart() {
+    let mut rig = Rig::new();
+    let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let parent = rig.ctx.instance(Tool::Codex, PARENT_RAW);
+    // The collector restores this record. The freshly constructed adapter only sees the old rollout.
+    rig.core.restore_resumed_sessions(serde_json::from_value(json!([child])).unwrap()).unwrap();
+    let mut history = rig.adapter.decode_record(&mut rig.streams[0], &parent_meta(), &rig.ctx).unwrap();
+    history.extend(rig.adapter.decode_record(&mut rig.streams[1], &child_meta(), &rig.ctx).unwrap());
+    rig.core.rebuild(history).unwrap();
+
+    rig.hook(&child_hook("PermissionRequest", false));
+    let current_parent = |rig: &Rig| rig.core.snapshot().agents.into_iter()
+        .find(|agent| agent.id == child).unwrap().parent;
+    assert_eq!(current_parent(&rig), None, "a hook without an agent ID is not proof");
+    rig.hook(&serde_json::to_vec(&json!({
+        "hook_event_name": "PermissionRequest", "session_id": PARENT_RAW, "agent_id": CHILD_RAW,
+    })).unwrap());
+    assert_eq!(current_parent(&rig), Some(parent));
+}
+
+fn question_is_closed_by_its_answer(rig: &mut Rig, file: usize, root: &str, helper: &str, parent: &str) {
+    use collector::contracts::snapshot::AgentState;
+    let id = rig.ctx.instance(Tool::Codex, helper);
+    let parent = rig.ctx.instance(Tool::Codex, parent);
+    let events = rig.hook(&serde_json::to_vec(&json!({
+        "hook_event_name": "PreToolUse", "session_id": root, "agent_id": helper,
+        "tool_name": "request_user_input", "tool_use_id": "ask1", "turn_id": TURN_RAW,
+    })).unwrap());
+    assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    let state = |rig: &Rig| rig.core.snapshot().agents.into_iter().find(|a| a.id == id).unwrap().state;
+    assert_eq!(state(rig), AgentState::NeedsYou);
+    rig.wait(SLOW_MS);
+    rig.log(file, &envelope("response_item", json!({
+        "type": "function_call", "name": "request_user_input", "call_id": "ask1", "arguments": "{}",
+    })));
+    let answer = rig.log(file, &envelope("response_item", json!({
+        "type": "function_call_output", "call_id": "ask1", "output": "x",
+    })));
+    assert_eq!(answer[0].request_id, events[0].request_id);
+    assert_ne!(state(rig), AgentState::NeedsYou);
+}
+
+#[test]
+fn restored_questions_match_only_their_own_answer_in_both_id_formats() {
+    use collector::{Clock, contracts::snapshot::AgentState};
+
+    for legacy in [false, true] {
+        for replay_answer in [false, true] {
+            let mut rig = Rig::new();
+            let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+            let scope = if legacy { rig.ctx.instance(Tool::Codex, PARENT_RAW) } else { child.clone() };
+            let saved_id = rig.ctx.instance(Tool::Codex, &format!("request:{scope}:ask1"));
+            let saved = json!({
+                "schema_version": 1, "privacy": {"containsText": false}, "saved_at": NOW,
+                "alerts": [{
+                    "agent": child, "tool": "codex", "host": "cli",
+                    "root_id": rig.adapter.root_id(&rig.ctx), "account_id": null,
+                    "session_id": rig.ctx.instance(Tool::Codex, PARENT_RAW),
+                    "request_id": saved_id, "reason": "question", "since": NOW,
+                    "last_confirmed_at": NOW,
+                }],
+            });
+            rig.core.restore_pending(serde_json::from_value(saved).unwrap()).unwrap();
+            let mut history = rig.adapter.decode_record(&mut rig.streams[0], &parent_meta(), &rig.ctx).unwrap();
+            history.extend(rig.adapter.decode_record(&mut rig.streams[1], &child_meta(), &rig.ctx).unwrap());
+            rig.core.rebuild(history).unwrap();
+
+            let waiting = |rig: &Rig| rig.core.snapshot().agents.into_iter()
+                .any(|a| a.id == child && a.state == AgentState::NeedsYou);
+            let output = |id: &str, timestamp| serde_json::to_vec(&json!({
+                "timestamp": timestamp, "type": "response_item",
+                "payload": {"type": "function_call_output", "call_id": id, "output": "x"},
+            })).unwrap();
+            rig.wait(SLOW_MS);
+            rig.hook(&serde_json::to_vec(&json!({
+                "hook_event_name": "PostToolUse", "session_id": PARENT_RAW, "agent_id": CHILD_RAW,
+                "tool_name": "shell_command", "tool_use_id": "parallel",
+            })).unwrap());
+            assert!(waiting(&rig), "a parallel tool result must leave the alert open");
+            let unrelated = output("another-question", rig.clock.now_ms());
+            if replay_answer {
+                let events = rig.adapter.decode_record(&mut rig.streams[1], &unrelated, &rig.ctx).unwrap();
+                rig.core.rebuild(events).unwrap();
+            } else {
+                rig.log(1, &unrelated);
+            }
+            assert!(waiting(&rig), "another question's answer must leave the alert open");
+
+            rig.wait(SLOW_MS);
+            let answer = output("ask1", rig.clock.now_ms());
+            if replay_answer {
+                let events = rig.adapter.decode_record(&mut rig.streams[1], &answer, &rig.ctx).unwrap();
+                rig.core.rebuild(events).unwrap();
+            } else {
+                rig.log(1, &answer);
+            }
+            assert!(!waiting(&rig), "legacy={legacy}, replay_answer={replay_answer}");
+        }
+    }
+}
+
+#[test]
+fn a_resumed_helper_reattaches_to_the_parent_named_by_a_live_hook() {
+    let mut rig = Rig::new();
+    let current_parent = "NEW-SYNTHETIC-PARENT";
+    let send = |value: Value| serde_json::to_vec(&value).unwrap();
+    rig.log(0, &parent_meta());
+    rig.log(1, &child_meta());
+    rig.hook(&send(json!({"hook_event_name":"SessionStart","session_id":current_parent,"source":"startup"})));
+    rig.hook(&send(json!({"hook_event_name":"SessionStart","session_id":CHILD_RAW,"source":"resume"})));
+    let child = rig.ctx.instance(Tool::Codex, CHILD_RAW);
+    let parent = rig.ctx.instance(Tool::Codex, current_parent);
+    let request = send(json!({"hook_event_name":"PermissionRequest","session_id":current_parent,"agent_id":CHILD_RAW,"call_id":"rq"}));
+    for _ in 0..2 {
+        let events = rig.hook(&request);
+        assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    }
+    let events = rig.log(1, &child_log("task_started"));
+    assert_eq!(events[0].parent.as_ref(), Some(&parent));
+    let counts = &rig.core.ledger().days.values().next().unwrap()[&Tool::Codex];
+    assert_eq!(counts.sessions, 3, "two main agents plus the standalone resume");
+
+    let mut restarted = Collector::with_calendar(rig.clock.clone(), 1, Arc::new(FixedCalendar(0)));
+    restarted.load_ledger(rig.core.ledger().clone()).unwrap();
+    let memory = serde_json::to_vec(rig.core.resumed_sessions()).unwrap();
+    restarted.restore_resumed_sessions(serde_json::from_slice(&memory).unwrap()).unwrap();
+    restarted.restore_pending(rig.core.pending_alerts()).unwrap();
+    let mut fresh = Rig::new();
+    let mut events = fresh.log(0, &parent_meta());
+    events.extend(fresh.log(1, &child_meta()));
+    restarted.rebuild(events).unwrap();
+    let old_end = send(json!({"hook_event_name":"SessionEnd","session_id":PARENT_RAW}));
+    for e in fresh.hook(&old_end) { restarted.ingest(e).unwrap(); }
+    let snapshot = restarted.snapshot();
+    let waiting = snapshot.agents.iter().find(|agent| agent.id == child).unwrap();
+    assert_eq!(waiting.parent.as_ref(), Some(&parent));
+    assert_eq!(waiting.state, collector::contracts::snapshot::AgentState::NeedsYou);
+    let current_end = send(json!({"hook_event_name":"SessionEnd","session_id":current_parent}));
+    for e in fresh.hook(&current_end) { restarted.ingest(e).unwrap(); }
+    assert!(restarted.snapshot().agents.iter().all(|agent| agent.id != child));
+    assert_eq!(restarted.ledger().days.values().next().unwrap()[&Tool::Codex].sessions, 3);
+}
+
+#[test]
 fn resuming_a_parent_placeholder_counts_the_new_main_session_once() {
     let mut rig = Rig::new();
     rig.log(0, &parent_meta());

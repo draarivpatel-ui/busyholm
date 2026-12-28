@@ -34,7 +34,7 @@ impl HookMapper for NormalizedMapper {
         if tool.is_some_and(|tool|tool!=raw.agent){return Err(AdapterError::InvalidPayload);}
         let event=AgentEvent{v:raw.v,agent:raw.agent,instance:raw.instance,parent:raw.parent,root_id:raw.root_id,account_id:raw.account_id,session_id:raw.session_id,turn_id:raw.turn_id,request_id:raw.request_id,
             host:raw.host,kind:raw.kind,source:raw.source,confidence:raw.confidence,t:self.clock.now_ms(),et:raw.et,
-            detail:raw.detail.map(|d|EventDetail{activity:d.activity,error_class:d.error_class,notification:d.notification,stop_reason:d.stop_reason,end_reason:d.end_reason,resumed:false}),
+            detail:raw.detail.map(|d|EventDetail{activity:d.activity,error_class:d.error_class,notification:d.notification,stop_reason:d.stop_reason,end_reason:d.end_reason,resumed:false,codex_parent_hook:None,legacy_codex_request:None}),
             usage:raw.usage.map(|u|EventUsage{provider:u.provider,window:u.window,used_pct:u.used_pct,resets_at:u.resets_at,observed_at:u.observed_at}),
             limit:raw.limit.map(|l|EventLimit{provider:l.provider,window:l.window,resets_at:l.resets_at}),tokens_delta:raw.tokens_delta};
         event.validate().map_err(|_|AdapterError::InvalidPayload)?;

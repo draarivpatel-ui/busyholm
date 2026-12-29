@@ -119,7 +119,7 @@ const llm = createServer(async (req, res) => {
       toolAnswer: hasToolAnswer,
     });
     if (latestUserText.includes("BH_FAIL_SERVER")) {
-      res.writeHead(500, { "content-type": "application/json", "x-should-retry": "false" });
+      res.writeHead(400, { "content-type": "application/json", "x-should-retry": "false" });
       res.end(JSON.stringify({ error: { message: "invented server failure for the Busyholm proof", type: "server_error" } }));
       return;
     }
@@ -134,7 +134,10 @@ const llm = createServer(async (req, res) => {
     } else if (latestUserText.includes("BH_SLOW_TURN")) {
       // The harness interrupts this turn; keep the stream open without sending content.
       const timer = setInterval(() => res.write(": waiting\n\n"), 250);
-      req.on("close", () => clearInterval(timer));
+      req.on("close", () => {
+        clearInterval(timer);
+        res.end();
+      });
     } else {
       res.end(completion("Busyholm proof answer"));
     }
@@ -560,7 +563,9 @@ try {
   await Promise.race([new Promise((resolveExit) => child.once("exit", resolveExit)), sleep(3000)]);
   if (!child.killed) child.kill("SIGKILL");
   llm.close();
+  llm.closeAllConnections();
   receiver.close();
+  receiver.closeAllConnections();
   const evidence = {
     mode,
     opencode: "2.6.7",

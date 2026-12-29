@@ -134,8 +134,13 @@ const llm = createServer(async (req, res) => {
     } else if (latestUserText.includes("BH_SLOW_TURN")) {
       // The harness interrupts this turn; keep the stream open without sending content.
       const timer = setInterval(() => res.write(": waiting\n\n"), 250);
+      const bound = setTimeout(() => {
+        clearInterval(timer);
+        res.end(completion("Busyholm proof answer"));
+      }, 10000);
       req.on("close", () => {
         clearInterval(timer);
+        clearTimeout(bound);
         res.end();
       });
     } else {
@@ -277,8 +282,9 @@ async function api(method, path, body, timeoutMs = 15000) {
 
 const events = [];
 let eventsStopped = false;
+const eventController = new AbortController();
 async function recordEvents() {
-  const response = await fetch(`${serverUrl}/api/event`, { headers: { authorization: auth } });
+  const response = await fetch(`${serverUrl}/api/event`, { headers: { authorization: auth }, signal: eventController.signal });
   if (!response.ok || !response.body) throw new Error(`event stream failed: HTTP ${response.status}`);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -558,10 +564,14 @@ try {
   failure = error;
 } finally {
   eventsStopped = true;
-  await eventRecorder.catch(() => undefined);
+  eventController.abort();
   child.kill("SIGTERM");
-  await Promise.race([new Promise((resolveExit) => child.once("exit", resolveExit)), sleep(3000)]);
-  if (!child.killed) child.kill("SIGKILL");
+  await Promise.race([eventRecorder.catch(() => undefined), sleep(1000)]);
+  const exited = await Promise.race([
+    new Promise((resolveExit) => child.once("exit", () => resolveExit(true))),
+    sleep(3000).then(() => false),
+  ]);
+  if (!exited) child.kill("SIGKILL");
   llm.close();
   llm.closeAllConnections();
   receiver.close();

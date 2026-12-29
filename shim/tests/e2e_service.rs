@@ -6,7 +6,8 @@
 use collector::{Clock, CollectorInput, CollectorOutput, EventBus, SystemClock};
 use serde_json::Value;
 use sidecar::Roots;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc};
@@ -21,6 +22,25 @@ fn shim(agent: &str, runtime: &Path, body: &str) -> std::process::Output {
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
+}
+
+fn opencode_post(runtime: &Path, body: &str) -> u16 {
+    let rt: Value = serde_json::from_str(&std::fs::read_to_string(runtime).unwrap()).unwrap();
+    let port = rt["port"].as_u64().unwrap() as u16;
+    let secret = rt["secret"].as_str().unwrap();
+    let token = rt["token"].as_str().unwrap();
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let request = format!(
+        "POST /e/{secret} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Busyholm-Token: {token}\r\nX-Busyholm-Agent: opencode\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(), body
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -107,9 +127,10 @@ fn real_shim_to_real_service_routes_claude_and_codex_and_keeps_every_canary_out(
         assert!(out.stdout.is_empty() && out.stderr.is_empty());
     }
 
-    // OpenCode: the closed plugin wire body through the same receiver and router.
-    let out = shim("opencode", &runtime, r#"{"v":1,"agent":"opencode","type":"permission.asked","sid":"2222222222222222222222222222222222222222222222222222222222222222","rid":"1111111111111111111111111111111111111111111111111111111111111111"}"#);
-    assert_eq!(out.status.code(), Some(0));
+    // OpenCode: the closed plugin wire body through the same receiver and router. The plugin posts
+    // directly, so this does not pass through the Claude and Codex shim filter.
+    let status = opencode_post(&runtime, r#"{"v":1,"agent":"opencode","type":"permission.asked","sid":"2222222222222222222222222222222222222222222222222222222222222222","rid":"1111111111111111111111111111111111111111111111111111111111111111"}"#);
+    assert_eq!(status, 204);
 
     let mut seen = Vec::new();
     live.wait(&mut seen, 5, |s| moments(s, "needs_you", "claude") == 1 && moments(s, "needs_you", "codex") == 1 && moments(s, "needs_you", "opencode") == 1);

@@ -39,6 +39,9 @@ pub struct RolloutStream {
     /// When the thread was made, in seconds, as Codex gives the start of a turn.
     #[serde(default)]
     began: Option<u64>,
+    /// The last turn whose start was read, and whether it is a copy of a turn of another thread. Not persisted.
+    #[serde(skip)]
+    turn: Option<(String, bool)>,
     total_tokens: Option<u64>,
     five_hour: Option<EventUsage>,
     weekly: Option<EventUsage>,
@@ -338,8 +341,24 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             // (codex-rs/core/src/agent/history.rs, rollout/src/recorder.rs): before this thread was made. When the
             // clock was set back, the line itself is from before that too.
             let started = message.started_at.and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok());
-            if started.zip(stream.began).is_some_and(|(at, began)| at < began && et.is_none_or(|et| et / 1000 >= began)) { return Some(Vec::new()); }
+            let before = started.zip(stream.began).is_some_and(|(at, began)| at < began && et.is_none_or(|et| et / 1000 >= began));
             let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
+            // The start decides for the whole turn: the clock can be set before its end, and the end has no start time in
+            // Codex 0.144 and older. A turn that began after its own line was written is a copy too: the clock was set
+            // back between the two.
+            let copy = match message.kind {
+                MessageKind::Started => {
+                    let copy = before || started.zip(et).is_some_and(|(at, et)| at > et / 1000 + 1);
+                    stream.turn = turn_id.clone().map(|id| (id, copy));
+                    copy
+                },
+                MessageKind::Complete | MessageKind::Aborted => match &stream.turn {
+                    Some((id, copy)) if Some(id) == turn_id.as_ref() => *copy,
+                    _ => before,
+                },
+                _ => false,
+            };
+            if copy { return Some(Vec::new()); }
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),
                 MessageKind::Complete => match message.failure() {

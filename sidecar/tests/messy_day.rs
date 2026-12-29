@@ -1138,3 +1138,55 @@ fn a_limit_that_still_holds_shows_when_the_session_goes_on_and_does_not_ring_aga
         day.end();
     }
 }
+
+#[test]
+fn copied_turns_are_known_without_the_start_in_their_end_and_after_the_clock_was_set() {
+    // Codex 0.144 and older gives the start of a turn only where it begins.
+    // The clock was three hours fast during the turns of the parent, and is right again when the helper begins.
+    for (label, old, fast) in [("an older Codex", true, false), ("a clock that was fast", false, true)] {
+        let mut day = Day::new("copies");
+        let now = day.clock.now_ms();
+        if fast { day.clock.set_wall(now + 3 * HOUR); day.poll(); }
+        let mut x = Codex::open(&mut day, "codex");
+        for _ in 0..3 { x.prompt(&mut day); day.wait(8 * SECOND); x.finish(&mut day); day.wait(8 * SECOND); }
+        if fast { let now = day.clock.now_ms(); day.clock.set_wall(now - 3 * HOUR); day.poll(); }
+        x.prompt(&mut day);
+        day.wait(5 * SECOND);
+        let mut h = x.child("helper");
+        let mut copy = vec![h.meta(&day)];
+        for line in fs::read_to_string(day.dir.join(&x.file)).unwrap().lines() {
+            let mut v: Value = serde_json::from_str(line).unwrap();
+            v["timestamp"] = json!(day.iso());
+            if old && v["payload"]["type"] == "task_complete" { v["payload"].as_object_mut().unwrap().remove("started_at"); }
+            if v["type"] != "response_item" { copy.push(v); }
+        }
+        let file = h.file.clone();
+        day.append(&file, &copy);
+        day.poll();
+        h.started(&mut day); h.hook(&mut day, "SubagentStart", json!({}));
+        day.wait(8 * SECOND);
+        day.see(label, Tool::Codex, "helper", "working");
+        day.rings(label, "turn_end", 3); day.counted(label, Tool::Codex, "subagent_turns", 0); day.counted(label, Tool::Codex, "turns", 3);
+        day.end();
+    }
+}
+
+#[test]
+fn a_codex_turn_ends_although_the_clock_was_set_back_and_forth() {
+    // Without hooks: the clock goes back ten minutes, a turn begins, the clock is right again, the turn ends.
+    let mut day = Day::new("back-and-forth");
+    let mut x = Codex { id: "codex".into(), main: "codex".into(), file: "codex/sessions/2026/10/12/rollout-codex.jsonl".into(), turn: 0, calls: 0, turn_started: 0 };
+    let now = day.iso();
+    x.line(&mut day, "session_meta", json!({"id": "codex", "session_id": "codex", "timestamp": now, "source": "cli", "cli_version": "0.162.1"}));
+    day.wait(5 * SECOND);
+    let now = day.clock.now_ms(); day.clock.set_wall(now - 10 * MINUTE); day.poll();
+    x.started(&mut day);
+    day.wait(5 * SECOND);
+    let now = day.clock.now_ms(); day.clock.set_wall(now + 10 * MINUTE); day.poll();
+    day.wait(5 * SECOND);
+    day.see("the turn", Tool::Codex, "codex", "working");
+    x.complete(&mut day, Value::Null);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Codex, "codex", "your_turn"); day.rings("the end", "turn_end", 1); day.counted("the end", Tool::Codex, "turns", 1);
+    day.end();
+}

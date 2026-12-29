@@ -12,7 +12,7 @@ import { icon } from "./icons.js";
 const PARTS = [
   { part: "claude_hooks", title: "Claude Code", desc: "Bell and flag for permission requests and questions, plus working and finished states.", defaultOn: true },
   { part: "codex_hooks", title: "Codex", desc: "The same for Codex. Codex asks you to approve new hooks once, with /hooks.", defaultOn: true },
-  { part: "opencode_plugin", title: "OpenCode (experimental)", desc: "Planned for a later version. OpenCode hooks are not wired in v0.1.", defaultOn: false },
+  { part: "opencode_plugin", title: "OpenCode (experimental)", desc: "Sessions, permissions, questions, working, finished and error states through the OpenCode plugin.", defaultOn: false },
   { part: "claude_statusline", title: "Claude Code usage limits", desc: "Wraps your status line so the sky can follow your 5-hour and weekly usage. What your status line shows stays the same; only the usage percentages and reset times are passed on.", defaultOn: false },
 ];
 

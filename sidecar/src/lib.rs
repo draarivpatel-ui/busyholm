@@ -1,7 +1,7 @@
 //! The live collector: the WP-03 service wired to the real adapters.
 //!
 //! `collector` (WP-03) cannot depend on the adapters (they depend on it), so this crate is where the
-//! `AdapterRouter` is assembled: Claude Code (WP-04) and Codex (WP-05). The shim POSTs the allowlisted hook
+//! `AdapterRouter` is assembled: Claude Code (WP-04), Codex (WP-05) and OpenCode (WP-06). The shim or plugin POSTs the allowlisted hook
 //! body with `X-Busyholm-Agent`; the router sends it to that adapter's `map_hook`. The same router is
 //! rebuilt from at start and polled by the service loop, so registry, transcript, rollout and process
 //! signals flow into the same state machine as the hooks.
@@ -10,7 +10,7 @@ use collector::contracts::{common::Tool, AgentEvent};
 use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_codex::CodexAdapter;
-use collector_wp06::{procscan::classify, ProcessSource};
+use collector_wp06::{paths::opencode_data_dir, procscan::classify, OpenCodeAdapter, ProcessSource};
 pub mod history;
 
 use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
@@ -188,6 +188,9 @@ pub struct Roots {
     pub claude: Option<PathBuf>,
     /// The Codex SESSIONS folder (`<CODEX_HOME or ~/.codex>/sessions`), not the Codex home itself.
     pub codex_sessions: Option<PathBuf>,
+    /// The OpenCode DATA folder (`$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`). It is the connector
+    /// identity only: OpenCode 2 support is hook/plugin based and never reads the database.
+    pub opencode: Option<PathBuf>,
 }
 
 impl Roots {
@@ -200,9 +203,10 @@ impl Roots {
     pub fn from_env_with(get: &dyn Fn(&str) -> Option<String>) -> Roots {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let claude = home.as_deref().map(|h| ClaudeConfig::resolve(h, get("CLAUDE_CONFIG_DIR").as_deref()).root);
+        let opencode = home.as_deref().map(|h| opencode_data_dir(h, get("XDG_DATA_HOME").as_deref()));
         let codex_home = get("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".codex")));
-        Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")) }
+        Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")), opencode }
     }
 }
 
@@ -220,6 +224,9 @@ pub fn build_router(ctx: collector::AdapterContext, roots: &Roots) -> AdapterRou
         if let Ok(adapter) = CodexAdapter::watch_or_wait(root) {
             let _ = router.register(Box::new(codex_adapter(adapter, system_process_source())));
         }
+    }
+    if let Some(root) = &roots.opencode {
+        let _ = router.register(Box::new(OpenCodeAdapter::new(root.to_string_lossy().into_owned())));
     }
     router
 }

@@ -1,4 +1,4 @@
-// FIX-C M6: the core reports OpenCode as unavailable in this version (unavailable_reason); the pages
+// When the core reports OpenCode as unavailable (unavailable_reason), the pages
 // must say so instead of "Not found on this computer", and must not let it be selected or connected.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

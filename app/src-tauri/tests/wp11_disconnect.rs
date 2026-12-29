@@ -591,25 +591,24 @@ fn a_file_busyholm_did_not_write_in_the_plugin_slot_is_left_alone() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// FIX-C M6: the v0.1 slice does not offer OpenCode (the live router only registers Claude and Codex)
+// OpenCode is offered once its adapter is registered, but it is still an individually previewed consent.
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn m6_shipping_connector_does_not_offer_opencode_and_refuses_to_install_it() {
+fn shipping_connector_offers_and_installs_the_opencode_plugin() {
     let e = env();
     let mut c = Connector::shipping(e.layout.clone(), Some(e.sources()), e.home.clone());
     let st = c.status().unwrap();
     let oc = part(&st, Part::OpencodePlugin);
-    assert!(!oc.available, "the OpenCode folder exists, but the part must not be offered");
-    assert!(oc.unavailable_reason.as_deref().is_some_and(|r| r.contains("OpenCode")), "{:?}", oc.unavailable_reason);
-    assert!(part(&st, Part::ClaudeHooks).unavailable_reason.is_none());
-    let before = e.snapshot();
-    let err = c.preview_connect(&[Part::OpencodePlugin]).expect_err("install must be refused");
-    assert!(err.contains("OpenCode"), "{err}");
-    assert!(c.preview_connect(&[Part::ClaudeHooks, Part::OpencodePlugin]).is_err(), "no half-accepted plans");
-    assert_eq!(e.snapshot(), before);
-    // the other parts still work
-    assert!(c.preview_connect(&[Part::ClaudeHooks]).is_ok());
+    assert!(oc.available, "the OpenCode folder exists and the part is offered");
+    assert!(oc.unavailable_reason.is_none(), "{:?}", oc.unavailable_reason);
+    assert!(!e.layout.opencode_plugin().exists(), "status alone writes nothing");
+    let pv = c.preview_connect(&[Part::OpencodePlugin]).unwrap();
+    assert!(!e.layout.opencode_plugin().exists(), "preview alone writes nothing");
+    c.apply(pv.token).unwrap();
+    let text = std::fs::read_to_string(e.layout.opencode_plugin()).unwrap();
+    assert!(text.contains("setup(ctx)"), "the OpenCode 2 entry point is installed");
+    assert!(text.contains("RUNTIME_FILE_OVERRIDE"), "the runtime file path is baked in");
 }
 
 /// Some folder names cannot be written into the line that Codex runs on Windows: only that part is refused, in one sentence.

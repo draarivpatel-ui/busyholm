@@ -1,4 +1,4 @@
-//! `busyholm-sidecar --data-dir <dir> [--seed <n>] [--claude-root <dir>] [--codex-sessions <dir>]`
+//! `busyholm-sidecar --data-dir <dir> [--seed <n>] [--claude-root <dir>] [--codex-sessions <dir>] [--opencode-root <dir>]`
 //! One JSON object per stdout line (snapshots, moments, the final ledger). stdin takes normalised AgentEvent
 //! lines (the same as the plain `collector` sidecar); hooks arrive over the loopback receiver.
 use collector::{stdio, Clock, EventBus, HookMapper, NormalizedMapper, SystemClock};
@@ -14,6 +14,7 @@ fn run() -> io::Result<()> {
             Some("--seed") => seed = args.next().and_then(|v| v.to_str().and_then(|s| s.parse().ok())).ok_or(io::ErrorKind::InvalidInput)?,
             Some("--claude-root") => roots.claude = args.next().map(PathBuf::from),
             Some("--codex-sessions") => roots.codex_sessions = args.next().map(PathBuf::from),
+            Some("--opencode-root") => roots.opencode = args.next().map(PathBuf::from),
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
     }

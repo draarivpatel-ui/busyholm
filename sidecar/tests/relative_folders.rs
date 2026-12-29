@@ -9,6 +9,7 @@ fn a_relative_folder_gives_the_default_and_an_absolute_one_is_kept_as_written() 
     assert!(default.claude.is_some(), "this test needs a home folder");
     assert_eq!(relative.claude, default.claude);
     assert_eq!(relative.codex_sessions, default.codex_sessions);
+    assert_eq!(relative.opencode, default.opencode);
 
     let base = std::env::temp_dir().join("agent home ");
     let absolute = Roots::from_env_with(&|_| Some(base.to_str().unwrap().into()));

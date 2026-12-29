@@ -139,7 +139,7 @@ Checked by reading all of it and by tests (`receiver_privacy.rs`, `receiver_hard
    Codex has no session to process link: its waiting threads end when a Codex process was seen while they waited and
    none is left (`sidecar/tests/gone_agents.rs`), so a killed Codex keeps its alert while another one runs. The scanner
    costs about 0.15% of one core when it runs every 5 s (section 7); it is skipped while no Claude session is registered.
-3. **OpenCode and Antigravity adapters** are not registered in `sidecar::build_router` (v0.1 slice is Claude and Codex).
+3. **The Antigravity adapter** is not registered in `sidecar::build_router` (v0.1 slice is Claude, Codex and OpenCode).
 4. **Hooks status and coverage** (INT-1, done in the collector): coverage is derived inside the service, so nothing has to call
    `set_coverage` any more. A hook event that arrives through the shim, receiver and router verifies its connector (and it
    survives a restart); log or registry activity alone is `degraded`; a tool without an adapter is `unsupported`. What the app

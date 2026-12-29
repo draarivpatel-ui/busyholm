@@ -411,7 +411,7 @@ const PARTS = {
   opencode_plugin: {
     title: "OpenCode plugin (experimental)",
     dialog: "the OpenCode plugin",
-    desc: "Planned for a later version. OpenCode hooks are not wired in v0.1.",
+    desc: "Sessions, permissions, questions, working, finished and error states through the OpenCode plugin.",
   },
 };
 

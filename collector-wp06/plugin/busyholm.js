@@ -17,9 +17,9 @@
 // Failure is silent by design: no receiver, no runtime file, a hung or failing POST all
 // end quietly, and the hooks return at once so OpenCode is never slowed or interrupted.
 //
-// OpenCode's loader accepts either named function exports or ONE default export shaped
-// { id, server }. This file has only the default export, because any other export that is
-// not a function makes the legacy loader throw.
+// OpenCode 1 reads server() from this default export. OpenCode 2 reads setup(ctx) from the
+// same object; extra keys beside id and setup are accepted by its module schema, so this one
+// file serves both versions without a second file or a loader trick.
 
 import { createHash } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -60,7 +60,7 @@ const ERROR_CLASS = new Map([
   ["APIError", "server_error"],
 ]);
 
-const URGENT = new Set(["permission.asked", "question.asked"]);
+const URGENT = new Set(["permission.asked", "question.asked", "session.idle", "session.error"]);
 
 const digest = (value) => createHash("sha256").update(String(value)).digest("hex");
 const isObj = (v) => v !== null && typeof v === "object";
@@ -122,50 +122,79 @@ function ids(state, id) {
   return psid ? { sid: digest(id), psid } : { sid: digest(id) };
 }
 
-function learnParent(state, info) {
-  const id = str(info.id);
-  const parent = str(info.parentID);
+function learnParent(state, id, parent) {
   if (!id || !parent) return;
   state.parents.delete(id);
   state.parents.set(id, digest(parent));
   if (state.parents.size > SEEN_CAP * 2) state.parents.delete(state.parents.keys().next().value);
 }
 
-// Map one OpenCode bus event to zero or one wire bodies.
+// Reduce an OpenCode error object to the closed receiver classes. Only its type/name and
+// numeric status are read, never its message or response body.
+function errorClassOf(error) {
+  if (!isObj(error)) return "unknown";
+  const name = str(error.name) ?? str(error.type) ?? "";
+  const direct = ERROR_CLASS.get(name);
+  if (direct) return direct;
+  const status = typeof error.status === "number" && Number.isInteger(error.status) ? error.status : 0;
+  if (name === "aborted") return "aborted";
+  if (name === "output-limit") return "max_output_tokens";
+  if (name === "provider.auth" || status === 401 || status === 403) return "auth";
+  if (name === "provider.transport") return "network";
+  if (name === "provider.internal" || status >= 500) return "server_error";
+  return "unknown";
+}
+
+// Map one OpenCode bus event to zero or one wire bodies. OpenCode 1 envelopes carry
+// properties; OpenCode 2 envelopes carry data. Both are read here so the legacy server()
+// hook keeps working while setup(ctx) subscribes to the OpenCode 2 names.
 function fromEvent(event, state) {
   if (!isObj(event) || typeof event.type !== "string") return null;
-  const props = isObj(event.properties) ? event.properties : isObj(event.data) ? event.data : {};
+  const props = isObj(event.data) ? event.data : isObj(event.properties) ? event.properties : {};
   switch (event.type) {
     case "session.created": {
-      const info = isObj(props.info) ? props.info : {};
-      const id = str(info.id);
+      const info = isObj(props.info) ? props.info : null;
+      const id = info ? str(info.id) : str(props.sessionID);
       if (!id) return null;
-      learnParent(state, info);
+      learnParent(state, id, info ? str(info.parentID) : str(props.parentID));
       return wire("session.created", ids(state, id));
     }
     case "session.updated": {
-      // Never posted; only used to learn which sessions are children.
-      if (isObj(props.info)) learnParent(state, props.info);
+      // OpenCode 1 only; never posted, only used to learn which sessions are children.
+      if (isObj(props.info)) learnParent(state, str(props.info.id), str(props.info.parentID));
       return null;
     }
     case "session.deleted": {
-      const id = isObj(props.info) ? str(props.info.id) : null;
+      const id = str(props.sessionID) ?? (isObj(props.info) ? str(props.info.id) : null);
       return id ? wire("session.deleted", ids(state, id)) : null;
     }
+    case "session.execution.started":
     case "session.status": {
       const id = str(props.sessionID);
+      if (!id) return null;
+      if (event.type === "session.execution.started") return wire("session.busy", ids(state, id));
       const kind = isObj(props.status) ? props.status.type : null;
-      return id && kind === "busy" ? wire("session.busy", ids(state, id)) : null;
+      return kind === "busy" ? wire("session.busy", ids(state, id)) : null;
     }
+    case "session.execution.succeeded":
     case "session.idle": {
       const id = str(props.sessionID);
       return id ? wire("session.idle", ids(state, id)) : null;
     }
-    case "session.error": {
+    case "session.execution.failed": {
       const id = str(props.sessionID);
       if (!id) return null;
-      const name = isObj(props.error) && typeof props.error.name === "string" ? props.error.name : "";
-      return wire("session.error", { ...ids(state, id), error: ERROR_CLASS.get(name) ?? "unknown" });
+      return wire("session.error", { ...ids(state, id), error: errorClassOf(props.error) });
+    }
+    case "session.execution.interrupted": {
+      const id = str(props.sessionID);
+      return id ? wire("session.error", { ...ids(state, id), error: "aborted" }) : null;
+    }
+    case "session.error": {
+      // OpenCode 1 only; OpenCode 2 publishes session.execution.failed/interrupted instead.
+      const id = str(props.sessionID);
+      if (!id) return null;
+      return wire("session.error", { ...ids(state, id), error: errorClassOf(props.error) });
     }
     case "permission.asked":
     case "permission.updated":
@@ -187,10 +216,9 @@ function fromEvent(event, state) {
     case "form.created":
     case "form.replied":
     case "form.cancelled": {
-      // OpenCode v2 asks the user through forms (packages/core/src/form.ts, Form.Event.*):
-      // created carries { form: { id, sessionID, ... } }, replied and cancelled carry
-      // { id, sessionID } flat. The question.* names above never fire on current OpenCode.
-      // A cancelled form closes the question without an answer, so it answers the wait.
+      // OpenCode 2 asks the user through forms: created carries { form: { id, sessionID, ... } },
+      // replied and cancelled carry { id, sessionID } flat. A cancelled form closes the question
+      // without an answer, so it answers the wait.
       const form = isObj(props.form) ? props.form : props;
       const id = str(form.sessionID);
       const req = str(form.id);
@@ -218,7 +246,22 @@ function fromEvent(event, state) {
       const type = event.type.startsWith("question") ? "question.replied" : "permission.replied";
       return wire(type, { ...ids(state, id), rid: req ? digest(req) : null });
     }
+    case "session.usage.updated": {
+      // OpenCode 2 publishes cumulative session totals. Post only growth since the last sighting.
+      const sid = str(props.sessionID);
+      const t = isObj(props.tokens) ? props.tokens : null;
+      if (!sid || !t) return null;
+      const cache = isObj(t.cache) ? t.cache : {};
+      const total = count(t.input) + count(t.output) + count(t.reasoning) + count(cache.read) + count(cache.write);
+      const last = state.tokensBySession.get(sid) ?? 0;
+      state.tokensBySession.delete(sid);
+      state.tokensBySession.set(sid, Math.max(total, last));
+      if (state.tokensBySession.size > SEEN_CAP) state.tokensBySession.delete(state.tokensBySession.keys().next().value);
+      const delta = total - last;
+      return delta > 0 ? wire("tokens", { ...ids(state, sid), tok: Math.min(delta, 1e9) }) : null;
+    }
     case "message.updated": {
+      // OpenCode 1 token accounting, kept for the legacy server() hook.
       const info = isObj(props.info) ? props.info : null;
       if (!info || info.role !== "assistant" || !isObj(info.tokens)) return null;
       const mid = str(info.id);
@@ -274,12 +317,12 @@ async function readRuntimeFile(file) {
   }
 }
 
-async function server(_input, options) {
+function startRuntime(options) {
   const opts = isObj(options) ? options : {};
   const runtimeFile = typeof opts.runtimeFile === "string" ? opts.runtimeFile : defaultRuntimeFile();
   const transport = typeof opts.transport === "function" ? opts.transport : (url, init) => fetch(url, init);
 
-  const state = { seenRequests: new Set(), tokensByMessage: new Map(), parents: new Map() };
+  const state = { seenRequests: new Set(), tokensByMessage: new Map(), tokensBySession: new Map(), parents: new Map() };
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
@@ -417,28 +460,107 @@ async function server(_input, options) {
     }
   }
 
-  // One bounded read at load, so the first events find the runtime already cached.
-  await refresh();
+  // Start one bounded read in the background. Events that arrive before it finishes are held
+  // in the small pending queue, so plugin activation and every hook return without waiting.
+  void refresh();
 
+  return { post, state };
+}
+
+// OpenCode 2.6.7 event names this plugin uses. This list is deliberately exact: names that
+// only OpenCode 1 emitted remain in the legacy server() mapping but are never subscribed here.
+const OPENCODE2_EVENTS = [
+  "session.created",
+  "session.deleted",
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.usage.updated",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+];
+
+function toolPost(runtime, input) {
+  try {
+    if (!isObj(input)) return;
+    const id = str(input.sessionID);
+    if (!id) return;
+    runtime.post(wire("tool.after", { ...ids(runtime.state, id), activity: activityOf(input.tool) }));
+  } catch {
+    // swallow
+  }
+}
+
+// OpenCode 1 entry point. It is kept because one default-export object can carry both API shapes.
+async function server(_input, options) {
+  const runtime = startRuntime(options);
   return {
     event: async (input) => {
       try {
-        post(fromEvent(isObj(input) ? input.event : null, state));
+        runtime.post(fromEvent(isObj(input) ? input.event : null, runtime.state));
       } catch {
         // swallow
       }
     },
-    "tool.execute.after": async (input) => {
-      try {
-        if (!isObj(input)) return;
-        const id = str(input.sessionID);
-        if (!id) return;
-        post(wire("tool.after", { ...ids(state, id), activity: activityOf(input.tool) }));
-      } catch {
-        // swallow
-      }
-    },
+    "tool.execute.after": async (input) => toolPost(runtime, input),
   };
 }
 
-export default { id: "busyholm", server };
+// OpenCode 2 entry point. The event loop is fire-and-forget and the tool callback never throws:
+// a Busyholm problem must not fail plugin activation, a model turn or a tool call.
+async function setup(ctx) {
+  const runtime = startRuntime(isObj(ctx) ? ctx.options : null);
+  let closed = false;
+  const registrations = [];
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+
+  if (isObj(ctx) && isObj(ctx.tool) && typeof ctx.tool.hook === "function") {
+    try {
+      const registration = await ctx.tool.hook("execute.after", (input) => toolPost(runtime, input));
+      if (registration && typeof registration.dispose === "function") registrations.push(registration);
+    } catch {
+      // A missing or failed hook registration must never disable the rest of OpenCode.
+    }
+  }
+
+  if (isObj(ctx) && isObj(ctx.event) && typeof ctx.event.subscribe === "function") {
+    try {
+      const options = { types: OPENCODE2_EVENTS };
+      if (controller) options.signal = controller.signal;
+      const stream = ctx.event.subscribe(options);
+      if (stream && typeof stream[Symbol.asyncIterator] === "function") {
+        void (async () => {
+          try {
+            for await (const event of stream) {
+              if (closed) break;
+              runtime.post(fromEvent(event, runtime.state));
+            }
+          } catch {
+            // The plugin stays silent when the host event stream ends or fails.
+          }
+        })();
+      }
+    } catch {
+      // swallow
+    }
+  }
+
+  return () => {
+    closed = true;
+    try { controller?.abort(); } catch { /* already stopped */ }
+    for (const registration of registrations) {
+      try {
+        const done = registration.dispose();
+        if (done && typeof done.catch === "function") done.catch(() => {});
+      } catch {
+        // swallow
+      }
+    }
+  };
+}
+
+export default { id: "busyholm", server, setup };

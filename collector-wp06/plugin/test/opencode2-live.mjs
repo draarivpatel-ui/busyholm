@@ -68,28 +68,32 @@ function textOf(value) {
 function sse(chunks) {
   return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
 }
+function chunk(extra) {
+  return { id: "chatcmpl-busyholm-proof", object: "chat.completion.chunk", created: 1780000000, model: "test-model", ...extra };
+}
 function completion(text) {
   return sse([
-    { choices: [{ delta: { role: "assistant" }, finish_reason: null }], usage: null },
-    { choices: [{ delta: { content: text }, finish_reason: null }], usage: null },
-    { choices: [{ delta: {}, finish_reason: "stop" }], usage: null },
-    { choices: [], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } },
+    chunk({ choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }], usage: null }),
+    chunk({ choices: [{ index: 0, delta: { content: text }, finish_reason: null }], usage: null }),
+    chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: null }),
+    chunk({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }),
   ]);
 }
 function toolCall(id, name, input) {
   return sse([
-    {
+    chunk({
       choices: [
         {
+          index: 0,
           delta: { role: "assistant", tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: "" } }] },
           finish_reason: null,
         },
       ],
       usage: null,
-    },
-    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(input) } }] } }], usage: null },
-    { choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: null },
-    { choices: [], usage: { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 } },
+    }),
+    chunk({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: JSON.stringify(input) } }] }, finish_reason: null }], usage: null }),
+    chunk({ choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage: null }),
+    chunk({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 2, total_tokens: 14 } }),
   ]);
 }
 
@@ -110,12 +114,17 @@ const llm = createServer(async (req, res) => {
       model: body.model,
       stream: body.stream === true,
       tools,
-      marker: userText.includes("BH_USE_SHELL") ? "shell" : userText.includes("BH_FAIL_MODEL") ? "fail" : userText.includes("BH_SLOW_TURN") ? "slow" : "plain",
+      marker: userText.includes("BH_USE_SHELL") ? "shell" : userText.includes("BH_FAIL_SERVER") ? "fail-server" : userText.includes("BH_FAIL_AUTH") ? "fail-auth" : userText.includes("BH_SLOW_TURN") ? "slow" : "plain",
       toolAnswer: hasToolAnswer,
     });
-    if (userText.includes("BH_FAIL_MODEL") && !hasToolAnswer) {
-      res.writeHead(500, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: "invented failure for the Busyholm proof", type: "server_error" } }));
+    if (userText.includes("BH_FAIL_SERVER") && !hasToolAnswer) {
+      res.writeHead(500, { "content-type": "application/json", "x-should-retry": "false" });
+      res.end(JSON.stringify({ error: { message: "invented server failure for the Busyholm proof", type: "server_error" } }));
+      return;
+    }
+    if (userText.includes("BH_FAIL_AUTH") && !hasToolAnswer) {
+      res.writeHead(401, { "content-type": "application/json", "x-should-retry": "false" });
+      res.end(JSON.stringify({ error: { message: "invented auth failure for the Busyholm proof", type: "authentication_error" } }));
       return;
     }
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -321,10 +330,11 @@ async function driveCapture() {
   }));
 
   const permission = await api("POST", `/api/session/${encodeURIComponent(parent.id)}/permission`, {
-    action: "shell",
-    resources: ["printf busyholm-proof"],
+    action: "busyholm-proof-action",
+    resources: ["proof-resource"],
     metadata: { reason: "Busyholm proof permission" },
   });
+  if (permission?.effect !== "ask") throw new Error(`permission was not asked: ${JSON.stringify(permission).slice(0, 300)}`);
   const permissionID = permission?.id;
   if (!permissionID) throw new Error(`permission response had no id: ${JSON.stringify(permission).slice(0, 300)}`);
   await api("POST", `/api/session/${encodeURIComponent(parent.id)}/permission/${encodeURIComponent(permissionID)}/reply`, { decision: "once" });
@@ -350,7 +360,15 @@ async function driveCapture() {
   await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "BH_USE_SHELL please run the proof command." });
   await api("POST", `/api/experimental/session/${encodeURIComponent(parent.id)}/wait`, undefined, 30000).catch(() => undefined);
 
-  await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "BH_FAIL_MODEL please fail now." });
+  await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "BH_FAIL_SERVER please fail now." });
+  await api("POST", `/api/experimental/session/${encodeURIComponent(parent.id)}/wait`, undefined, 30000).catch(() => undefined);
+
+  await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "BH_FAIL_AUTH please fail now." });
+  await api("POST", `/api/experimental/session/${encodeURIComponent(parent.id)}/wait`, undefined, 30000).catch(() => undefined);
+
+  await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "BH_SLOW_TURN keep going until interrupted." });
+  await sleep(1200);
+  await api("POST", `/api/session/${encodeURIComponent(parent.id)}/interrupt`, undefined, 10000).catch(() => undefined);
   await api("POST", `/api/experimental/session/${encodeURIComponent(parent.id)}/wait`, undefined, 30000).catch(() => undefined);
 
   await api("DELETE", `/api/session/${encodeURIComponent(childSession.id)}`);
@@ -376,6 +394,16 @@ async function pluginState() {
   };
 }
 
+async function pluginStateAfterActivation(timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  let state = await pluginState();
+  while (Date.now() < deadline && state.rows.length === 0) {
+    await sleep(150);
+    state = await pluginState();
+  }
+  return state;
+}
+
 function writeOut(name, value) {
   const text = JSON.stringify(value, null, 2);
   if (outDir) {
@@ -395,10 +423,12 @@ function summarizePosts() {
 let failure = null;
 let state = null;
 try {
-  state = await pluginState();
+  state = await pluginStateAfterActivation();
   if (mode === "proof") {
     const active = state.rows.some((row) => row.id === "busyholm" && row.state?.status === "active");
     if (active) throw new Error("busyholm unexpectedly loaded as an active OpenCode 2 plugin");
+    const failed = state.rows.some((row) => row.source?.path?.endsWith("busyholm.js") && row.state?.status === "failed");
+    if (!failed) throw new Error(`no failed busyholm row was reported: ${JSON.stringify(state.rows)}`);
     console.log("OpenCode 2.6.7 plugin list (proof that busyholm is not active):");
     console.log(JSON.stringify(state.rows, null, 2));
   } else if (mode === "capture") {

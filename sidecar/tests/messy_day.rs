@@ -404,6 +404,24 @@ fn a_codex_helper_that_is_done_is_gone() {
     day.end();
 }
 
+/// Longer than any tool usually takes, but a download, a training run or a big test suite does.
+#[test]
+fn a_command_of_forty_minutes_still_ends() {
+    let mut day = Day::new("forty");
+    let mut c = Claude::open(&mut day, "claude", 10, START); let mut x = Codex::open(&mut day, "codex");
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(6 * SECOND);
+    let t = c.tool(&mut day, "Bash"); let u = x.tool(&mut day);
+    day.wait(40 * MINUTE);
+    c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+    day.wait(2 * SECOND);
+    day.see("the command is done", Tool::Claude, "claude", "working"); day.see("the command is done", Tool::Codex, "codex", "working");
+    c.finish(&mut day); x.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Claude, "claude", "your_turn"); day.see("the end", Tool::Codex, "codex", "your_turn"); day.rings("the end", "turn_end", 2);
+    day.end();
+}
+
 #[test]
 fn a_restart_in_every_other_state() {
     let mut day = Day::new("restart-states");
@@ -438,6 +456,38 @@ fn a_restart_in_every_other_state() {
     day.wait(3 * SECOND);
     day.see("answered in the terminal", Tool::Claude, "asks", "working");
     day.end();
+}
+
+#[test]
+fn eight_hours_of_sleep_in_the_middle_of_a_turn() {
+    // The monotonic clock of macOS and Linux stands still while the computer sleeps, the one of Windows goes on.
+    for windows in [false, true] {
+        let mut day = Day::new("sleep");
+        day.clock.advance(9 * HOUR); // 21:00
+        let mut c = Claude::open(&mut day, "works", 10, START); let mut a = Claude::open(&mut day, "asks", 11, START); let mut x = Codex::open(&mut day, "codex");
+        day.wait(3 * SECOND);
+        c.prompt(&mut day); a.prompt(&mut day); x.prompt(&mut day);
+        day.wait(6 * SECOND);
+        let t = c.tool(&mut day, "Bash"); a.tool(&mut day, "Bash"); a.asks(&mut day, "Bash"); let u = x.tool(&mut day);
+        day.wait(10 * SECOND);
+        if windows { day.clock.advance(8 * HOUR); } else { let now = day.clock.now_ms(); day.clock.set_wall(now + 8 * HOUR); }
+        day.poll();
+        day.wait(5 * SECOND);
+        let label = format!("awake, windows={windows}");
+        day.see(&label, Tool::Claude, "asks", "needs_you");
+        if !windows { day.see(&label, Tool::Claude, "works", "working"); day.see(&label, Tool::Codex, "codex", "working"); }
+        day.rings(&label, "needs_you", 1); day.rings(&label, "turn_end", 0);
+        c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+        day.wait(2 * SECOND);
+        day.see("the work goes on", Tool::Claude, "works", "working"); day.see("the work goes on", Tool::Codex, "codex", "working");
+        c.finish(&mut day); x.finish(&mut day);
+        day.wait(5 * SECOND);
+        day.counted(&label, Tool::Claude, "turns", 1); day.counted(&label, Tool::Codex, "turns", 1);
+        let worked = day.counts(Tool::Claude)["working_seconds"];
+        // On Windows up to half an hour of the sleep still counts: its monotonic clock goes on.
+        if !windows && worked > 60 { day.wrong.push(format!("{label}: {worked} s of work counted while the computer slept")); }
+        day.end();
+    }
 }
 
 #[test]
@@ -649,6 +699,46 @@ fn clear_and_compaction_in_the_middle_of_a_turn() {
     two.prompt(&mut day);
     day.wait(8 * SECOND);
     day.see("goes on", Tool::Claude, "two", "working"); day.see("goes on", Tool::Claude, "one", "none");
+    day.end();
+}
+
+#[test]
+fn ten_sessions_with_helpers_of_helpers() {
+    let mut day = Day::new("ten");
+    let mut all: Vec<Claude> = (0..10).map(|n| { let c = Claude::open(&mut day, &format!("s{n}"), 100 + n, START); day.wait(300); c }).collect();
+    for c in &mut all { c.prompt(&mut day); day.wait(200); }
+    day.wait(5 * SECOND);
+    day.count_shown("ten", 10);
+    // A helper starts a helper of its own, and stays in the background when the turn of its parent is over.
+    let c = &mut all[0];
+    c.tool(&mut day, "Agent"); c.helper(&mut day, "h1");
+    c.hook(&mut day, "PreToolUse", json!({"agent_id": "h1", "tool_name": "Agent", "tool_use_id": "h1-a"}));
+    c.helper(&mut day, "h2");
+    c.hook(&mut day, "PreToolUse", json!({"agent_id": "h2", "tool_name": "Bash", "tool_use_id": "h2-a"}));
+    c.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the turn is over", Tool::Claude, "s0", "your_turn"); day.see("the helpers go on", Tool::Claude, "h2", "working");
+    all[0].hook(&mut day, "PermissionRequest", json!({"agent_id": "h2", "tool_name": "Bash"}));
+    day.see("a helper in the background asks", Tool::Claude, "h2", "needs_you");
+    day.wait(40 * MINUTE);
+    day.see("nobody was at the desk", Tool::Claude, "h2", "needs_you");
+    all[0].hook(&mut day, "PostToolUse", json!({"agent_id": "h2", "tool_name": "Bash", "tool_use_id": "h2-a"}));
+    day.see("allowed", Tool::Claude, "h2", "working");
+    for h in ["h2", "h1"] { all[0].hook(&mut day, "SubagentStop", json!({"agent_id": h})); }
+    day.wait(5 * SECOND);
+    day.count_shown("the helpers are done", 10);
+    // Two terminals with one session: the second one is closed, the first one stays.
+    let other = Claude { id: "s1".into(), pid: 300, started: day.clock.now_ms(), turn: 1, calls: 50 };
+    day.procs.0.lock().unwrap().push(ProcInfo { pid: 300, start_ms: other.started, name: "2.1.296".into(), path: Some("/Users/someone/.local/share/claude/versions/2.1.296".into()) });
+    other.register(&mut day, "idle"); other.hook(&mut day, "SessionStart", json!({"source": "resume"}));
+    day.wait(6 * SECOND);
+    other.exit(&mut day);
+    day.wait(6 * SECOND);
+    day.count_shown("one of two terminals was closed", 10);
+    for c in &mut all { c.finish(&mut day); c.exit(&mut day); }
+    day.wait(10 * SECOND);
+    day.count_shown("all closed", 0);
+    day.counted("the day", Tool::Claude, "sessions", 10); day.counted("the day", Tool::Claude, "turns", 10);
     day.end();
 }
 

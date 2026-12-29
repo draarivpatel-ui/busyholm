@@ -134,6 +134,9 @@ pub struct Collector {
     /// Instances whose end is known (monotonic and wall time). A late event of a child must not put a finished parent
     /// back as a placeholder, and neither must the last lines of its own log bring an instance back.
     ended:BTreeMap<String,(u64,u64)>,
+    /// Instances that left the list only because they were silent, in the middle of a turn: when they left, when the
+    /// turn began and its id. The turn can still go on and end.
+    silent:BTreeMap<String,(u64,u64,Option<String>)>,
     resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
@@ -149,7 +152,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -172,7 +175,14 @@ impl Collector {
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
-        }); self.ended.remove(&e.instance); self.dirty=true; Ok(())
+        }); self.ended.remove(&e.instance); self.dirty=true;
+        if let Some((_,start,turn))=self.silent.remove(&e.instance) {
+            // A new turn or session starts afresh.
+            if !matches!(e.kind,E::TurnStart|E::SessionStart) {
+                let i=self.instances.get_mut(&e.instance).unwrap();i.turn_started=Some(start);i.view.turn_id=turn.or(i.view.turn_id.take());
+            }
+        }
+        Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
     fn add_connector(&mut self,tool:Tool,root_id:&str)->bool {
@@ -359,7 +369,12 @@ impl Collector {
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
         if ended {self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms()));}
-        let above=self.instances.remove(id).and_then(|i|i.view.parent);
+        let gone=self.instances.remove(id);
+        self.silent.remove(id);
+        if let Some((i,start)) = gone.as_ref().filter(|_|!ended).and_then(|i|i.turn_started.or(i.silent_turn).map(|start|(i,start))) {
+            self.silent.insert(id.to_string(),(self.clock.monotonic_ms(),start,i.view.turn_id.clone()));
+        }
+        let above=gone.and_then(|i|i.view.parent);
         for (child,explicit) in children {
             let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
             if explicit&&waits&&!all {self.instances.get_mut(&child).unwrap().view.parent=above.clone();}
@@ -380,7 +395,7 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let in_turn=i.view.state==S::Working&&state!=S::Unknown;let silent=if in_turn {i.turn_started}else{i.silent_turn};let inferred=in_turn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
                 else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
             }else{break;}
         }
@@ -394,6 +409,8 @@ impl Collector {
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.ended.retain(|_,(t,_)|now.saturating_sub(*t)<86400000);
+        self.silent.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
+        while self.silent.len()>4096 {let key=self.silent.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.silent.remove(&key);}
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {

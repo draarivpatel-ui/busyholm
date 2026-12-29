@@ -460,7 +460,9 @@ impl Collector {
         let late_failure=new&&e.source==EventSource::Log&&matches!(e.kind,E::Error|E::LimitHit)
             &&self.ended.get(&e.instance).is_some_and(|(_,_,failed)|!failed)&&e.et.is_none_or(|at|wall.saturating_sub(at)<=600000)
             &&!e.turn_id.as_ref().is_some_and(|t|self.failed.contains_key(&(e.root_id.clone(),e.instance.clone(),t.clone())));
-        if new&&e.source==EventSource::Log&&!late_failure&&self.ended.get(&e.instance).is_some_and(|(_,end,_)|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=*end)) {
+        // When the clock was set back since, the end was earlier by as much.
+        let ended_at=self.ended.get(&e.instance).map(|(t,end,_)|(*end).min(wall.saturating_sub(mono.saturating_sub(*t))));
+        if new&&e.source==EventSource::Log&&!late_failure&&ended_at.is_some_and(|end|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=end)) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.

@@ -1230,3 +1230,23 @@ fn a_codex_that_went_on_after_its_limit_is_not_taken_for_a_limited_one() {
         day.end();
     }
 }
+
+#[test]
+fn a_codex_that_ended_comes_back_after_the_clock_was_set_back() {
+    let mut day = Day::new("back-again");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day); day.wait(8 * SECOND); x.finish(&mut day);
+    x.hook(&mut day, "SessionEnd", json!({"reason": "other"}));
+    day.wait(5 * MINUTE);
+    day.count_shown("closed", 0);
+    let now = day.clock.now_ms(); day.clock.set_wall(now - 3 * HOUR);
+    day.wait(5 * MINUTE);
+    // Without a hook only the rollout tells that it goes on.
+    x.started(&mut day);
+    day.wait(5 * SECOND);
+    day.see("opened again", Tool::Codex, "codex", "working");
+    x.complete(&mut day, Value::Null);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Codex, "codex", "your_turn"); day.counted("both turns", Tool::Codex, "turns", 2);
+    day.end();
+}

@@ -509,6 +509,10 @@ impl Collector {
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
         // durable log record must not be rejected behind the hook's fresh authority (review Q1).
         let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        // The hook of a limit names neither its window nor its end, the transcript does, and it is read moments later.
+        if i.view.state==S::Limited&&e.kind==E::LimitHit&&i.limit.as_ref().is_some_and(|l|l.resets_at.is_none())&&e.limit.as_ref().is_some_and(|l|l.resets_at.is_some()) {
+            i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;self.dirty=true;return Ok(self.emit(moments));
+        }
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }

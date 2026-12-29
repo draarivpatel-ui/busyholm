@@ -205,7 +205,9 @@ impl Dedup {
             EventKind::TurnInterrupted | EventKind::Error | EventKind::LimitHit => {
                 if matches!(ev.kind, EventKind::Error | EventKind::LimitHit) {
                     if let Some((k, src, t, generation)) = &st.last_terminal {
-                        if *generation == st.turn_generation && *k == ev.kind && *src != ev.source
+                        // The transcript's copy of a limit is the one that tells when it ends.
+                        let tells_end = ev.source == EventSource::Log && ev.limit.as_ref().is_some_and(|l| l.resets_at.is_some());
+                        if *generation == st.turn_generation && *k == ev.kind && *src != ev.source && !tells_end
                             && now.abs_diff(*t) <= UNKEYED_WINDOW_MS {
                             self.stats.turn_dupes += 1;
                             return false;

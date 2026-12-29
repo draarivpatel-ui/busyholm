@@ -507,6 +507,30 @@ fn a_restart_in_every_other_state() {
 }
 
 #[test]
+fn a_limit_that_is_over() {
+    let mut day = Day::new("limit");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    c.prompt(&mut day);
+    let resets = day.clock.now_ms() + 2 * HOUR;
+    let status = |day: &mut Day, used: u32, resets: u64| day.hook(Tool::Claude, json!({"session_id": "claude", "rate_limits": {"five_hour": {"used_percentage": used, "resets_at": resets / 1000}}}));
+    status(&mut day, 99, resets);
+    day.wait(8 * SECOND);
+    status(&mut day, 100, resets);
+    c.hook(&mut day, "StopFailure", json!({"error": "rate_limit"}));
+    c.line(&mut day, json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 429, "error": "rate_limit", "quotaLimits": {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets / 1000}, "message": {"id": "e", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "stop_sequence"}}));
+    c.register(&mut day, "idle");
+    day.wait(5 * SECOND);
+    day.see("the limit", Tool::Claude, "claude", "limited"); day.rings("the limit", "limit_hit", 1);
+    if day.core.snapshot().agents[0].limited_until != Some(resets / 1000 * 1000) { day.wrong.push("the time of the reset is not known".into()); }
+    day.wait(2 * HOUR + MINUTE);
+    // Another terminal of the same account is used: its status line says that the new window has begun.
+    status(&mut day, 1, resets + 5 * HOUR);
+    day.wait(5 * SECOND);
+    day.see("a new window has begun", Tool::Claude, "claude", "idle"); day.rings("a new window", "limit_reset", 1);
+    day.end();
+}
+
+#[test]
 fn eight_hours_of_sleep_in_the_middle_of_a_turn() {
     // The monotonic clock of macOS and Linux stands still while the computer sleeps, the one of Windows goes on.
     for windows in [false, true] {

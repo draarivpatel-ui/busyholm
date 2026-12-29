@@ -404,6 +404,52 @@ fn a_codex_helper_that_is_done_is_gone() {
     day.end();
 }
 
+#[test]
+fn a_restart_in_the_middle_of_a_long_command() {
+    for minutes_before in [1, 12] {
+        let mut day = Day::new("restart-working");
+        let mut c = Claude::open(&mut day, "claude", 10, START);
+        let mut x = Codex::open(&mut day, "codex");
+        day.wait(3 * SECOND);
+        c.prompt(&mut day); x.prompt(&mut day);
+        for _ in 0..minutes_before { day.wait(50 * SECOND); let t = c.tool(&mut day, "Read"); let u = x.tool(&mut day); day.wait(10 * SECOND); c.result(&mut day, "Read", &t); x.result(&mut day, &u); }
+        let t = c.tool(&mut day, "Bash"); let u = x.tool(&mut day);
+        day.wait(5 * SECOND);
+        day.quit_for(4 * SECOND);
+        for s in [5, 60, 120, 240] {
+            day.wait(s * SECOND);
+            for (tool, id) in [(Tool::Claude, "claude"), (Tool::Codex, "codex")] { day.see(&format!("turn of {minutes_before} min, {s} s more after the restart"), tool, id, "working"); }
+        }
+        c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+        day.wait(5 * SECOND);
+        c.finish(&mut day); x.finish(&mut day);
+        day.wait(5 * SECOND);
+        for (tool, id) in [(Tool::Claude, "claude"), (Tool::Codex, "codex")] { day.see("the end", tool, id, "your_turn"); day.counted("the end", tool, "turns", 1); }
+        day.rings("the end", "turn_end", 2);
+        day.end();
+    }
+}
+
+#[test]
+fn a_restart_during_a_command_of_a_quarter_of_an_hour() {
+    let mut day = Day::new("restart-silent");
+    let mut c = Claude::open(&mut day, "claude", 10, START); let mut x = Codex::open(&mut day, "codex");
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(6 * SECOND);
+    let t = c.tool(&mut day, "Bash"); let u = x.tool(&mut day);
+    day.wait(12 * MINUTE);
+    day.quit_for(4 * SECOND);
+    day.wait(3 * MINUTE);
+    c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+    day.wait(2 * SECOND);
+    day.see("the command is done", Tool::Claude, "claude", "working"); day.see("the command is done", Tool::Codex, "codex", "working");
+    day.wait(5 * SECOND);
+    c.finish(&mut day); x.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Claude, "claude", "your_turn"); day.see("the end", Tool::Codex, "codex", "your_turn"); day.rings("the end", "turn_end", 2);
+    day.end();
+}
+
 /// Longer than any tool usually takes, but a download, a training run or a big test suite does.
 #[test]
 fn a_command_of_forty_minutes_still_ends() {
@@ -455,6 +501,8 @@ fn a_restart_in_every_other_state() {
     all[0].allowed(&mut day);
     day.wait(3 * SECOND);
     day.see("answered in the terminal", Tool::Claude, "asks", "working");
+    day.wait(4 * MINUTE);
+    day.see("the allowed command runs", Tool::Claude, "asks", "working");
     day.end();
 }
 

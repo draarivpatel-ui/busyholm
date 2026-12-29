@@ -448,6 +448,8 @@ impl Collector {
         if new&&e.source==EventSource::Log&&self.ended.get(&e.instance).is_some_and(|(_,end)|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=*end)) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
+        // Not known and not ended: Busyholm was started in the middle of its turn.
+        let unseen=new&&!self.ended.contains_key(&e.instance);
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
@@ -485,7 +487,8 @@ impl Collector {
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}
         if e.kind==E::ProcessDown {i.alive=Some(false);i.gone_at=Some(mono);self.dirty=true;return Ok(self.emit(moments));}
         if e.source==EventSource::Registry {
-            if e.kind==E::TurnStart {i.registry_busy=true;}
+            // An answer is the change from waiting to busy.
+            if matches!(e.kind,E::TurnStart|E::Answered) {i.registry_busy=true;}
             if matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::SessionEnd) {i.registry_busy=false;}
         }
         // No hook says that an alert was answered (one comes when the allowed command ends) or that its turn was
@@ -607,7 +610,7 @@ impl Collector {
             }
             E::Answered|E::ToolEnd=> {
                 // An open turn moved to Unknown by a hooks disconnect (it may have been blocked) resumes on its result.
-                if i.view.state==S::Unknown&&i.turn_started.is_some() {i.state(S::Working,wall,mono,e.confidence);}
+                if i.view.state==S::Unknown&&(i.turn_started.is_some()||unseen&&e.source==EventSource::Hook) {i.turn_started.get_or_insert(mono);i.state(S::Working,wall,mono,e.confidence);}
                 if i.view.state==S::Working {i.view.activity=e.detail.as_ref().and_then(|d|d.activity).or(i.view.activity);}
             }
             E::TurnInterrupted if i.view.state==S::Limited=> {i.turn_started=None;i.codex_open=false;}
@@ -705,11 +708,21 @@ impl Collector {
             }
             let stale=wall.saturating_sub(at)>600000;
             i.alive=alive.contains(&e.instance).then_some(true);i.reveal_at=None;
-            if stale {i.state(if i.alive==Some(true){S::Idle}else{S::Unknown},wall,mono,Confidence::Inferred);continue;}
+            // The registry says what is true now, however long ago it changed, and Codex writes down every end of a turn.
+            // So the later lines of the same turn leave it open, and a long command after the restart is not its end.
+            let goes_on=matches!(e.kind,E::TurnStart|E::Heartbeat|E::ToolEnd|E::Answered);
+            let busy=goes_on&&(i.registry_busy||e.kind==E::TurnStart&&e.source==EventSource::Registry);
+            if stale {
+                i.state(if i.alive==Some(true){S::Idle}else{S::Unknown},wall,mono,Confidence::Inferred);
+                // Shown as before, but its next sign of life opens the turn again, and its end counts.
+                i.registry_busy=busy;
+                if goes_on&&(busy||e.agent==Tool::Codex) {if i.view.state==S::Idle {i.silent_turn=Some(mono);i.end_inferred=true;}else{i.turn_started=Some(mono);}}
+                continue;
+            }
             // A retry after a limit hit is not proof the limit ended (r1 M1).
             if i.view.state==S::Limited&&e.kind==E::TurnStart {i.turn_started=Some(mono);continue;}
             let state=match e.kind {E::TurnStart|E::Heartbeat|E::ToolEnd=>S::Working,E::TurnEnd|E::TurnInterrupted=>S::YourTurn,E::Error=>S::Error,E::LimitHit=>S::Limited,E::NeedsPermission|E::NeedsAnswer=>S::NeedsYou,E::SessionStart|E::ProcessUp=>S::Starting,E::Answered=>S::Working,E::SessionEnd|E::ProcessDown=>{self.remove(&e.instance);continue;},E::UsageSample=>unreachable!()};
-            i.state(state,wall,mono,e.confidence);i.registry_busy=e.kind==E::TurnStart&&e.source==EventSource::Registry;i.codex_open=e.agent==Tool::Codex&&e.kind==E::TurnStart;i.error_pending=state==S::Error;i.turn_started=(state==S::Working).then_some(mono);i.confirmed_at=wall;
+            i.state(state,wall,mono,e.confidence);i.registry_busy=busy;i.codex_open=e.agent==Tool::Codex&&goes_on;i.error_pending=state==S::Error;i.turn_started=(state==S::Working).then_some(mono);i.confirmed_at=wall;
             if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);}
             if state==S::Limited {i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;}
         }

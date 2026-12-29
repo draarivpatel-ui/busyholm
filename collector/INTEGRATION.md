@@ -14,21 +14,11 @@ service is started, what the shim may rely on, and what is still missing.
 
 ## 2. How the app core starts the service
 
-Today `app/src-tauri/src/collector_link.rs` (feature `collector`) builds a `NormalizedMapper` and calls
-`collector::run_service`. A `NormalizedMapper` expects a normalised AgentEvent, but the shim posts the allowlisted hook
-BODY, so with that wiring every real hook is answered 400 and (by the shim's design) nothing shows. WP-02 owns that file;
-the change is small:
-
-```rust
-// Cargo.toml of app/src-tauri: replace the optional `busyholm-collector` dependency by
-//   busyholm-sidecar = { path = "../../sidecar", optional = true }   (feature `collector` = ["dep:busyholm-sidecar"])
-// and keep `collector` for the types; or re-export what is needed from `sidecar`.
-let clock: Arc<dyn collector::Clock> = Arc::new(collector::SystemClock);
-let bus = collector::EventBus::bounded(4096);
-let sender = bus.sender();                       // use it for the stop flag (shutdown), for hooks status, for tests
-let roots = sidecar::Roots::from_environment();  // CLAUDE_CONFIG_DIR or ~/.claude; CODEX_HOME or ~/.codex, plus /sessions
-sidecar::run(self.data_dir.clone(), self.seed, &roots, clock, bus, |output| { /* forward as today */ })
-```
+`app/src-tauri/src/collector_link.rs` (feature `collector`) calls `sidecar::run_with_origins` with a `SystemClock`,
+an `EventBus` bounded at 4096 and `sidecar::Roots::from_environment()` (`CLAUDE_CONFIG_DIR` or `~/.claude`;
+`CODEX_HOME` or `~/.codex`, plus `/sessions`; the OpenCode data folder under `XDG_DATA_HOME` or the usual data home).
+The sender of the bus carries the stop flag, the installer's hooks status and the history import. `run_with_origins`
+is `sidecar::run` plus the lookup that remembers which app each accepted hook came from, in memory only.
 
 `sidecar::run` does, in order: create the data folder (0700), load or create the per-install salt, build the router from
 that salt (so ids from hooks, logs and the registry hash the same), start the receiver with the router as its mapper,
@@ -43,12 +33,12 @@ If you build your own router instead (for tests), use `collector::adapter_contex
 same, put the SAME `Arc<AdapterRouter>` in `ServiceConfig.router` and as the `mapper` argument of `run_service`.
 
 `router.registered()` lists the tools that have an adapter. A tool whose folder could not be opened is not registered
-and its hooks get 400. Known cause: both adapters refuse any symlink in the path (SPEC 5.6, no symlink following), so a
-`~/.codex` that is a symlink (dotfile managers do this) leaves Codex without an adapter. The app should show that tool
-as `unsupported`: the service now does this by itself (`Collector::set_adapters(router.registered())`).
+and its hooks get 400. Known cause: Claude and Codex refuse any symlink in the path (SPEC 5.6, no symlink following), so a
+`~/.codex` that is a symlink (dotfile managers do this) leaves Codex without an adapter. The app shows that tool as
+`unsupported`: the service does this by itself (`Collector::set_adapters(router.registered())`).
 
-Outputs (`CollectorOutput`): `Snapshot` (at most 4 per second), `Moment`, and `Ledger`. The ledger is now emitted at
-start and after every write, not only on quit (WP-02's proposal); the shell no longer has to wait for its 30 s poll of
+Outputs (`CollectorOutput`): `Snapshot` (at most 4 per second), `Moment`, and `Ledger`. The ledger is emitted at
+start and after every write, not only on quit; the shell does not have to wait for its 30 s poll of
 `ledger.json`, though it may keep it as a fallback.
 
 Stopping: send `Shutdown` through the bus (`sender.shutdown()`); the service writes both files, emits the final ledger,
@@ -125,9 +115,7 @@ Checked by reading all of it and by tests (`receiver_privacy.rs`, `receiver_hard
 
 ## 6. Still missing or open
 
-1. **App wiring** (WP-02): `collector_link.rs` still uses `NormalizedMapper` (section 2). Until it calls `sidecar::run`
-   no real hook is accepted by the app.
-2. **Process scanner** (review r1 H5, wired for Claude Code on macOS): `sidecar::claude_adapter` wraps the Claude adapter
+1. **Process scanner** (review r1 H5, wired for Claude Code on macOS): `sidecar::claude_adapter` wraps the Claude adapter
    with `collector-wp06`'s scanner. Before the adapter reads its registry it gets a fresh snapshot, taken every 5 s and
    whenever the registry folder's listing changed (so a session that registered after the last snapshot is never taken
    for a crash leftover), filtered to the pids this root's registry names. A registered session whose process is gone
@@ -136,25 +124,28 @@ Checked by reading all of it and by tests (`receiver_privacy.rs`, `receiver_hard
    on macOS). The pid and that start are read together, so a reused number does not keep a crashed session; a shift
    shaped like a time-zone change is still the same process, and when the date is written in another language only the
    time of day is compared. On Linux and Windows that format is unverified and a
-   mismatch would end every live session, so there no snapshot is supplied and processes count as alive, as before.
-   Codex has no session to process link: its waiting threads end when a Codex process was seen while they waited and
-   none is left (`sidecar/tests/gone_agents.rs`), so a killed Codex keeps its alert while another one runs. The scanner
-   costs about 0.15% of one core when it runs every 5 s (section 7); it is skipped while no Claude session is registered.
-3. **The Antigravity adapter** is not registered in `sidecar::build_router` (v0.1 slice is Claude, Codex and OpenCode).
-4. **Hooks status and coverage** (INT-1, done in the collector): coverage is derived inside the service, so nothing has to call
+   mismatch would end every live session, so there no snapshot is supplied for Claude and its processes count as alive,
+   as before. Codex has no session to process link: its waiting threads end when a Codex process was seen while they
+   waited and none is left (`sidecar/tests/gone_agents.rs`), so a killed Codex keeps its alert while another one runs.
+   A Codex at a limit is let go on the same evidence, with a look at most once a minute. OpenCode sessions end on the
+   same conservative evidence while one is active. The scanner costs about 0.15% of one core when it runs every 5 s
+   (section 7); for Claude it is skipped while no Claude session is registered.
+2. **The Antigravity adapter** is not registered in `sidecar::build_router` (v0.1 slice is Claude, Codex and OpenCode).
+3. **Hooks status and coverage** (INT-1, done in the collector): coverage is derived inside the service, so nothing has to call
    `set_coverage` any more. A hook event that arrives through the shim, receiver and router verifies its connector (and it
-   survives a restart); log or registry activity alone is `degraded`; a tool without an adapter is `unsupported`. What the app
-   should still do: call `sender.hooks(tool, status)` from the installer manifest at start (`Installed` or `PendingReview`;
-   it never ends a verification) and `sender.hooks(tool, Missing)` after a Disconnect (ends it at once). Rules and decay:
-   DECISIONS.md "INT-1". A tool whose folder is missing from the router is shown `unsupported` (was: silently absent).
-5. **Symlinked agent folders** disable that adapter silently (section 2).
-6. **Stale `runtime.json` after a crash** points at a dead port; a different local process of the same user that took the
+   survives a restart); log or registry activity alone is `degraded`; a tool without an adapter is `unsupported`. The app
+   calls `sender.hooks(tool, status)` from the installer manifest at start (`Installed` or `PendingReview`; it never ends
+   a verification) and after every applied connect or disconnect plan (`Missing` after a Disconnect ends it at once).
+   Rules and decay: DECISIONS.md "INT-1". A tool whose folder is missing from the router is shown `unsupported` (was:
+   silently absent).
+4. **Symlinked agent folders** disable that adapter silently (section 2).
+5. **Stale `runtime.json` after a crash** points at a dead port; a different local process of the same user that took the
    port would receive the path secret and token if a hook fired. Same-user loopback only, accepted for v0.1; the fix is to
    delete the file on crash recovery, which only the app core can do (it knows the collector died).
-7. **Receiver body timeouts**: tiny_http gives no read timeout. A test with 24 stalled authenticated clients shows other
+6. **Receiver body timeouts**: tiny_http gives no read timeout. A test with 24 stalled authenticated clients shows other
    requests are still served, so an external review lead about slow-body starvation was not reproduced; a hard per-request
    deadline would need a different server.
-8. Idle CPU and memory: see `collector/evidence/idle-*.json` and section 7.
+7. Idle CPU and memory: see `collector/evidence/idle-*.json` and section 7.
 
 ## 7. Idle CPU against SPEC 6.7 (collector alone, idle: at most 0.3% CPU, 30 MB, 10 wakeups a second)
 

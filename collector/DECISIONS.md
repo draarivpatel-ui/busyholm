@@ -40,7 +40,7 @@ the contract or commit another package's working changes.
 | 8 | pending restore fails when the clock moved back | Fixed (`a_clock_set_back_across_a_restart_still_restores_the_pending_alert`). |
 | 9 | a turn longer than 90 s loses its real end | Fixed (`a_long_silent_turn_still_counts_when_its_real_end_arrives_after_the_inferred_one`); a duplicate copy is not counted twice. |
 | 10 | lower-ranked source cannot clear a fresh hook alert | Rejected: a late log copy of an earlier event would then clear a live alert (pinned by a test); the answering hook events are not suppressed. |
-| 11 | a `needs_you` alert never expires without `process_down` | Rejected as a design choice: Revision 1 item 3 keeps alerts until answered or the process is gone. The real gap is that the process scanner is not wired (INTEGRATION.md section 6). |
+| 11 | a `needs_you` alert never expires without `process_down` | Rejected as a design choice: Revision 1 item 3 keeps alerts until answered or the process is gone. The process scanner is wired for Claude Code on macOS; Codex and OpenCode use the conservative absence checks in INTEGRATION.md section 6. |
 | 12 | interrupted request can be raised again by a late copy | Fixed (`an_interrupted_request_cannot_be_raised_again_by_a_late_copy`). |
 | 13 | limit without a reset time never clears | Fixed (`a_fresh_good_usage_sample_clears_a_limit_that_had_no_reset_time`). |
 | 14 | quick-answer counter violates Revision 1 item 6 | Rejected: the counter is an in-memory acceptance hook, never persisted, sent or rewarded (see the first decisions above). |
@@ -115,7 +115,7 @@ Each finding was reproduced by a failing test first (`collector/tests/fix_a_r1.r
   leaves the alert raised.
 - H7: corrupt `ledger.json` is replaced by the newest valid `backups/ledger-YYYY-MM-DD.json` and written back at once;
   one copy per local day, newest 14 kept. Only the ledger: `choices.json` and `settings.json` belong to the app core.
-- H5: process evidence for Claude Code on macOS only (see INTEGRATION.md section 6 item 2 for why not elsewhere). The
+- H5: process evidence for Claude Code on macOS only (see INTEGRATION.md section 6 item 1 for why not elsewhere). The
   snapshot is filtered to the pids the root's registry names, so foreign Claude processes never become residents.
 - H6: an event that carries a parent reconciles a parentless instance before the authority gate. Only none to some;
   the provisional turn id is dropped and the main-session count taken back. Working seconds accrued while the child

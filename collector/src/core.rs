@@ -37,6 +37,8 @@ struct Instance {
     end_inferred:bool,
     /// A tool started although the turn had ended.
     went_on:bool,
+    /// Its end is known, and only the failure it ended with brought it back.
+    over:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
     /// observation that is not newer than this cannot answer it (review r1 H3).
     alert_at:u64,
@@ -79,6 +81,8 @@ impl Instance {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
             else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
+        // Nobody can go on in a session that is over, so its limit is only news.
+        if self.view.state==S::Limited&&self.over&&!child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         deadlines.into_iter().min_by_key(|x|x.0)
     }
 }
@@ -131,8 +135,13 @@ pub struct Collector {
     /// Error or Limited state has faded to Idle. Kept apart from `completed`: a Stop-hook end of the
     /// same turn must not block the first real failure that supersedes it.
     failed:BTreeMap<(String,String,String),u64>,
-    /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
-    ended:BTreeMap<String,u64>,
+    /// Instances whose end is known (monotonic and wall time). A late event of a child must not put a finished parent
+    /// back as a placeholder, and neither must the last lines of its own log bring an instance back. True when it
+    /// ended with its failure shown.
+    ended:BTreeMap<String,(u64,u64,bool)>,
+    /// Instances that left the list only because they were silent, in the middle of a turn: when they left, when the
+    /// turn began and its id. The turn can still go on and end.
+    silent:BTreeMap<String,(u64,u64,Option<String>)>,
     resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
@@ -148,7 +157,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -170,8 +179,18 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
-        }); self.dirty=true; Ok(())
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
+        }); self.ended.remove(&e.instance); self.dirty=true;
+        if let Some((_,start,turn))=self.silent.remove(&e.instance) {
+            // A new turn or session starts afresh.
+            if !matches!(e.kind,E::TurnStart|E::SessionStart) {
+                // When another turn speaks, the silent one is over and only the start of this one was missed.
+                let i=self.instances.get_mut(&e.instance).unwrap();
+                let other=turn.is_some()&&i.view.turn_id.is_some()&&turn!=i.view.turn_id;
+                i.turn_started=Some(if other{mono}else{start});i.view.turn_id=i.view.turn_id.take().or(turn);
+            }
+        }
+        Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
     fn add_connector(&mut self,tool:Tool,root_id:&str)->bool {
@@ -357,8 +376,16 @@ impl Collector {
             let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
-        if ended {self.ended.insert(id.to_string(),self.clock.monotonic_ms());}
-        let above=self.instances.remove(id).and_then(|i|i.view.parent);
+        let gone=self.instances.remove(id);
+        if ended {
+            let failed=gone.as_ref().is_some_and(|i|matches!(i.view.state,S::Error|S::Limited));
+            self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms(),failed));
+        }
+        self.silent.remove(id);
+        if let Some((i,start)) = gone.as_ref().filter(|_|!ended).and_then(|i|i.turn_started.or(i.silent_turn).map(|start|(i,start))) {
+            self.silent.insert(id.to_string(),(self.clock.monotonic_ms(),start,i.view.turn_id.clone()));
+        }
+        let above=gone.and_then(|i|i.view.parent);
         for (child,explicit) in children {
             let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
             if explicit&&waits&&!all {self.instances.get_mut(&child).unwrap().view.parent=above.clone();}
@@ -379,8 +406,8 @@ impl Collector {
                 self.last_wall=start+(boundary-self.last_accounted);self.last_accounted=boundary;
             }
             if let Some((at,id,state))=due {
-                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let silent=if state==S::YourTurn {i.turn_started}else{i.silent_turn};let inferred=state==S::YourTurn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
-                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
+                if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let in_turn=i.view.state==S::Working&&state!=S::Unknown;let silent=if in_turn {i.turn_started}else{i.silent_turn};let inferred=in_turn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
+                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some()||i.over);self.remove_tree(&id,all,ended);}
             }else{break;}
         }
         self.last_accounted=now;self.last_wall=wall;
@@ -392,8 +419,10 @@ impl Collector {
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
-        self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
-        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
+        self.ended.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
+        self.silent.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
+        while self.silent.len()>4096 {let key=self.silent.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.silent.remove(&key);}
+        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -425,6 +454,19 @@ impl Collector {
             if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
         }
+        // The log is read up to a second after the hook that ended a session or a helper (a new file up to five seconds),
+        // and Codex writes the end of a turn after its Stop hook. Only a turn that began later brings the agent back, or
+        // the failure it ended with: often nothing but the log tells of that (`codex exec` at a limit is gone at once).
+        let late_failure=new&&e.source==EventSource::Log&&matches!(e.kind,E::Error|E::LimitHit)
+            &&self.ended.get(&e.instance).is_some_and(|(_,_,failed)|!failed)&&e.et.is_none_or(|at|wall.saturating_sub(at)<=600000)
+            &&!e.turn_id.as_ref().is_some_and(|t|self.failed.contains_key(&(e.root_id.clone(),e.instance.clone(),t.clone())));
+        // When the clock was set back since, the end was earlier by as much.
+        let ended_at=self.ended.get(&e.instance).map(|(t,end,_)|(*end).min(wall.saturating_sub(mono.saturating_sub(*t))));
+        if new&&e.source==EventSource::Log&&!late_failure&&ended_at.is_some_and(|end|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=end)) {
+            self.rejected+=1;return Ok(self.emit(Vec::new()));
+        }
+        // Not known and not ended: Busyholm was started in the middle of its turn.
+        let unseen=new&&!self.ended.contains_key(&e.instance);
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
@@ -459,16 +501,27 @@ impl Collector {
         let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
+        if late_failure {i.over=true;}else if matches!(e.kind,E::SessionStart|E::TurnStart|E::ProcessUp) {i.over=false;}
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}
         if e.kind==E::ProcessDown {i.alive=Some(false);i.gone_at=Some(mono);self.dirty=true;return Ok(self.emit(moments));}
         if e.source==EventSource::Registry {
-            if e.kind==E::TurnStart {i.registry_busy=true;}
+            // An answer is the change from waiting to busy.
+            if matches!(e.kind,E::TurnStart|E::Answered) {i.registry_busy=true;}
             if matches!(e.kind,E::TurnEnd|E::TurnInterrupted|E::SessionEnd) {i.registry_busy=false;}
         }
         // No hook says that an alert was answered (one comes when the allowed command ends) or that its turn was
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+        // A limit from before this resident came: an old session that goes on while the limit still holds. It was announced
+        // then, or the person saw it in the terminal, so it is shown and neither rings nor counts. Once a turn began, the
+        // answer to that tells.
+        if e.kind==E::LimitHit&&e.source==EventSource::Log&&e.et.is_some_and(|at|at<i.view.started_at&&wall.saturating_sub(at)>600000) {
+            if !matches!(i.view.state,S::Starting|S::Unknown)||i.turn_started.is_some() {self.rejected+=1;return Ok(self.emit(moments));}
+            i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;
+            if let Some(key)=turn_key {self.completed.insert(key.clone(),mono);self.failed.insert(key,mono);}
+            self.dirty=true;return Ok(self.emit(moments));
+        }
         // Codex reports the terminal failure in the rollout, even immediately after a prompt
         // hook. Only a matching turn may override fresh hooks. A copied older turn cannot,
         // and neither can it turn a quiet newer YourTurn or Idle into Error. The rejection applies in
@@ -483,7 +536,13 @@ impl Collector {
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
         // durable log record must not be rejected behind the hook's fresh authority (review Q1).
         let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
+        // The hook of a limit names neither its window nor its end, the transcript does, and it is read moments later.
+        if i.view.state==S::Limited&&e.kind==E::LimitHit&&i.limit.as_ref().is_some_and(|l|l.resets_at.is_none())&&e.limit.as_ref().is_some_and(|l|l.resets_at.is_some()) {
+            i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;self.dirty=true;return Ok(self.emit(moments));
+        }
+        // The hook that tells of a new Codex helper says nothing about its turn, which begins in the same moment.
+        let first_turn=e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::Starting;
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {
@@ -584,7 +643,7 @@ impl Collector {
             }
             E::Answered|E::ToolEnd=> {
                 // An open turn moved to Unknown by a hooks disconnect (it may have been blocked) resumes on its result.
-                if i.view.state==S::Unknown&&i.turn_started.is_some() {i.state(S::Working,wall,mono,e.confidence);}
+                if i.view.state==S::Unknown&&(i.turn_started.is_some()||unseen&&e.source==EventSource::Hook) {i.turn_started.get_or_insert(mono);i.state(S::Working,wall,mono,e.confidence);}
                 if i.view.state==S::Working {i.view.activity=e.detail.as_ref().and_then(|d|d.activity).or(i.view.activity);}
             }
             E::TurnInterrupted if i.view.state==S::Limited=> {i.turn_started=None;i.codex_open=false;}
@@ -682,11 +741,21 @@ impl Collector {
             }
             let stale=wall.saturating_sub(at)>600000;
             i.alive=alive.contains(&e.instance).then_some(true);i.reveal_at=None;
-            if stale {i.state(if i.alive==Some(true){S::Idle}else{S::Unknown},wall,mono,Confidence::Inferred);continue;}
+            // The registry says what is true now, however long ago it changed, and Codex writes down every end of a turn.
+            // So the later lines of the same turn leave it open, and a long command after the restart is not its end.
+            let goes_on=matches!(e.kind,E::TurnStart|E::Heartbeat|E::ToolEnd|E::Answered);
+            let busy=goes_on&&(i.registry_busy||e.kind==E::TurnStart&&e.source==EventSource::Registry);
+            if stale {
+                i.state(if i.alive==Some(true){S::Idle}else{S::Unknown},wall,mono,Confidence::Inferred);
+                // Shown as before, but its next sign of life opens the turn again, and its end counts.
+                i.registry_busy=busy;
+                if goes_on&&(busy||e.agent==Tool::Codex) {if i.view.state==S::Idle {i.silent_turn=Some(mono);i.end_inferred=true;}else{i.turn_started=Some(mono);}}
+                continue;
+            }
             // A retry after a limit hit is not proof the limit ended (r1 M1).
             if i.view.state==S::Limited&&e.kind==E::TurnStart {i.turn_started=Some(mono);continue;}
             let state=match e.kind {E::TurnStart|E::Heartbeat|E::ToolEnd=>S::Working,E::TurnEnd|E::TurnInterrupted=>S::YourTurn,E::Error=>S::Error,E::LimitHit=>S::Limited,E::NeedsPermission|E::NeedsAnswer=>S::NeedsYou,E::SessionStart|E::ProcessUp=>S::Starting,E::Answered=>S::Working,E::SessionEnd|E::ProcessDown=>{self.remove(&e.instance);continue;},E::UsageSample=>unreachable!()};
-            i.state(state,wall,mono,e.confidence);i.registry_busy=e.kind==E::TurnStart&&e.source==EventSource::Registry;i.codex_open=e.agent==Tool::Codex&&e.kind==E::TurnStart;i.error_pending=state==S::Error;i.turn_started=(state==S::Working).then_some(mono);i.confirmed_at=wall;
+            i.state(state,wall,mono,e.confidence);i.registry_busy=busy;i.codex_open=e.agent==Tool::Codex&&goes_on;i.error_pending=state==S::Error;i.turn_started=(state==S::Working).then_some(mono);i.confirmed_at=wall;
             if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);}
             if state==S::Limited {i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;}
         }

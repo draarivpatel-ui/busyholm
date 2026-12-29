@@ -56,11 +56,11 @@ removes `runtime.json` and returns. The stop travels outside the bounded data qu
 (review r1 H2: a stop lost to a full queue hung Quit): events queued before it are still processed, sends after it get
 `Closed`, and `shutdown()` itself only fails with `Closed` once the service has already ended. A panic or a kill is covered in section 4.
 
-## 3. The runtime-file contract (what the shim reads)
+## 3. The runtime-file contract (what the shim and the OpenCode plugin read)
 
 Path: `<app data folder>/runtime.json`. The folder is SPEC 6.8: `~/Library/Application Support/Busyholm`,
 `%APPDATA%\Busyholm`, `$XDG_DATA_HOME/busyholm` (else `~/.local/share/busyholm`); `BUSYHOLM_DATA_DIR` or
-`--data-dir` overrides it for tests. The installer passes the absolute path to the shim with `--runtime`.
+`--data-dir` overrides it for tests. The installer passes the absolute path to the shim with `--runtime`; for OpenCode it writes the same absolute path into its copy of `collector-wp06/plugin/busyholm.js`.
 
 ```json
 {"v":1,"port":53211,"secret":"<64 lowercase hex>","token":"<64 lowercase hex>"}
@@ -71,16 +71,17 @@ Path: `<app data folder>/runtime.json`. The folder is SPEC 6.8: `~/Library/Appli
   port nobody listens on. Removed on a clean exit. After a SIGKILL or crash it is left behind with a dead port: the
   shim then simply cannot connect and exits 0. The secret and token are per install (`receiver-keys.json`, 0600) and
   stay the same across restarts; only the port changes.
-* Request the shim must send: `POST /e/<secret>` to `127.0.0.1:<port>`, `Host: 127.0.0.1:<port>` exactly,
+* Request the shim or plugin must send: `POST /e/<secret>` to `127.0.0.1:<port>`, `Host: 127.0.0.1:<port>` exactly,
   `Content-Type: application/json` exactly (no charset parameter), `X-Busyholm-Token: <token>`, no `Origin` header, body at most
-  256 KiB, and exactly ONE `X-Busyholm-Agent: claude|codex|gemini|...` header. The body is the allowlisted hook JSON
-  (`collector-claude/SHIM_ALLOWLIST.md`, plus `turn_id`, `timestamp`, `host` for Codex).
+  256 KiB, and exactly ONE `X-Busyholm-Agent: claude|codex|gemini|opencode|...` header. The body is the allowlisted hook JSON
+  (`collector-claude/SHIM_ALLOWLIST.md`, plus `turn_id`, `timestamp`, `host` for Codex; the closed OpenCode wire shape in
+  `collector-wp06/README.md`).
 * Optional, from the macOS shim: `X-Busyholm-Parent: <process id>` and `X-Busyholm-App: <bundle identifier>`, which say where
   the agent runs. For an accepted hook they go to `ServiceConfig::origins` with the instance ids, before the events are queued
   and before the reply, while that process still runs. They never become part of an event, and nothing stores them.
 * Replies: 204 accepted; 400 unsupported agent, unmapped body, repeated agent header or adapter failure; 403 Origin, wrong
   Host or wrong token; 404 wrong path; 405 not POST; 413 too large; 415 wrong content type; 503 queue full. The shim ignores the
-  status and never retries.
+  status and never retries. The OpenCode plugin follows the same loopback contract and never follows a redirect.
 
 ## 4. Persistence
 

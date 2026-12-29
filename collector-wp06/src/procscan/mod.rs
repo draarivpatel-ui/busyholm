@@ -57,7 +57,7 @@ pub fn classify(p: &ProcInfo) -> Option<Match> {
     let path = p.path.as_deref().map(|s| s.replace('\\', "/").to_lowercase());
     let in_path = |needle: &str| path.as_deref().map_or(false, |s| s.contains(needle));
     let (tool, host) = match p.name.as_str() {
-        "opencode" => (Tool::Opencode, Host::Cli),
+        "opencode" | "opencode-cli" | "opencode-cli-dev" => (Tool::Opencode, Host::Cli),
         "agy" => (Tool::Antigravity, Host::Cli),
         "claude" => {
             if in_path("/claude-code/") && in_path(".app/contents/macos/claude") {

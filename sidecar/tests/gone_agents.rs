@@ -60,8 +60,8 @@ fn opencode(procs: Vec<ProcInfo>) -> World<sidecar::OpenCodeWithProcesses> {
     w.opencode_wire("session.created", "parent", json!({}));
     w.opencode_wire("session.busy", "parent", json!({}));
     w.opencode_wire("permission.asked", "parent", json!({"rid": sha256_hex("permission")}));
-    w.opencode_wire("session.created", "worker", json!({}));
-    w.opencode_wire("session.busy", "worker", json!({}));
+    w.opencode_wire("session.created", "worker", json!({"psid": sha256_hex("parent")}));
+    w.opencode_wire("session.busy", "worker", json!({"psid": sha256_hex("parent")}));
     w
 }
 
@@ -92,6 +92,22 @@ fn one_opencode_left_keeps_every_session() {
     *w.procs.0.lock().unwrap() = Ok(vec![process("opencode-cli", 8)]);
     assert_eq!(w.wait(20), 1, "one recognized copy remains, so nothing ends");
     assert_eq!(w.core.snapshot().agents.len(), 2);
+}
+
+#[test]
+fn an_opencode_seen_long_ago_does_not_end_a_later_session_under_an_unknown_name() {
+    let mut w = World::new(vec![process("opencode", 7)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.created", "first", json!({}));
+    w.opencode_wire("session.busy", "first", json!({}));
+    assert_eq!(w.wait(6), 0, "the first process was seen while its session was live");
+    w.opencode_wire("session.deleted", "first", json!({}));
+    assert!(w.core.snapshot().agents.is_empty());
+    for _ in 0..2 { w.clock.advance(3_600_000); w.wait(1); }
+    *w.procs.0.lock().unwrap() = Ok(vec![process("node", 9)]);
+    w.opencode_wire("session.created", "second", json!({}));
+    w.opencode_wire("session.busy", "second", json!({}));
+    w.opencode_wire("permission.asked", "second", json!({"rid": sha256_hex("permission-2")}));
+    assert_eq!(w.wait(30), 1, "an OpenCode seen long ago says nothing about the one that waits now");
 }
 
 #[test]

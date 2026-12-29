@@ -129,6 +129,19 @@ function learnParent(state, id, parent) {
   if (state.parents.size > SEEN_CAP * 2) state.parents.delete(state.parents.keys().next().value);
 }
 
+// Raw ids stay inside this process and only for the lifetime of the live session set. They are
+// needed once, if OpenCode unloads the plugin normally, to say which sessions are over.
+function rememberSession(state, id) {
+  if (!id) return;
+  state.sessions.delete(id);
+  state.sessions.add(id);
+  if (state.sessions.size > SEEN_CAP * 2) state.sessions.delete(state.sessions.values().next().value);
+}
+
+function forgetSession(state, id) {
+  if (id) state.sessions.delete(id);
+}
+
 // Reduce an OpenCode error object to the closed receiver classes. Only its type/name and
 // numeric status are read, never its message or response body.
 function errorClassOf(error) {
@@ -151,6 +164,8 @@ function errorClassOf(error) {
 function fromEvent(event, state) {
   if (!isObj(event) || typeof event.type !== "string") return null;
   const props = isObj(event.data) ? event.data : isObj(event.properties) ? event.properties : {};
+  const touched = sessionIdOf(props) ?? (isObj(props.form) ? str(props.form.sessionID) : null);
+  if (touched) rememberSession(state, touched);
   switch (event.type) {
     case "session.created": {
       const info = isObj(props.info) ? props.info : null;
@@ -166,6 +181,7 @@ function fromEvent(event, state) {
     }
     case "session.deleted": {
       const id = str(props.sessionID) ?? (isObj(props.info) ? str(props.info.id) : null);
+      forgetSession(state, id);
       return id ? wire("session.deleted", ids(state, id)) : null;
     }
     case "session.execution.started":
@@ -322,7 +338,16 @@ function startRuntime(options) {
   const runtimeFile = typeof opts.runtimeFile === "string" ? opts.runtimeFile : defaultRuntimeFile();
   const transport = typeof opts.transport === "function" ? opts.transport : (url, init) => fetch(url, init);
 
-  const state = { seenRequests: new Set(), tokensByMessage: new Map(), tokensBySession: new Map(), parents: new Map() };
+  const state = {
+    seenRequests: new Set(),
+    tokensByMessage: new Map(),
+    tokensBySession: new Map(),
+    parents: new Map(),
+    sessions: new Set(),
+    busyBySession: new Map(),
+  };
+  const turnMarks = new WeakMap();
+  const tasks = new Set();
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
@@ -383,15 +408,28 @@ function startRuntime(options) {
     while (pending.length > PENDING_CAP) pending.shift();
   }
 
+  // A finished-turn body is marked with the busy count of its session when it was first posted.
+  // If a newer busy of the same session has since been seen, resending that old finish would close
+  // the new turn. Only retried copies are dropped; first delivery attempts keep their ordering.
+  function staleRetriedFinish(body) {
+    if (!isObj(body) || body.type !== "session.idle" || typeof body.sid !== "string") return false;
+    const mark = turnMarks.get(body);
+    return typeof mark === "number" && (state.busyBySession.get(body.sid) ?? 0) > mark;
+  }
+
   function flush() {
     if (!runtime) return;
     const now = mono();
     const batch = pending.splice(0, pending.length);
-    for (const item of batch) if (now - item.at <= PENDING_MAX_AGE_MS) send(item.body, item.retried);
+    for (const item of batch) {
+      if (now - item.at > PENDING_MAX_AGE_MS) continue;
+      if (item.retried && staleRetriedFinish(item.body)) continue;
+      send(item.body, item.retried);
+    }
   }
 
   function requeue(body, retried, delay) {
-    if (retried || NO_RETRY.has(body.type)) return;
+    if (retried || NO_RETRY.has(body.type) || staleRetriedFinish(body)) return;
     enqueue(body, true);
     scheduleRetry(delay);
   }
@@ -440,13 +478,24 @@ function startRuntime(options) {
       failed();
       return;
     }
-    Promise.resolve(pendingResponse).then(handle, () => { free(); failed(); });
+    const task = Promise.resolve(pendingResponse).then(handle, () => { free(); failed(); }).catch(() => {});
+    tasks.add(task);
+    void task.finally(() => tasks.delete(task));
   }
 
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
   function post(body) {
     try {
       if (!body) return;
+      if (typeof body.sid === "string") {
+        if (body.type === "session.busy") {
+          const next = (state.busyBySession.get(body.sid) ?? 0) + 1;
+          state.busyBySession.delete(body.sid);
+          state.busyBySession.set(body.sid, next);
+          if (state.busyBySession.size > SEEN_CAP) state.busyBySession.delete(state.busyBySession.keys().next().value);
+        }
+        turnMarks.set(body, state.busyBySession.get(body.sid) ?? 0);
+      }
       if (runtime && mono() - runtimeAt > RUNTIME_TTL_MS && !refreshing) void refresh();
       if (runtime) {
         send(body, false);
@@ -460,11 +509,27 @@ function startRuntime(options) {
     }
   }
 
+  // Wait only for POSTs already attempted, never for retry backlog, and never past the small
+  // bound. OpenCode awaits plugin cleanup; a loopback receiver answers in milliseconds when it
+  // is there, while an absent or hung one is not helped by waiting longer.
+  async function settle(timeoutMs = 100) {
+    const deadline = mono() + timeoutMs;
+    while (tasks.size > 0) {
+      const left = deadline - mono();
+      if (left <= 0) return false;
+      await Promise.race([
+        Promise.allSettled([...tasks]),
+        new Promise((resolve) => setTimeout(resolve, Math.min(10, left))),
+      ]);
+    }
+    return true;
+  }
+
   // Start one bounded read in the background. Events that arrive before it finishes are held
   // in the small pending queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state };
+  return { post, state, settle };
 }
 
 // OpenCode 2.6.7 event names this plugin uses. This list is deliberately exact: names that
@@ -549,7 +614,7 @@ async function setup(ctx) {
     }
   }
 
-  return () => {
+  return async () => {
     closed = true;
     try { controller?.abort(); } catch { /* already stopped */ }
     for (const registration of registrations) {
@@ -559,6 +624,18 @@ async function setup(ctx) {
       } catch {
         // swallow
       }
+    }
+    try {
+      // OpenCode 2 awaits this cleanup when the plugin is unloaded. Sessions are long-lived in
+      // OpenCode, so shutdown itself produces no session.deleted bus event. Say it here; the
+      // POSTs are fire-and-forget except for a bounded 100 ms settle, and a kill remains covered
+      // by the sidecar's process evidence.
+      const ending = [...runtime.state.sessions].map((id) => wire("session.deleted", ids(runtime.state, id)));
+      runtime.state.sessions.clear();
+      for (const body of ending) runtime.post(body);
+      await runtime.settle(100);
+    } catch {
+      // swallow
     }
   };
 }

@@ -175,6 +175,76 @@ impl Adapter for CodexWithProcesses {
     }
 }
 
+/// The OpenCode adapter plus the process scanner. OpenCode sessions survive in its database after a turn,
+/// so the adapter watches every live session rather than only an unanswered alert. The evidence rule is the
+/// same conservative one as Codex: scan only while a session exists, believe absence only after a recognized
+/// OpenCode process was seen during that live-session period, require two missing scans, and never treat a
+/// failed scan as evidence.
+pub struct OpenCodeWithProcesses {
+    inner: OpenCodeAdapter,
+    source: Option<Box<dyn ProcessSource>>,
+    scanned_at: Option<u64>,
+    seen: bool,
+    missing: u8,
+}
+
+pub fn opencode_adapter(inner: OpenCodeAdapter, source: Option<Box<dyn ProcessSource>>) -> OpenCodeWithProcesses {
+    OpenCodeWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0 }
+}
+
+impl OpenCodeWithProcesses {
+    /// True when every recognized OpenCode process is gone: two scans in a row without one.
+    fn gone(&mut self, ctx: &AdapterContext) -> bool {
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.active() {
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+            return false;
+        }
+        let now = ctx.clock.monotonic_ms();
+        if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
+        self.scanned_at = Some(now);
+        let Ok(procs) = source.snapshot() else { return false };
+        if procs.iter().any(|p| classify(p).is_some_and(|m| m.tool == Tool::Opencode)) {
+            self.seen = true;
+            self.missing = 0;
+        } else if self.seen {
+            self.missing += 1;
+        }
+        self.missing >= 2
+    }
+}
+
+impl Adapter for OpenCodeWithProcesses {
+    fn tool(&self) -> Tool { Tool::Opencode }
+    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        if !self.inner.active() {
+            // A session set that ended since the last scan says nothing about the next server,
+            // which may run under a name the scanner does not know.
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+        }
+        self.inner.map_hook(body, ctx)
+    }
+    fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
+    fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        let mut events = self.inner.poll(ctx)?;
+        if self.gone(ctx) {
+            self.missing = 0;
+            events.extend(self.inner.all_gone(ctx));
+        }
+        Ok(events)
+    }
+}
+
+/// The process scanner itself is cross-platform and OpenCode does not depend on Claude's `procStart`
+/// text format. On an unsupported OS its snapshot simply fails, which is never evidence of a death.
+pub fn opencode_process_source() -> Option<Box<dyn ProcessSource>> {
+    Some(collector_wp06::procscan::system_source())
+}
+
 /// The OS process list, where Claude Code's registry `procStart` format is verified to match ours: macOS
 /// (`ps -o lstart`, checked by `h5_lstart_matches_ps_for_this_process`). Elsewhere the format is unverified and a
 /// mismatch would end every live session, so no snapshot is supplied and processes count as alive (as before).
@@ -226,7 +296,7 @@ pub fn build_router(ctx: collector::AdapterContext, roots: &Roots) -> AdapterRou
         }
     }
     if let Some(root) = &roots.opencode {
-        let _ = router.register(Box::new(OpenCodeAdapter::new(root.to_string_lossy().into_owned())));
+        let _ = router.register(Box::new(opencode_adapter(OpenCodeAdapter::new(root.to_string_lossy().into_owned()), opencode_process_source())));
     }
     router
 }

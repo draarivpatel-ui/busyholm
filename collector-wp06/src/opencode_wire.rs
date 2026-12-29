@@ -11,6 +11,7 @@ use busyholm_contracts::{
     AgentEvent,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 use crate::build::{detail, Builder};
 use crate::ident::Identity;
@@ -147,10 +148,26 @@ pub fn map_wire(body: &[u8], ids: &dyn Identity, now_ms: u64, root: &str) -> Res
     Ok(vec![ev])
 }
 
+/// The session identity already present in normalized events. No raw OpenCode id is kept here.
+#[derive(Clone)]
+struct LiveSession {
+    instance: String,
+    parent: Option<String>,
+    root_id: String,
+    session_id: Option<String>,
+    host: Host,
+}
+
 /// OpenCode as a collector adapter: plugin bodies through `map_hook`, SQLite poll through
 /// `poll` and `rebuild` (when the `opencode-poll` feature is on and a database is configured).
+///
+/// OpenCode sessions are long-lived objects: closing the terminal or server does not emit
+/// `session.deleted`. The adapter therefore remembers the normalized identities of sessions
+/// its plugin events showed as live. The sidecar uses that list only as scan gating and as
+/// the list to close when positive process evidence says every recognized OpenCode is gone.
 pub struct OpenCodeAdapter {
     root: String,
+    sessions: BTreeMap<String, LiveSession>,
     #[cfg(feature = "opencode-poll")]
     poller: Option<crate::opencode_poll::OpenCodePoller>,
 }
@@ -160,6 +177,7 @@ impl OpenCodeAdapter {
     pub fn new(root: String) -> Self {
         Self {
             root,
+            sessions: BTreeMap::new(),
             #[cfg(feature = "opencode-poll")]
             poller: None,
         }
@@ -167,7 +185,69 @@ impl OpenCodeAdapter {
     /// Plugin events plus the read-only database poll.
     #[cfg(feature = "opencode-poll")]
     pub fn with_poller(poller: crate::opencode_poll::OpenCodePoller) -> Self {
-        Self { root: poller.root().to_string(), poller: Some(poller) }
+        Self { root: poller.root().to_string(), sessions: BTreeMap::new(), poller: Some(poller) }
+    }
+
+    /// True while any session the plugin showed is still live. This includes working and
+    /// waiting sessions and idle residents; OpenCode does not delete a session when its turn ends.
+    pub fn active(&self) -> bool {
+        !self.sessions.is_empty()
+    }
+
+    fn observe(&mut self, events: &[AgentEvent]) {
+        for e in events {
+            if e.kind == EventKind::SessionEnd {
+                self.sessions.remove(&e.instance);
+                continue;
+            }
+            if e.session_id.is_none() {
+                continue;
+            }
+            if !self.sessions.contains_key(&e.instance) && self.sessions.len() >= 256 {
+                // Bounded memory under a long-running receiver. Losing one identity at this
+                // extreme is safe: absence of a process is never evidence for a session the
+                // adapter did not remember.
+                let first = self.sessions.keys().next().cloned();
+                if let Some(first) = first { self.sessions.remove(&first); }
+            }
+            self.sessions.insert(e.instance.clone(), LiveSession {
+                instance: e.instance.clone(),
+                parent: e.parent.clone(),
+                root_id: e.root_id.clone(),
+                session_id: e.session_id.clone(),
+                host: e.host,
+            });
+        }
+    }
+
+    /// End every live session because process evidence says no recognized OpenCode remains.
+    /// Parent rows go first, as for Codex; the collector's tree removal then closes children too.
+    pub fn all_gone(&mut self, ctx: &AdapterContext) -> Vec<AgentEvent> {
+        let mut sessions: Vec<LiveSession> = self.sessions.values().cloned().collect();
+        sessions.sort_by_key(|s| (s.parent.is_some(), s.instance.clone()));
+        self.sessions.clear();
+        let now = ctx.now_ms();
+        sessions.into_iter().map(|s| AgentEvent {
+            v: Default::default(),
+            agent: Tool::Opencode,
+            instance: s.instance,
+            parent: s.parent,
+            root_id: s.root_id,
+            account_id: None,
+            session_id: s.session_id,
+            turn_id: None,
+            request_id: None,
+            host: s.host,
+            kind: EventKind::SessionEnd,
+            source: EventSource::Process,
+            confidence: Confidence::Exact,
+            t: now,
+            et: None,
+            detail: Some(EventDetail { end_reason: Some(EndReason::ProcessGone), ..detail() }),
+            usage: None,
+            limit: None,
+            tokens_delta: None,
+        }).collect()
     }
 }
 
@@ -176,20 +256,26 @@ impl Adapter for OpenCodeAdapter {
         Tool::Opencode
     }
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
-        map_wire(body, ctx, ctx.now_ms(), &self.root)
+        let events = map_wire(body, ctx, ctx.now_ms(), &self.root)?;
+        self.observe(&events);
+        Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
     fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
-        match self.poller.as_mut() {
-            Some(p) => p.rebuild_at(ctx, ctx.now_ms()),
-            None => Ok(Vec::new()),
-        }
+        let events = match self.poller.as_mut() {
+            Some(p) => p.rebuild_at(ctx, ctx.now_ms())?,
+            None => Vec::new(),
+        };
+        self.observe(&events);
+        Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
     fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
-        match self.poller.as_mut() {
-            Some(p) => p.poll_at(ctx, ctx.now_ms()),
-            None => Ok(Vec::new()),
-        }
+        let events = match self.poller.as_mut() {
+            Some(p) => p.poll_at(ctx, ctx.now_ms())?,
+            None => Vec::new(),
+        };
+        self.observe(&events);
+        Ok(events)
     }
 }

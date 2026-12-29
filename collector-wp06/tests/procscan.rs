@@ -29,7 +29,11 @@ fn classification_by_name_and_path_with_the_documented_exclusions() {
     let cases: Vec<(ProcInfo, Option<Match>)> = vec![
         (p(1, T0, "opencode", "/Users/u/.opencode/bin/opencode"), m(Tool::Opencode, Host::Cli)),
         (p(1, T0, "opencode.exe", r"C:\Users\u\.opencode\bin\opencode.exe"), m(Tool::Opencode, Host::Cli)),
+        (p(1, T0, "opencode-cli", "/opt/opencode-desktop/opencode-cli"), m(Tool::Opencode, Host::Cli)),
+        (p(1, T0, "opencode-cli-dev", "/opt/opencode-desktop/opencode-cli-dev"), m(Tool::Opencode, Host::Cli)),
         (p(1, T0, "opencode-notifier", "/x/opencode-notifier"), None),
+        (p(1, T0, "opencode-desktop", "/opt/opencode-desktop/opencode-desktop"), None),
+        (p(1, T0, "opencode-browser-engine", "/opt/opencode-desktop/opencode-browser-engine"), None),
         (p(2, T0, "agy", "/Users/u/.local/bin/agy"), m(Tool::Antigravity, Host::Cli)),
         (p(2, T0, "agy.exe", r"C:\Users\u\AppData\Local\agy\agy.exe"), m(Tool::Antigravity, Host::Cli)),
         (p(2, T0, "language_server", "/Applications/Antigravity.app/Contents/Resources/bin/language_server"), None),

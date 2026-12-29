@@ -588,6 +588,7 @@ try {
 } finally {
   eventsStopped = true;
   eventController.abort();
+  const processEvidence = linuxProcessEvidence();
   child.kill("SIGTERM");
   await Promise.race([eventRecorder.catch(() => undefined), sleep(1000)]);
   const exited = await Promise.race([
@@ -606,7 +607,7 @@ try {
     llmRequests,
     postTypes: posts.map((p) => p.body?.type),
     eventTypes: events.map((e) => e.type),
-    processEvidence: linuxProcessEvidence(),
+    processEvidence,
     failure: failure ? String(failure.message ?? failure) : null,
   };
   const summary = writeOut("summary.json", evidence);

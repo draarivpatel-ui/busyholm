@@ -21,6 +21,30 @@ fn new_codex_turn(v: &Value, previous: usize) -> bool {
     })
 }
 
+/// Receives one output while monotonic time moves in small steps. File notices can arrive after a woken poll, so
+/// the wake gap must be able to pass while the test waits. The clock stops short of the periodic poll: without a file
+/// notice there is still no poll that could hide a missing wake.
+fn recv_before_poll(rx: &mpsc::Receiver<(Instant, Value)>, clock: &FakeClock, poll_floor: u64, round: u32) -> (Instant, Value) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let mono = clock.monotonic_ms();
+        assert!(mono.saturating_sub(poll_floor) < POLL_MS, "the periodic poll became due before the snapshot in round {round}");
+        let latest_before_poll = poll_floor.saturating_add(POLL_MS).saturating_sub(25);
+        let can_advance = mono < latest_before_poll;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            panic!("the file notice wakes the service before the one-second poll in round {round}: timed out waiting on channel");
+        }
+        match rx.recv_timeout(Duration::from_millis(10).min(left)) {
+            Ok(received) => return received,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if can_advance { clock.advance(1); }
+            },
+            Err(mpsc::RecvTimeoutError::Disconnected) => panic!("the sidecar stopped before the snapshot in round {round}"),
+        }
+    }
+}
+
 #[test]
 fn m5_a_new_codex_rollout_wakes_before_the_next_poll() {
     let base = std::env::temp_dir().canonicalize().unwrap().join(format!("bh-fixa-m5-{}", std::process::id()));
@@ -59,16 +83,14 @@ fn m5_a_new_codex_rollout_wakes_before_the_next_poll() {
         // Release a notice that arrived before the write finished through the 25 ms wake gap, without reaching the poll.
         clock.advance(30);
         let (seen, turn_seen) = loop {
-            let (at, v) = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|error| panic!("the file notice wakes the service before the one-second poll in round {n}: {error}"));
-            assert!(clock.monotonic_ms().saturating_sub(poll_floor) < POLL_MS, "the periodic poll became due before the snapshot");
+            let (at, v) = recv_before_poll(&rx, &clock, poll_floor, n);
             if v["type"] == "snapshot" && codex_agents(&v) > previous { break (at, new_codex_turn(&v, previous)); }
         };
         if !turn_seen {
             // The session and turn records can need different snapshots. Do not carry a pending turn into the next round.
             clock.advance(250);
             loop {
-                let (_, v) = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|error| panic!("the file notice wakes the service before the one-second poll in round {n}: {error}"));
-                assert!(clock.monotonic_ms().saturating_sub(poll_floor) < POLL_MS, "the periodic poll became due before the turn snapshot");
+                let (_, v) = recv_before_poll(&rx, &clock, poll_floor, n);
                 if new_codex_turn(&v, previous) { break; }
             }
         }

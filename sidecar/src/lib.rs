@@ -1,7 +1,7 @@
 //! The live collector: the WP-03 service wired to the real adapters.
 //!
 //! `collector` (WP-03) cannot depend on the adapters (they depend on it), so this crate is where the
-//! `AdapterRouter` is assembled: Claude Code (WP-04) and Codex (WP-05). The shim POSTs the allowlisted hook
+//! `AdapterRouter` is assembled: Claude Code (WP-04), Codex (WP-05) and OpenCode (WP-06). The shim or plugin POSTs the allowlisted hook
 //! body with `X-Busyholm-Agent`; the router sends it to that adapter's `map_hook`. The same router is
 //! rebuilt from at start and polled by the service loop, so registry, transcript, rollout and process
 //! signals flow into the same state machine as the hooks.
@@ -10,7 +10,7 @@ use collector::contracts::{common::Tool, AgentEvent};
 use collector_claude::adapter::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_codex::CodexAdapter;
-use collector_wp06::{procscan::classify, ProcessSource};
+use collector_wp06::{paths::opencode_data_dir, procscan::classify, OpenCodeAdapter, ProcessSource};
 pub mod history;
 
 use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
@@ -202,6 +202,76 @@ impl Adapter for CodexWithProcesses {
     }
 }
 
+/// The OpenCode adapter plus the process scanner. OpenCode sessions survive in its database after a turn,
+/// so the adapter watches every live session rather than only an unanswered alert. The evidence rule is the
+/// same conservative one as Codex: scan only while a session exists, believe absence only after a recognized
+/// OpenCode process was seen during that live-session period, require two missing scans, and never treat a
+/// failed scan as evidence.
+pub struct OpenCodeWithProcesses {
+    inner: OpenCodeAdapter,
+    source: Option<Box<dyn ProcessSource>>,
+    scanned_at: Option<u64>,
+    seen: bool,
+    missing: u8,
+}
+
+pub fn opencode_adapter(inner: OpenCodeAdapter, source: Option<Box<dyn ProcessSource>>) -> OpenCodeWithProcesses {
+    OpenCodeWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0 }
+}
+
+impl OpenCodeWithProcesses {
+    /// True when every recognized OpenCode process is gone: two scans in a row without one.
+    fn gone(&mut self, ctx: &AdapterContext) -> bool {
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.active() {
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+            return false;
+        }
+        let now = ctx.clock.monotonic_ms();
+        if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
+        self.scanned_at = Some(now);
+        let Ok(procs) = source.snapshot() else { return false };
+        if procs.iter().any(|p| classify(p).is_some_and(|m| m.tool == Tool::Opencode)) {
+            self.seen = true;
+            self.missing = 0;
+        } else if self.seen {
+            self.missing += 1;
+        }
+        self.missing >= 2
+    }
+}
+
+impl Adapter for OpenCodeWithProcesses {
+    fn tool(&self) -> Tool { Tool::Opencode }
+    fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        if !self.inner.active() {
+            // A session set that ended since the last scan says nothing about the next server,
+            // which may run under a name the scanner does not know.
+            self.scanned_at = None;
+            self.seen = false;
+            self.missing = 0;
+        }
+        self.inner.map_hook(body, ctx)
+    }
+    fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
+    fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
+        let mut events = self.inner.poll(ctx)?;
+        if self.gone(ctx) {
+            self.missing = 0;
+            events.extend(self.inner.all_gone(ctx));
+        }
+        Ok(events)
+    }
+}
+
+/// The process scanner itself is cross-platform and OpenCode does not depend on Claude's `procStart`
+/// text format. On an unsupported OS its snapshot simply fails, which is never evidence of a death.
+pub fn opencode_process_source() -> Option<Box<dyn ProcessSource>> {
+    Some(collector_wp06::procscan::system_source())
+}
+
 /// The OS process list, where Claude Code's registry `procStart` format is verified to match ours: macOS
 /// (`ps -o lstart`, checked by `h5_lstart_matches_ps_for_this_process`). Elsewhere the format is unverified and a
 /// mismatch would end every live session, so no snapshot is supplied and processes count as alive (as before).
@@ -215,6 +285,9 @@ pub struct Roots {
     pub claude: Option<PathBuf>,
     /// The Codex SESSIONS folder (`<CODEX_HOME or ~/.codex>/sessions`), not the Codex home itself.
     pub codex_sessions: Option<PathBuf>,
+    /// The OpenCode DATA folder (`$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`). It is the connector
+    /// identity only: OpenCode 2 support is hook/plugin based and never reads the database.
+    pub opencode: Option<PathBuf>,
 }
 
 impl Roots {
@@ -227,9 +300,10 @@ impl Roots {
     pub fn from_env_with(get: &dyn Fn(&str) -> Option<String>) -> Roots {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
         let claude = home.as_deref().map(|h| ClaudeConfig::resolve(h, get("CLAUDE_CONFIG_DIR").as_deref()).root);
+        let opencode = home.as_deref().map(|h| opencode_data_dir(h, get("XDG_DATA_HOME").as_deref()));
         let codex_home = get("CODEX_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".codex")));
-        Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")) }
+        Roots { claude, codex_sessions: codex_home.map(|h| h.join("sessions")), opencode }
     }
 }
 
@@ -247,6 +321,9 @@ pub fn build_router(ctx: collector::AdapterContext, roots: &Roots) -> AdapterRou
         if let Ok(adapter) = CodexAdapter::watch_or_wait(root) {
             let _ = router.register(Box::new(codex_adapter(adapter, system_process_source())));
         }
+    }
+    if let Some(root) = &roots.opencode {
+        let _ = router.register(Box::new(opencode_adapter(OpenCodeAdapter::new(root.to_string_lossy().into_owned()), opencode_process_source())));
     }
     router
 }

@@ -86,8 +86,8 @@ tab, and click **Open Anyway**. That button appears for about an hour after you 
 When Busyholm opens for the first time it shows a short setup:
 
 1. It explains what it reads and what it never keeps.
-2. You choose what to connect: Claude Code, Codex, and (optionally) the Claude Code status line for the usage sky.
-3. It shows you the exact changes it will make to those tools' settings files. Nothing changes until you confirm.
+2. You choose what to connect: Claude Code, Codex, the optional OpenCode plugin, and the Claude Code status line for the usage sky.
+3. It shows you the exact changes it will make to those tools' settings or plugin files. Nothing changes until you confirm.
 4. If you connected Codex, Codex asks you once to approve the new hooks (with `/hooks` in Codex).
 5. It asks whether to start from your past activity. This is optional, and off until you tick it: Busyholm then reads the
    Claude Code and Codex logs of the last 30 days on your Mac once and keeps only counts, never the text.
@@ -112,7 +112,7 @@ was edited or came back with an older settings file. A hook whose command was ed
 
 ## Removing Busyholm
 
-1. Open Busyholm's Settings and choose **Delete everything**. It disconnects Busyholm from Claude Code and Codex,
+1. Open Busyholm's Settings and choose **Delete everything**. It disconnects Busyholm from Claude Code, Codex and OpenCode,
    turns off Open at login, removes Busyholm's own files and closes the app. If a status line or a hook of Busyholm was
    edited, it stops before it changes anything and says what to do. Do that, then choose it again.
 2. Drag Busyholm from Applications to the Trash.

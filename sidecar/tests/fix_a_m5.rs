@@ -51,7 +51,7 @@ fn m5_a_new_codex_rollout_wakes_before_the_next_poll() {
     let _ = std::fs::remove_dir_all(&base);
     let day = base.join("codex/sessions/2026/10/12");
     std::fs::create_dir_all(&day).unwrap();
-    let roots = Roots { claude: None, codex_sessions: Some(base.join("codex/sessions")) };
+    let roots = Roots { claude: None, codex_sessions: Some(base.join("codex/sessions")), opencode: None };
     let clock = Arc::new(FakeClock::new(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64));
     let service_clock: Arc<dyn Clock> = clock.clone();
     let data = base.join("data");

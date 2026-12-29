@@ -1,0 +1,15 @@
+{
+  "type": "session.usage.updated",
+  "data": {
+    "sessionID": "bca1a700-0000-4000-8000-00000000007f",
+    "tokens": {
+      "input": 10,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    }
+  }
+}

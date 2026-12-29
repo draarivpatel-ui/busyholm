@@ -38,10 +38,9 @@ pub enum Part {
     OpencodePlugin,
 }
 
-/// Whether the v0.1 slice offers the OpenCode plugin (review r1 M6). It does not: the live collector router
-/// registers only the Claude and Codex adapters, so every OpenCode POST would be rejected and no session
-/// would ever appear. The plugin and installer code stay; flip this when an OpenCode adapter is registered.
-pub const OPENCODE_IN_V01: bool = false;
+/// Whether this version offers the OpenCode plugin. The OpenCode adapter is registered by the live collector
+/// and the plugin is proven against OpenCode 2, so the part is offered like Claude Code and Codex.
+pub const OPENCODE_IN_V01: bool = true;
 const OPENCODE_UNAVAILABLE: &str = "OpenCode is not supported in this version yet.";
 
 const ALL_PARTS: [Part; 4] = [Part::ClaudeHooks, Part::ClaudeStatusline, Part::CodexHooks, Part::OpencodePlugin];
@@ -125,7 +124,7 @@ pub struct Connector {
     last_token: u64,
     /// INT-2: where to tell the collector which tools have our hook entries installed.
     hooks: Option<HooksLink>,
-    /// False in the shipping app while [`OPENCODE_IN_V01`] is false: the OpenCode part is shown as unavailable.
+    /// False in a shipping configuration where [`OPENCODE_IN_V01`] is false: the OpenCode part is shown as unavailable.
     opencode_offered: bool,
 }
 

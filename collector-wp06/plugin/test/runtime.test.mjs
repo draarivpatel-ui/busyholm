@@ -67,9 +67,11 @@ test("M7: the hooks do not read the runtime file themselves (events after the in
   const { runtimeFile } = setup();
   const posts = [];
   const hooks = await start({ runtimeFile, transport: (u) => { posts.push(u); return Promise.resolve({ ok: true, status: 204 }); } });
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => posts.length === 1), "the background initial load posted the first event");
   writeFileSync(runtimeFile, "{not json");
   await hooks.event({ event: IDLE() });
-  assert.equal(posts.length, 1, "posted at once from the cached runtime, with no file read in the hook");
+  assert.ok(await waitFor(() => posts.length === 2), "posted at once from the cached runtime, with no file read in the hook");
 });
 
 test("M9: every POST refuses redirects so event data cannot leave loopback", async () => {
@@ -77,15 +79,32 @@ test("M9: every POST refuses redirects so event data cannot leave loopback", asy
   const inits = [];
   const hooks = await start({ runtimeFile, transport: (u, i) => { inits.push(i); return Promise.resolve({ ok: true, status: 204 }); } });
   await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => inits.length === 1), "the background initial load posted the first event");
   assert.equal(inits[0].redirect, "error");
 });
 
 test("M8: a rejected (404) response drops the cached runtime, so a restarted app is found at once", async () => {
   const { runtimeFile } = setup(48123);
   const urls = [];
-  const hooks = await start({ runtimeFile, transport: (u) => { urls.push(u); return Promise.resolve(urls.length === 1 ? { ok: false, status: 404 } : { ok: true, status: 204 }); } });
+  let reject = false;
+  const hooks = await start({
+    runtimeFile,
+    transport: (u) => {
+      urls.push(u);
+      if (reject) {
+        reject = false;
+        return Promise.resolve({ ok: false, status: 404 });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    },
+  });
   await hooks.event({ event: IDLE() });
-  await sleep(20);
+  assert.ok(await waitFor(() => urls.length === 1), "the background initial load posted the warmup event");
+  urls.length = 0;
+  reject = true;
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => urls.length === 1), "the first event reached the old receiver");
+  await sleep(10);
   writeFileSync(runtimeFile, runtimeJson(49000, "newsecret_0123456789"));
   await hooks.event({ event: IDLE() });
   assert.ok(await waitFor(() => urls.some((u) => u.includes(":49000/e/newsecret_0123456789"))), "second event reached the new receiver: " + urls.join(" "));
@@ -145,4 +164,31 @@ test("M8: with the receiver gone for good, refresh attempts are bounded (backoff
   for (let i = 0; i < 50; i++) await hooks.event({ event: IDLE() });
   await sleep(700);
   assert.ok(calls < 40, "attempts stay bounded, got " + calls);
+});
+
+test("M10: a retried session.idle is not sent after a newer busy of the same session", async () => {
+  const { runtimeFile } = setup(48123);
+  const bodies = [];
+  let releaseFirst;
+  let firstIdle = true;
+  const hooks = await start({
+    runtimeFile,
+    transport: (u, i) => {
+      const body = JSON.parse(i.body);
+      bodies.push(body);
+      if (body.type === "session.idle" && firstIdle) {
+        firstIdle = false;
+        return new Promise((resolve) => { releaseFirst = () => resolve({ ok: false, status: 503 }); });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    },
+  });
+  const sessionID = IDLE().properties.sessionID;
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.idle")), "the first idle was attempted");
+  await hooks.event({ event: { type: "session.status", properties: { sessionID, status: { type: "busy" } } } });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.busy")), "the newer busy was posted");
+  releaseFirst();
+  await sleep(600);
+  assert.equal(bodies.filter((b) => b.type === "session.idle").length, 1, "the stale finished event was not resent");
 });

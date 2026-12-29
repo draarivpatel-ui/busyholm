@@ -48,16 +48,90 @@ function recorder({ withRuntime = true, hang = false, fail = false } = {}) {
   };
   return { posts, options: { runtimeFile, transport } };
 }
-const tick = () => new Promise((r) => setImmediate(r));
+const tick = () => new Promise((r) => setTimeout(r, 30));
+async function waitForPosts(posts, count) {
+  const deadline = Date.now() + 1500;
+  while (posts.length < count && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(posts.length >= count, `expected at least ${count} posts, got ${posts.length}`);
+  await new Promise((r) => setTimeout(r, 10));
+}
 async function start(options) {
   return mod.default.server({ directory: "/Users/someone/code/BHCANARY_plugin_dir", worktree: "/x", project: { id: "bca1a700-0000-4000-8000-000000000081" } }, options);
 }
 
-test("the module has exactly one export, a default object with id and server() (OpenCode loader rule)", () => {
+test("the module has exactly one export, a default object with id, server() and setup() (both loader rules)", () => {
   assert.deepEqual(Object.keys(mod), ["default"]);
   assert.equal(typeof mod.default, "object");
   assert.equal(typeof mod.default.id, "string");
   assert.equal(typeof mod.default.server, "function");
+  assert.equal(typeof mod.default.setup, "function");
+});
+
+test("OpenCode 2 setup subscribes only to real v2 events, registers execute.after and cleans up silently", async () => {
+  const { posts, options } = recorder();
+  const values = [];
+  const waiters = [];
+  const stream = {
+    push(value) {
+      if (waiters.length) waiters.shift()({ value, done: false });
+      else values.push(value);
+    },
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (values.length) return Promise.resolve({ value: values.shift(), done: false });
+            return new Promise((resolve) => waiters.push(resolve));
+          },
+          return() {
+            for (const resolve of waiters.splice(0)) resolve({ done: true, value: undefined });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  };
+  let subscribed = null;
+  const toolHooks = [];
+  let disposed = 0;
+  const ctx = {
+    options,
+    event: {
+      subscribe(input) {
+        subscribed = input;
+        return stream.iterable;
+      },
+    },
+    tool: {
+      async hook(name, callback) {
+        toolHooks.push({ name, callback });
+        return { dispose() { disposed += 1; } };
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  assert.deepEqual(subscribed.types, [
+    "session.created", "session.deleted", "session.execution.started", "session.execution.succeeded",
+    "session.execution.failed", "session.execution.interrupted", "session.usage.updated",
+    "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
+  ]);
+  assert.equal(typeof subscribed.signal?.aborted, "boolean");
+  assert.deepEqual(toolHooks.map((hook) => hook.name), ["execute.after"]);
+  stream.push({ type: "session.execution.started", data: { sessionID: SID } });
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "session.busy");
+  await toolHooks[0].callback({ tool: "shell", sessionID: SID, status: "completed", result: {} });
+  await waitForPosts(posts, 2);
+  assert.deepEqual(posts.map((p) => p.body.type), ["session.busy", "tool.after"]);
+  stream.push({ type: "session.created", data: { info: { id: SID } } });
+  await waitForPosts(posts, 3);
+  const done = cleanup();
+  assert.equal(typeof done?.then, "function", "OpenCode 2 awaits an asynchronous cleanup");
+  await assert.doesNotReject(done);
+  assert.equal(disposed, 1);
+  assert.equal(subscribed.signal.aborted, true);
+  await waitForPosts(posts, 4);
+  assert.equal(posts[3].body.type, "session.deleted", "normal unload ends the sessions it reported");
 });
 
 test("every posted body has only allowlisted keys with closed, well-typed values", async () => {
@@ -72,7 +146,7 @@ test("every posted body has only allowlisted keys with closed, well-typed values
       }
     }
   }
-  await tick();
+  await waitForPosts(posts, 8);
   assert.ok(posts.length >= 8, `expected several posts, got ${posts.length}`);
   for (const p of posts) {
     for (const [k, v] of Object.entries(p.body)) {
@@ -99,7 +173,7 @@ test("no canary: text markers never reach the wire, and raw session ids never re
       else await hooks.event?.({ event: ev });
     }
   }
-  await tick();
+  await waitForPosts(posts, 8);
   const wire = JSON.stringify(posts.map((p) => ({ url: p.url.replace(/s3cretpath_0123456789/, "SECRET"), h: Object.keys(p.headers), b: p.raw })));
   assert.doesNotMatch(wire, /BHCANARY/i);
   assert.doesNotMatch(wire, /bca1a700/i);
@@ -115,7 +189,7 @@ test("session lifecycle maps to the closed event names with hashed ids", async (
   await send("agent-inputs/opencode/plugin/session-status-busy.json");
   await send("agent-inputs/opencode/plugin/session-idle.json");
   await send("wp06/opencode/plugin-v2/session-deleted.json");
-  await tick();
+  await waitForPosts(posts, 5);
   assert.deepEqual(posts.map((p) => p.body.type), ["session.created", "session.created", "session.busy", "session.idle", "session.deleted"]);
   assert.equal(posts[0].body.sid, sha(SID));
   assert.equal(posts[0].body.psid, undefined);
@@ -124,9 +198,32 @@ test("session lifecycle maps to the closed event names with hashed ids", async (
   assert.ok(posts.every((p) => Number.isInteger(p.body.et)));
 });
 
+test("captured OpenCode 2 lifecycle events map to the closed wire names and keep the parent link", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  const send = (name) => hooks.event({ event: fixture(`wp06/opencode/plugin-v2/${name}`) });
+  await send("session-created-v2.json");
+  await send("session-created-child-v2.json");
+  await send("session-execution-started.json");
+  await send("session-execution-succeeded.json");
+  await send("session-deleted-v2.json");
+  await send("session-deleted-parent-v2.json");
+  await waitForPosts(posts, 6);
+  assert.deepEqual(posts.map((p) => p.body.type), [
+    "session.created", "session.created", "session.busy", "session.idle", "session.deleted", "session.deleted",
+  ]);
+  assert.equal(posts[0].body.sid, sha(SID));
+  assert.equal(posts[0].body.psid, undefined);
+  assert.equal(posts[1].body.sid, sha("bca1a700-0000-4000-8000-000000000080"));
+  assert.equal(posts[1].body.psid, sha(SID));
+  assert.equal(posts[4].body.psid, sha(SID));
+  assert.equal(posts[5].body.psid, undefined);
+});
+
 test("noise is dropped: retry status, part updates, file edits, session.updated, tool.execute.before", async () => {
   const { posts, options } = recorder();
   const hooks = await start(options);
+  await hooks.event({ event: { type: "server.connected", data: {} } });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-status-retry.json") });
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/message-part-updated.json") });
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/file-edited.json") });
@@ -147,12 +244,25 @@ test("permission and question events, both payload shapes, are deduplicated by r
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/permission-replied-v2.json") });   // v2 reply
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-asked.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-replied.json") });
-  await tick();
+  await waitForPosts(posts, 6);
   assert.deepEqual(posts.map((p) => p.body.type), [
     "permission.asked", "permission.asked", "permission.replied", "permission.replied", "question.asked", "question.replied",
   ]);
   assert.equal(posts[0].body.rid, sha("bca1a700-0000-4000-8000-000000000086"));
   assert.equal(posts[1].body.rid, sha("bca1a700-0000-4000-8000-0000000000a1"));
+  assert.equal(posts[0].body.sid, sha(SID));
+});
+
+test("OpenCode v2 form events ask and answer questions (form.created/replied/cancelled)", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") }); // duplicate delivery
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-replied.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-cancelled.json") });
+  await waitForPosts(posts, 3);
+  assert.deepEqual(posts.map((p) => p.body.type), ["question.asked", "question.replied", "question.replied"]);
+  assert.equal(posts[0].body.rid, sha("bca1a700-0000-4000-8000-0000000000c1"));
   assert.equal(posts[0].body.sid, sha(SID));
 });
 
@@ -162,10 +272,21 @@ test("errors are reduced to a closed class; the message text is never read", asy
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/session-error.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-error-aborted.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-error-auth.json") });
-  await tick();
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-failed-invalid-request.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-failed-auth.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-interrupted.json") });
+  for (const [type, status] of [["provider.transport", 0], ["provider.internal", 500], ["provider.rate-limit", 429], ["output-limit", 0]]) {
+    const error = { type, message: "BHCANARY_error_message_must_not_leave" };
+    if (status) error.status = status;
+    await hooks.event({ event: { type: "session.execution.failed", data: { sessionID: SID, error } } });
+  }
+  await waitForPosts(posts, 10);
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.error]), [
     ["session.error", "unknown"], ["session.error", "aborted"], ["session.error", "auth"],
+    ["session.error", "unknown"], ["session.error", "auth"], ["session.error", "aborted"],
+    ["session.error", "network"], ["session.error", "server_error"], ["session.error", "server_error"], ["session.error", "max_output_tokens"],
   ]);
+  assert.doesNotMatch(JSON.stringify(posts.map((p) => p.body)), /BHCANARY_error_message/);
 });
 
 test("tool.execute.after posts the activity class from the tool NAME, never the name, args or output", async () => {
@@ -177,7 +298,7 @@ test("tool.execute.after posts the activity class from the tool NAME, never the 
   for (const [tool, want] of Object.entries(names)) {
     await hooks["tool.execute.after"]({ ...after.input, tool }, after.output);
   }
-  await tick();
+  await waitForPosts(posts, 12);
   assert.equal(posts[0].body.type, "tool.after");
   assert.equal(posts[0].body.activity, "shell");
   assert.deepEqual(posts.slice(1).map((p) => p.body.activity), Object.values(names));
@@ -195,15 +316,25 @@ test("token deltas: first sight counts the message total, repeats add nothing, g
   await hooks.event({ event: bigger });
   const user = structuredClone(ev); user.properties.info.role = "user";
   await hooks.event({ event: user });
-  await tick();
+  await waitForPosts(posts, 2);
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 1590], ["tokens", 500]]);
+});
+
+test("captured OpenCode 2 usage totals post only their growth", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  for (const name of ["session-usage-updated.json", "session-usage-updated.json", "session-usage-updated-2.json", "session-usage-updated-3.json"]) {
+    await hooks.event({ event: fixture(`wp06/opencode/plugin-v2/${name}`) });
+  }
+  await waitForPosts(posts, 3);
+  assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 13], ["tokens", 14], ["tokens", 13]]);
 });
 
 test("transport: loopback URL with the path secret, token and agent headers, no Origin", async () => {
   const { posts, options } = recorder();
   const hooks = await start(options);
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/session-idle.json") });
-  await tick();
+  await waitForPosts(posts, 1);
   const p = posts[0];
   assert.equal(p.url, "http://127.0.0.1:48123/e/s3cretpath_0123456789");
   const h = Object.fromEntries(Object.entries(p.headers).map(([k, v]) => [k.toLowerCase(), v]));
@@ -231,7 +362,7 @@ test("receiver absent, hung, failing, or runtime file missing or corrupt: silent
       await hooks["tool.execute.after"]({ tool: "bash", sessionID: SID, callID: "c" }, {});
       assert.ok(Date.now() - t0 < 200, "hooks return immediately");
     }
-    await tick(); await tick();
+    await tick();
     assert.equal(cases[1].posts.length > 0, true, "the hung receiver was still attempted");
     assert.equal(cases[0].posts.length, 0);
     assert.equal(cases[3].posts.length, 0);
@@ -269,7 +400,7 @@ test("a subagent session keeps its parent link on every later event; session.upd
   await hooks.event({ event: { type: "session.updated", properties: { info: { id: LATE, parentID: SID } } } });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: LATE } } });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
-  await tick();
+  await waitForPosts(posts, 6);
   assert.deepEqual(posts.map((p) => p.body.type), ["session.created", "session.busy", "tool.after", "session.idle", "session.idle", "session.idle"]);
   for (const p of posts.slice(0, 4)) assert.equal(p.body.psid, sha(PSID));
   assert.equal(posts[4].body.psid, sha(SID));

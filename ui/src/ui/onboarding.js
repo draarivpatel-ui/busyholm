@@ -12,7 +12,7 @@ import { icon } from "./icons.js";
 const PARTS = [
   { part: "claude_hooks", title: "Claude Code", desc: "Bell and flag for permission requests and questions, plus working and finished states.", defaultOn: true },
   { part: "codex_hooks", title: "Codex", desc: "The same for Codex. Codex asks you to approve new hooks once, with /hooks.", defaultOn: true },
-  { part: "opencode_plugin", title: "OpenCode (experimental)", desc: "Planned for a later version. OpenCode hooks are not wired in v0.1.", defaultOn: false },
+  { part: "opencode_plugin", title: "OpenCode (experimental)", desc: "Sessions, permissions, questions, working, finished and error states through the OpenCode plugin.", defaultOn: false },
   { part: "claude_statusline", title: "Claude Code usage limits", desc: "Wraps your status line so the sky can follow your 5-hour and weekly usage. What your status line shows stays the same; only the usage percentages and reset times are passed on.", defaultOn: false },
 ];
 
@@ -90,6 +90,7 @@ function renderParts() {
     const st = byPart[d.part] || { available: false, connected: false, path: "" };
     const id = "part-" + d.part;
     const disabled = !st.available || st.connected || !(status && status.shim_available);
+    if (d.part === "opencode_plugin" && !st.available && !st.connected && !st.unavailable_reason && !st.elsewhere) return null;
     const note = st.elsewhere ? st.elsewhere : st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
     return h(
       "label.ob-check",
@@ -97,7 +98,7 @@ function renderParts() {
       h("input", { type: "checkbox", id, value: d.part, checked: !disabled && d.defaultOn, disabled, "aria-describedby": id + "-desc" }),
       h("span", null, h("strong", { text: d.title }), h("small", { id: id + "-desc", text: d.desc }), h("small.ob-path", { text: note })),
     );
-  });
+  }).filter(Boolean);
   fill(box, legend, rows);
   if (status && !status.shim_available) {
     $("ob-choose-note").textContent = "The hook helper is missing from this build, so hooks cannot be connected. Busyholm can still show agents at work.";

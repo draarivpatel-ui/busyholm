@@ -1,12 +1,13 @@
 //! WP-03 integration: the REAL shim binary posts synthetic hook bodies to the REAL receiver inside the
 //! REAL collector service (the one the sidecar and the app run), which routes them by `X-Busyholm-Agent`
-//! to the real Claude and Codex adapters. Nothing is mocked except the agents themselves.
+//! to the real Claude, Codex and OpenCode adapters. Nothing is mocked except the agents themselves.
 //! Every content field carries a canary; no canary byte may appear in any output or any file.
 
 use collector::{Clock, CollectorInput, CollectorOutput, EventBus, SystemClock};
 use serde_json::Value;
 use sidecar::Roots;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc};
@@ -21,6 +22,25 @@ fn shim(agent: &str, runtime: &Path, body: &str) -> std::process::Output {
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
     child.wait_with_output().unwrap()
+}
+
+fn opencode_post(runtime: &Path, body: &str) -> u16 {
+    let rt: Value = serde_json::from_str(&std::fs::read_to_string(runtime).unwrap()).unwrap();
+    let port = rt["port"].as_u64().unwrap() as u16;
+    let secret = rt["secret"].as_str().unwrap();
+    let token = rt["token"].as_str().unwrap();
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(1)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let request = format!(
+        "POST /e/{secret} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nX-Busyholm-Token: {token}\r\nX-Busyholm-Agent: opencode\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(), body
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
 fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -79,9 +99,10 @@ fn real_shim_to_real_service_routes_claude_and_codex_and_keeps_every_canary_out(
     let data = base.join("data");
     let claude_root = base.join("claude");
     let codex_sessions = base.join("codex/sessions");
+    let opencode_root = base.join("opencode");
     std::fs::create_dir_all(&claude_root).unwrap();
     std::fs::create_dir_all(&codex_sessions).unwrap();
-    let live = Live::start(&data, Roots { claude: Some(claude_root), codex_sessions: Some(codex_sessions) });
+    let live = Live::start(&data, Roots { claude: Some(claude_root), codex_sessions: Some(codex_sessions), opencode: Some(opencode_root) });
     let runtime = data.join("runtime.json");
     let end = Instant::now() + Duration::from_secs(5);
     while !runtime.exists() && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
@@ -106,13 +127,19 @@ fn real_shim_to_real_service_routes_claude_and_codex_and_keeps_every_canary_out(
         assert!(out.stdout.is_empty() && out.stderr.is_empty());
     }
 
+    // OpenCode: the closed plugin wire body through the same receiver and router. The plugin posts
+    // directly, so this does not pass through the Claude and Codex shim filter.
+    let status = opencode_post(&runtime, r#"{"v":1,"agent":"opencode","type":"permission.asked","sid":"2222222222222222222222222222222222222222222222222222222222222222","rid":"1111111111111111111111111111111111111111111111111111111111111111"}"#);
+    assert_eq!(status, 204);
+
     let mut seen = Vec::new();
-    live.wait(&mut seen, 5, |s| moments(s, "needs_you", "claude") == 1 && moments(s, "needs_you", "codex") == 1);
+    live.wait(&mut seen, 5, |s| moments(s, "needs_you", "claude") == 1 && moments(s, "needs_you", "codex") == 1 && moments(s, "needs_you", "opencode") == 1);
     assert_eq!(moments(&seen, "needs_you", "claude"), 1, "Claude permission request must reach the state machine");
     assert_eq!(moments(&seen, "needs_you", "codex"), 1, "Codex permission request must reach the state machine: {seen:?}");
-    live.wait(&mut seen, 2, |s| latest_snapshot(s).is_some_and(|d| d["attention"]["needs_you"] == 2));
+    assert_eq!(moments(&seen, "needs_you", "opencode"), 1, "OpenCode permission request must reach the state machine: {seen:?}");
+    live.wait(&mut seen, 2, |s| latest_snapshot(s).is_some_and(|d| d["attention"]["needs_you"] == 3));
     let snap = latest_snapshot(&seen).expect("a snapshot").clone();
-    assert_eq!(snap["attention"]["needs_you"], 2);
+    assert_eq!(snap["attention"]["needs_you"], 3);
 
     // Codex finishes its turn: a Moment and a ledger turn.
     let out = shim("codex", &runtime, r#"{"hook_event_name":"Stop","session_id":"codex-thread-1","turn_id":"turn-1","last_assistant_message":"BHCANARY_msg"}"#);
@@ -158,7 +185,7 @@ fn a_hook_through_the_real_shim_flips_coverage_to_verified_and_a_restart_keeps_i
     let (claude_root, codex_sessions) = (base.join("claude"), base.join("codex/sessions"));
     std::fs::create_dir_all(&claude_root).unwrap();
     std::fs::create_dir_all(&codex_sessions).unwrap();
-    let roots = || Roots { claude: Some(claude_root.clone()), codex_sessions: Some(codex_sessions.clone()) };
+    let roots = || Roots { claude: Some(claude_root.clone()), codex_sessions: Some(codex_sessions.clone()), opencode: None };
     let live = Live::start(&data, roots());
     let runtime = data.join("runtime.json");
     let end = Instant::now() + Duration::from_secs(5);

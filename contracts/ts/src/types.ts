@@ -518,7 +518,12 @@ export interface LedgerPrivacy {
 
 /** The history import. days holds at most 31 entries. */
 export interface LedgerBackfill {
-  /** The local day of the import, as noon in UTC: grow() hands its materials out on that day. */
+  /**
+   * Noon UTC on the local day of the import; if that day is before the later of the founding day and the
+   * latest counted live day (only the founding day when no day is counted yet), noon UTC on the day after
+   * that later day instead, so a behind clock cannot stamp the import inside counted history.
+   * grow() hands its materials out on the day it falls on.
+   */
   imported_at: Ms;
   days: Record<Day, DayTools>;
 }

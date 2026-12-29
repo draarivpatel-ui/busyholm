@@ -33,6 +33,8 @@ import { skyPhase, weatherFor, seasonFor, lerpPhase } from './environment.ts';
 export const MAX_PER_TOOL = 4;
 const JOG_SPEED = 85;
 const MAX_HELPERS = 2;
+/** Nobody in the queue at the bell stands further left than this. */
+const QUEUE_END = 16;
 /** ambient camera: units of clear space kept left and right of the bell post while an alert is raised */
 const BELL_MARGIN_L = 30;
 const BELL_MARGIN_R = 50;
@@ -553,6 +555,46 @@ export class WorldModel {
     return k;
   }
 
+  /** A helper's place among its parent's visible helpers by id: the first stands 11 units back, each next 8 more. */
+  private helperIndex(r: Res): number {
+    return [...this.res.values()].filter((o) => o.helper && o.visible && o.parent === r.parent && o.id < r.id).length;
+  }
+
+  /** Units the visible helpers of a resident reach behind it, so the queue at the bell can leave that room. */
+  private helperRoom(id: string): number {
+    let room = 0;
+    for (const o of this.res.values()) {
+      if (!o.helper || o.parent !== id || !o.visible) continue;
+      room = Math.max(room, 11 + this.helperIndex(o) * 8);
+    }
+    return room;
+  }
+
+  /**
+   * Who waits at the bell, oldest alert first, and how far behind the rope each one stands. Helpers stand behind
+   * their resident, so everybody leaves the room of the helpers ahead. `scale` is below 1 when the queue is too
+   * long for the picture: residents and helpers then close ranks alike.
+   */
+  private bellQueue(): { list: string[]; back: Map<string, number>; scale: number } {
+    const waiting = new Set<string>();
+    for (const a of [...this.alerts.values()].sort(oldestFirst)) {
+      const agent = this.res.get(a.agent);
+      waiting.add(agent?.parent ?? a.agent);
+    }
+    const list = [...waiting];
+    const back = new Map<string, number>();
+    let next = 0;
+    let end = 0;
+    for (const id of list) {
+      back.set(id, next);
+      end = next + this.helperRoom(id);
+      next = end + 13;
+    }
+    const scale = Math.min(1, (this.layout.bell.rope - QUEUE_END) / Math.max(1, end));
+    for (const [id, x] of back) back.set(id, x * scale);
+    return { list, back, scale };
+  }
+
   private workshopX(tool: Tool): number {
     const ws = this.layout.workshop.get(tool);
     return ws ? ws.x + (ws.pts.work?.[0] ?? 0) : campSpot(this.layout);
@@ -582,25 +624,22 @@ export class WorldModel {
 
     if (r.helper) {
       const p = r.parent ? this.res.get(r.parent) : undefined;
-      const hk = [...this.res.values()].filter((o) => o.helper && o.parent === r.parent && o.id < r.id).length;
+      const hk = this.helperIndex(r);
       const px = p ? p.x : workX;
       const pf = p ? p.facing : 1;
       const parentWorks = !!p && p.state === 'working';
-      return { intent: 'helper', x: px - pf * (11 + hk * 8), dy: 0, facing: pf, loop: parentWorks ? LOOPS.helperWork : LOOPS.helperIdle, key: parentWorks ? 'hw' : 'hi', anim: parentWorks ? 'work' : 'follow', run: p?.move?.mode === 'run', glow: false };
+      const queue = this.bellQueue();
+      const close = p && queue.list.includes(p.id) ? queue.scale : 1;
+      return { intent: 'helper', x: px - pf * (11 + hk * 8) * close, dy: 0, facing: pf, loop: parentWorks ? LOOPS.helperWork : LOOPS.helperIdle, key: parentWorks ? 'hw' : 'hi', anim: parentWorks ? 'work' : 'follow', run: p?.move?.mode === 'run', glow: false };
     }
 
     if (r.leaving) {
       return { intent: 'leaving', x: this.doorX(r), dy: 0, facing: 1, loop: LOOPS.stand, key: 'leave', anim: 'stand', run: false, glow: false };
     }
 
-    const waiting = new Set<string>();
-    for (const a of [...this.alerts.values()].sort(oldestFirst)) {
-      const agent = this.res.get(a.agent);
-      waiting.add(agent?.parent ?? a.agent);
-    }
-    if (waiting.has(r.id) || r.state === 'needs_you') {
-      const q = Math.max(0, [...waiting].indexOf(r.id));
-      const spot = L.bell.rope - q * 13;
+    const queue = this.bellQueue();
+    if (queue.list.includes(r.id) || r.state === 'needs_you') {
+      const spot = L.bell.rope - (queue.back.get(r.id) ?? 0);
       const arrived = r.arrivedAt;
       const ringing = arrived !== null && t - arrived < 1.25;
       return { intent: 'alert', x: spot, dy: 0, facing: 1, loop: ringing ? LOOPS.ring : LOOPS.waitBell, key: ringing ? 'ring' : 'wait', anim: ringing ? 'ring' : 'wait-bell', run: true, glow: false };

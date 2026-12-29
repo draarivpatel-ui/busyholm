@@ -178,7 +178,10 @@ writeFileSync(runtimeFile, JSON.stringify(runtime), { mode: 0o600 });
 const providerConfig = {
   update: "disable",
   model: "test/test-model",
-  permissions: [{ action: "shell", resource: "*", effect: "allow" }],
+  permissions: [
+    { action: "shell", resource: "*", effect: "allow" },
+    { action: "busyholm-proof-action", resource: "*", effect: "ask" },
+  ],
   providers: {
     test: {
       name: "Test",
@@ -390,6 +393,7 @@ async function pluginState() {
       features: row.features,
       state: row.state,
     })),
+    rowCount: rows.length,
     busyholm: rows.find((row) => row.id === "busyholm" || row.source?.path?.endsWith("busyholm.js")),
   };
 }
@@ -429,8 +433,8 @@ try {
     if (active) throw new Error("busyholm unexpectedly loaded as an active OpenCode 2 plugin");
     const failed = state.rows.some((row) => row.source?.path?.endsWith("busyholm.js") && row.state?.status === "failed");
     if (!failed) throw new Error(`no failed busyholm row was reported: ${JSON.stringify(state.rows)}`);
-    console.log("OpenCode 2.6.7 plugin list (proof that busyholm is not active):");
-    console.log(JSON.stringify(state.rows, null, 2));
+    console.log("OpenCode 2.6.7 busyholm plugin row (proof that it is not active):");
+    console.log(JSON.stringify(state.rows.filter((row) => row.source?.path?.endsWith("busyholm.js")), null, 2));
   } else if (mode === "capture") {
     if (state.busyholm?.state?.status !== "active") {
       throw new Error(`busyholm is not active: ${JSON.stringify(state.busyholm ?? state.rows)}`);
@@ -458,7 +462,7 @@ try {
   const evidence = {
     mode,
     opencode: "2.6.7",
-    pluginState: state,
+    pluginState: { rowCount: state.rowCount, busyholm: state.busyholm },
     llmRequests,
     postTypes: posts.map((p) => p.body?.type),
     eventTypes: events.map((e) => e.type),

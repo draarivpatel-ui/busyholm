@@ -21,7 +21,7 @@ impl Home {
         Home(dir.canonicalize().unwrap())
     }
     fn roots(&self) -> Roots {
-        Roots { claude: Some(self.0.join("claude")), codex_sessions: Some(self.0.join("codex/sessions")) }
+        Roots { claude: Some(self.0.join("claude")), codex_sessions: Some(self.0.join("codex/sessions")), opencode: None }
     }
     fn write(&self, path: &str, lines: &[String]) {
         let path = self.0.join(path);

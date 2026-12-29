@@ -67,6 +67,17 @@ impl RolloutStream {
         match window { Window::FiveHour => self.five_hour.as_ref(), Window::Weekly => self.weekly.as_ref() }
     }
 
+    /// The limit a failed turn ran into. Codex writes the state of the windows just before it (`update_rate_limits` in
+    /// codex-rs/core/src/session/turn.rs): when exactly one of them is used up, it is that one.
+    fn limit(&self, now: u64) -> EventLimit {
+        let full: Vec<_> = [&self.five_hour, &self.weekly].into_iter().flatten().filter(|u| u.used_pct >= 100.0 && u.resets_at > now).collect();
+        let (window, resets_at) = match full[..] {
+            [one] => (if one.window == Window::Weekly { LimitWindow::Weekly } else { LimitWindow::FiveHour }, Some(one.resets_at)),
+            _ => (LimitWindow::Unknown, None),
+        };
+        EventLimit { provider: collector::contracts::common::Provider::Codex, window, resets_at }
+    }
+
     fn retain_newest(&mut self, value: EventUsage, source_at: u64, now: u64) -> bool {
         let (slot, at) = match value.window {
             Window::FiveHour => (&mut self.five_hour, &mut self.five_hour_at),
@@ -334,8 +345,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 MessageKind::Complete => match message.failure() {
                     Some(Failure::Limit) => {
                         let mut event = base(&session, EventKind::LimitHit, EventSource::Log, ctx, et);
-                        event.limit = Some(EventLimit { provider: collector::contracts::common::Provider::Codex,
-                            window: LimitWindow::Unknown, resets_at: None }); event
+                        event.limit = Some(stream.limit(et.unwrap_or(ctx.now_ms()))); event
                     },
                     Some(Failure::Error(class)) => {
                         let mut event = base(&session, EventKind::Error, EventSource::Log, ctx, et);

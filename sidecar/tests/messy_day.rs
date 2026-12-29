@@ -975,3 +975,27 @@ fn codex_asks_is_interrupted_and_is_opened_again_the_next_day() {
     day.see("the next day, the end", Tool::Codex, "codex", "your_turn"); day.counted("both days", Tool::Codex, "turns", 2); day.rings("both days", "turn_end", 2);
     day.end();
 }
+
+#[test]
+fn a_codex_limit_that_is_over() {
+    let mut day = Day::new("codex-limit-over");
+    let mut x = Codex::open(&mut day, "codex"); let mut y = Codex::open(&mut day, "other");
+    x.prompt(&mut day);
+    day.wait(8 * SECOND);
+    let resets = (day.clock.now_ms() + 2 * HOUR) / 1000;
+    let usage = |x: &Codex, day: &mut Day, used: u32, resets: u64| x.line(day, "event_msg", json!({"type": "token_count", "info": null, "rate_limits": {"limit_id": "codex",
+        "primary": {"used_percent": used, "window_minutes": 300, "resets_at": resets}, "secondary": {"used_percent": 30, "window_minutes": 10080, "resets_at": resets + 400_000}, "rate_limit_reached_type": null}}));
+    // Codex writes the state of the windows, then the end of the turn (UsageLimitReached in core/src/session/turn.rs).
+    usage(&x, &mut day, 100, resets);
+    x.complete(&mut day, json!({"message": "x", "codex_error_info": "usage_limit_exceeded"}));
+    day.wait(3 * SECOND);
+    day.see("the limit", Tool::Codex, "codex", "limited"); day.rings("the limit", "limit_hit", 1);
+    let id = day.ctx.instance(Tool::Codex, "codex");
+    if day.core.snapshot().agents.iter().find(|a| a.id == id).unwrap().limited_until != Some(resets * 1000) { day.wrong.push("the time of the reset is not known".into()); }
+    day.wait(2 * HOUR + MINUTE);
+    y.prompt(&mut day);
+    usage(&y, &mut day, 1, resets + 5 * 3600);
+    day.wait(5 * SECOND);
+    day.see("a new window has begun", Tool::Codex, "codex", "idle"); day.rings("a new window", "limit_reset", 1);
+    day.end();
+}

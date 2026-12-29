@@ -165,3 +165,30 @@ test("M8: with the receiver gone for good, refresh attempts are bounded (backoff
   await sleep(700);
   assert.ok(calls < 40, "attempts stay bounded, got " + calls);
 });
+
+test("M10: a retried session.idle is not sent after a newer busy of the same session", async () => {
+  const { runtimeFile } = setup(48123);
+  const bodies = [];
+  let releaseFirst;
+  let firstIdle = true;
+  const hooks = await start({
+    runtimeFile,
+    transport: (u, i) => {
+      const body = JSON.parse(i.body);
+      bodies.push(body);
+      if (body.type === "session.idle" && firstIdle) {
+        firstIdle = false;
+        return new Promise((resolve) => { releaseFirst = () => resolve({ ok: false, status: 503 }); });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    },
+  });
+  const sessionID = IDLE().properties.sessionID;
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.idle")), "the first idle was attempted");
+  await hooks.event({ event: { type: "session.status", properties: { sessionID, status: { type: "busy" } } } });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.busy")), "the newer busy was posted");
+  releaseFirst();
+  await sleep(600);
+  assert.equal(bodies.filter((b) => b.type === "session.idle").length, 1, "the stale finished event was not resent");
+});

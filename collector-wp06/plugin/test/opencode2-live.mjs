@@ -12,7 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -425,6 +425,29 @@ async function pluginStateAfterActivation(timeoutMs = 10000) {
   return state;
 }
 
+function linuxProcessEvidence() {
+  if (process.platform !== "linux") return [];
+  const rows = [];
+  for (const pid of readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name)).slice(0, 4096)) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const open = stat.indexOf("(");
+      const close = stat.lastIndexOf(")");
+      const comm = open >= 0 && close > open ? stat.slice(open + 1, close) : "";
+      let exe = "";
+      try { exe = readlinkSync(`/proc/${pid}/exe`); } catch { exe = ""; }
+      const base = exe.split("/").pop() ?? "";
+      if (Number(pid) === child.pid || /opencode|node|bun/i.test(comm) || /opencode|node|bun/i.test(base)) {
+        rows.push({ pid: Number(pid), comm, exeBase: base, exeHasOpencode: /opencode/i.test(exe) });
+      }
+    } catch {
+      // processes exit while the table is read
+    }
+  }
+  rows.sort((a, b) => a.pid - b.pid);
+  return rows.slice(0, 64);
+}
+
 function writeOut(name, value) {
   const text = JSON.stringify(value, null, 2);
   if (outDir) {
@@ -583,6 +606,7 @@ try {
     llmRequests,
     postTypes: posts.map((p) => p.body?.type),
     eventTypes: events.map((e) => e.type),
+    processEvidence: linuxProcessEvidence(),
     failure: failure ? String(failure.message ?? failure) : null,
   };
   const summary = writeOut("summary.json", evidence);

@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::{Arc, Mutex}};
 use collector::{Adapter, AdapterContext, AdapterError, Collector, FakeClock, IdentityHasher};
 use collector_claude::ClaudeConfig;
 use collector_codex::CodexAdapter;
-use collector_wp06::{ProcInfo, ProcessSource};
+use collector_wp06::{sha256_hex, OpenCodeAdapter, ProcInfo, ProcessSource};
 use serde_json::json;
 
 const NOW: u64 = 1_791_806_060_000;
@@ -30,6 +30,11 @@ impl<A: Adapter> World<A> {
         body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         for e in self.adapter.map_hook(body.to_string().as_bytes(), &self.ctx).unwrap() { self.core.ingest(e).unwrap(); }
     }
+    fn opencode_wire(&mut self, ty: &str, session: &str, more: serde_json::Value) {
+        let mut body = json!({"v": 1, "agent": "opencode", "type": ty, "sid": sha256_hex(session), "et": NOW});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        for e in self.adapter.map_hook(body.to_string().as_bytes(), &self.ctx).unwrap() { self.core.ingest(e).unwrap(); }
+    }
     /// Polls for `seconds`; how many alerts are left.
     fn wait(&mut self, seconds: u64) -> usize {
         for _ in 0..seconds {
@@ -48,6 +53,75 @@ fn codex(procs: Vec<ProcInfo>) -> World<sidecar::CodexWithProcesses> {
     w.hook("PreToolUse", json!({"tool_use_id": "b", "agent_id": "child"}));
     w.hook("PermissionRequest", json!({"agent_id": "child"}));
     w
+}
+
+fn opencode(procs: Vec<ProcInfo>) -> World<sidecar::OpenCodeWithProcesses> {
+    let mut w = World::new(procs, |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.created", "parent", json!({}));
+    w.opencode_wire("session.busy", "parent", json!({}));
+    w.opencode_wire("permission.asked", "parent", json!({"rid": sha256_hex("permission")}));
+    w.opencode_wire("session.created", "worker", json!({}));
+    w.opencode_wire("session.busy", "worker", json!({}));
+    w
+}
+
+#[test]
+fn a_killed_opencode_takes_its_waiting_and_working_sessions_with_it() {
+    let mut w = opencode(vec![process("opencode", 7), process("zsh", 1)]);
+    assert_eq!(w.core.pending_alerts().alerts.len(), 1);
+    assert_eq!(w.core.snapshot().agents.len(), 2);
+    assert_eq!(w.wait(10), 1, "it still runs");
+    *w.procs.0.lock().unwrap() = Err(AdapterError::Io);
+    assert_eq!(w.wait(10), 1, "a scan that failed proves nothing");
+    *w.procs.0.lock().unwrap() = Ok(vec![process("zsh", 1)]);
+    assert_eq!(w.wait(15), 0);
+    assert!(w.core.snapshot().agents.is_empty());
+}
+
+#[test]
+fn an_opencode_under_an_unknown_name_keeps_its_sessions() {
+    let mut w = opencode(vec![process("node", 7)]);
+    assert_eq!(w.wait(30), 1, "no OpenCode process was ever seen, so its absence says nothing");
+    assert_eq!(w.core.snapshot().agents.len(), 2);
+}
+
+#[test]
+fn one_opencode_left_keeps_every_session() {
+    let mut w = opencode(vec![process("opencode", 7), process("opencode-cli", 8)]);
+    assert_eq!(w.wait(10), 1);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode-cli", 8)]);
+    assert_eq!(w.wait(20), 1, "one recognized copy remains, so nothing ends");
+    assert_eq!(w.core.snapshot().agents.len(), 2);
+}
+
+#[test]
+fn opencode_processes_are_not_scanned_while_there_is_no_session() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counting { inner: Fake, calls: Arc<AtomicUsize> }
+    impl ProcessSource for Counting {
+        fn snapshot(&mut self) -> Result<Vec<ProcInfo>, AdapterError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.snapshot()
+        }
+    }
+    let clock = Arc::new(FakeClock::new(NOW));
+    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([5; 32]) };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fake = Fake(Arc::new(Mutex::new(Ok(vec![process("opencode", 7)]))));
+    let source = Counting { inner: fake, calls: calls.clone() };
+    let mut adapter = sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source)));
+    for _ in 0..10 {
+        clock.advance(1_000);
+        assert!(adapter.poll(&ctx).unwrap().is_empty());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let body = json!({"v": 1, "agent": "opencode", "type": "session.created", "sid": sha256_hex("session"), "et": NOW});
+    assert!(!adapter.map_hook(body.to_string().as_bytes(), &ctx).unwrap().is_empty());
+    for _ in 0..6 {
+        clock.advance(1_000);
+        let _ = adapter.poll(&ctx).unwrap();
+    }
+    assert!(calls.load(Ordering::SeqCst) > 0, "a live session is what makes scanning useful");
 }
 
 #[test]

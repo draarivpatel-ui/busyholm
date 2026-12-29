@@ -123,9 +123,15 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   await toolHooks[0].callback({ tool: "shell", sessionID: SID, status: "completed", result: {} });
   await waitForPosts(posts, 2);
   assert.deepEqual(posts.map((p) => p.body.type), ["session.busy", "tool.after"]);
-  assert.doesNotThrow(() => cleanup());
+  stream.push({ type: "session.created", data: { info: { id: SID } } });
+  await waitForPosts(posts, 3);
+  const done = cleanup();
+  assert.equal(typeof done?.then, "function", "OpenCode 2 awaits an asynchronous cleanup");
+  await assert.doesNotReject(done);
   assert.equal(disposed, 1);
   assert.equal(subscribed.signal.aborted, true);
+  await waitForPosts(posts, 4);
+  assert.equal(posts[3].body.type, "session.deleted", "normal unload ends the sessions it reported");
 });
 
 test("every posted body has only allowlisted keys with closed, well-typed values", async () => {

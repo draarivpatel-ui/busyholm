@@ -45,8 +45,8 @@ fn the_real_plugin_posts_to_the_real_receiver_and_the_opencode_adapter_maps_it()
     let out = std::process::Command::new("node").arg(&script).arg(&runtime).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
-    let events = drain(&bus, 16, Duration::from_secs(3));
-    assert_eq!(events.len(), 16, "8 + 8 mapped fixtures, noise dropped by the plugin");
+    let events = drain(&bus, 30, Duration::from_secs(3));
+    assert_eq!(events.len(), 30, "8 + 22 mapped fixtures, noise dropped by the plugin");
     check_events(&events);
     let ks = kinds(&events);
     for want in ["session_start", "turn_start", "turn_end", "needs_permission", "answered", "needs_answer", "tool_end", "error", "turn_interrupted", "heartbeat", "session_end"] {

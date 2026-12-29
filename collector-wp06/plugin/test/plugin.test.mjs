@@ -190,9 +190,32 @@ test("session lifecycle maps to the closed event names with hashed ids", async (
   assert.ok(posts.every((p) => Number.isInteger(p.body.et)));
 });
 
+test("captured OpenCode 2 lifecycle events map to the closed wire names and keep the parent link", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  const send = (name) => hooks.event({ event: fixture(`wp06/opencode/plugin-v2/${name}`) });
+  await send("session-created-v2.json");
+  await send("session-created-child-v2.json");
+  await send("session-execution-started.json");
+  await send("session-execution-succeeded.json");
+  await send("session-deleted-v2.json");
+  await send("session-deleted-parent-v2.json");
+  await waitForPosts(posts, 6);
+  assert.deepEqual(posts.map((p) => p.body.type), [
+    "session.created", "session.created", "session.busy", "session.idle", "session.deleted", "session.deleted",
+  ]);
+  assert.equal(posts[0].body.sid, sha(SID));
+  assert.equal(posts[0].body.psid, undefined);
+  assert.equal(posts[1].body.sid, sha("bca1a700-0000-4000-8000-000000000080"));
+  assert.equal(posts[1].body.psid, sha(SID));
+  assert.equal(posts[4].body.psid, sha(SID));
+  assert.equal(posts[5].body.psid, undefined);
+});
+
 test("noise is dropped: retry status, part updates, file edits, session.updated, tool.execute.before", async () => {
   const { posts, options } = recorder();
   const hooks = await start(options);
+  await hooks.event({ event: { type: "server.connected", data: {} } });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-status-retry.json") });
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/message-part-updated.json") });
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/file-edited.json") });
@@ -241,10 +264,21 @@ test("errors are reduced to a closed class; the message text is never read", asy
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/session-error.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-error-aborted.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-error-auth.json") });
-  await waitForPosts(posts, 3);
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-failed-invalid-request.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-failed-auth.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/session-execution-interrupted.json") });
+  for (const [type, status] of [["provider.transport", 0], ["provider.internal", 500], ["provider.rate-limit", 429], ["output-limit", 0]]) {
+    const error = { type, message: "BHCANARY_error_message_must_not_leave" };
+    if (status) error.status = status;
+    await hooks.event({ event: { type: "session.execution.failed", data: { sessionID: SID, error } } });
+  }
+  await waitForPosts(posts, 10);
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.error]), [
     ["session.error", "unknown"], ["session.error", "aborted"], ["session.error", "auth"],
+    ["session.error", "unknown"], ["session.error", "auth"], ["session.error", "aborted"],
+    ["session.error", "network"], ["session.error", "server_error"], ["session.error", "server_error"], ["session.error", "max_output_tokens"],
   ]);
+  assert.doesNotMatch(JSON.stringify(posts.map((p) => p.body)), /BHCANARY_error_message/);
 });
 
 test("tool.execute.after posts the activity class from the tool NAME, never the name, args or output", async () => {
@@ -276,6 +310,16 @@ test("token deltas: first sight counts the message total, repeats add nothing, g
   await hooks.event({ event: user });
   await waitForPosts(posts, 2);
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 1590], ["tokens", 500]]);
+});
+
+test("captured OpenCode 2 usage totals post only their growth", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  for (const name of ["session-usage-updated.json", "session-usage-updated.json", "session-usage-updated-2.json", "session-usage-updated-3.json"]) {
+    await hooks.event({ event: fixture(`wp06/opencode/plugin-v2/${name}`) });
+  }
+  await waitForPosts(posts, 3);
+  assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 13], ["tokens", 14], ["tokens", 13]]);
 });
 
 test("transport: loopback URL with the path secret, token and agent headers, no Origin", async () => {

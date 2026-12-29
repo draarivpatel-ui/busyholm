@@ -1,0 +1,7 @@
+{
+  "type": "session.execution.interrupted",
+  "data": {
+    "sessionID": "bca1a700-0000-4000-8000-00000000007f",
+    "reason": "user"
+  }
+}

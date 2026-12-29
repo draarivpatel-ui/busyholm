@@ -1,0 +1,7 @@
+{
+  "type": "session.created",
+  "data": {
+    "sessionID": "bca1a700-0000-4000-8000-000000000080",
+    "parentID": "bca1a700-0000-4000-8000-00000000007f"
+  }
+}

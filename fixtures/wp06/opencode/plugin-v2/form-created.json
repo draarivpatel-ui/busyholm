@@ -4,9 +4,14 @@
     "form": {
       "id": "bca1a700-0000-4000-8000-0000000000c1",
       "sessionID": "bca1a700-0000-4000-8000-00000000007f",
-      "title": "BHCANARY_opencode_form_title_1",
-      "metadata": { "command": "BHCANARY_opencode_command_5" },
-      "fields": [{ "key": "username", "type": "text", "label": "BHCANARY_opencode_label_4" }]
+      "title": "proof question",
+      "fields": [
+        {
+          "key": "answer",
+          "type": "string",
+          "title": "proof answer"
+        }
+      ]
     }
   }
 }

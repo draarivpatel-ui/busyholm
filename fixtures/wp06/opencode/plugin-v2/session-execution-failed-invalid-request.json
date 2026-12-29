@@ -1,0 +1,10 @@
+{
+  "type": "session.execution.failed",
+  "data": {
+    "sessionID": "bca1a700-0000-4000-8000-00000000007f",
+    "error": {
+      "type": "provider.invalid-request",
+      "status": 400
+    }
+  }
+}

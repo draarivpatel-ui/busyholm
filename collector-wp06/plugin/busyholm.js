@@ -140,8 +140,8 @@ function errorClassOf(error) {
   if (name === "aborted") return "aborted";
   if (name === "output-limit") return "max_output_tokens";
   if (name === "provider.auth" || status === 401 || status === 403) return "auth";
-  if (name === "provider.transport") return "network";
-  if (name === "provider.internal" || status >= 500) return "server_error";
+  if (name === "provider.transport" || name === "provider.timeout" || status === 408) return "network";
+  if (name === "provider.rate-limit" || name === "provider.internal" || status === 429 || status >= 500) return "server_error";
   return "unknown";
 }
 

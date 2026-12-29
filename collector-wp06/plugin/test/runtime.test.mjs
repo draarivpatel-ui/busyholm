@@ -86,9 +86,25 @@ test("M9: every POST refuses redirects so event data cannot leave loopback", asy
 test("M8: a rejected (404) response drops the cached runtime, so a restarted app is found at once", async () => {
   const { runtimeFile } = setup(48123);
   const urls = [];
-  const hooks = await start({ runtimeFile, transport: (u) => { urls.push(u); return Promise.resolve(urls.length === 1 ? { ok: false, status: 404 } : { ok: true, status: 204 }); } });
+  let reject = false;
+  const hooks = await start({
+    runtimeFile,
+    transport: (u) => {
+      urls.push(u);
+      if (reject) {
+        reject = false;
+        return Promise.resolve({ ok: false, status: 404 });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    },
+  });
   await hooks.event({ event: IDLE() });
-  await sleep(20);
+  assert.ok(await waitFor(() => urls.length === 1), "the background initial load posted the warmup event");
+  urls.length = 0;
+  reject = true;
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => urls.length === 1), "the first event reached the old receiver");
+  await sleep(10);
   writeFileSync(runtimeFile, runtimeJson(49000, "newsecret_0123456789"));
   await hooks.event({ event: IDLE() });
   assert.ok(await waitFor(() => urls.some((u) => u.includes(":49000/e/newsecret_0123456789"))), "second event reached the new receiver: " + urls.join(" "));

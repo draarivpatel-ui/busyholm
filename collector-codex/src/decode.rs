@@ -36,6 +36,9 @@ pub(crate) struct Session {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct RolloutStream {
     pub(crate) session: Option<Session>,
+    /// When the thread was made, in seconds, as Codex gives the start of a turn.
+    #[serde(default)]
+    began: Option<u64>,
     total_tokens: Option<u64>,
     five_hour: Option<EventUsage>,
     weekly: Option<EventUsage>,
@@ -114,6 +117,7 @@ struct Meta<'a> {
     #[serde(default, borrow)] source: Option<&'a RawValue>,
     #[serde(default, borrow)] parent_thread_id: Option<&'a str>,
     #[serde(default, borrow)] creator_account_id: Option<&'a str>,
+    #[serde(default, borrow)] timestamp: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +187,7 @@ struct Message<'a> {
     #[serde(default, borrow)] rate_limits: Option<&'a RawValue>,
     #[serde(default)] info: Option<TokenInfo>,
     #[serde(default, borrow)] turn_id: Option<&'a str>,
+    #[serde(default, borrow)] started_at: Option<&'a RawValue>,
 }
 // Only task_complete.error is terminal. Skip the message and any details inside
 // structured error codes, including transport errors with an HTTP status.
@@ -299,12 +304,16 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             diag.unknown_envelopes = diag.unknown_envelopes.saturating_add(1); Some(Vec::new())
         },
         EnvelopeKind::SessionMeta => {
-            let session = session(serde_json::from_str(envelope.payload?.get()).ok()?, ctx, root)?;
+            let meta: Meta<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            // Not the time of the line: Codex can write the header after the first turn has begun.
+            let began = source_time(meta.timestamp.and_then(|raw| serde_json::from_str(raw.get()).ok()));
+            let session = session(meta, ctx, root)?;
             // The first header names the file, as in Codex itself: a later one is a copy, in a fork that of the
             // session it was forked from.
             if stream.session.is_some() { return Some(Vec::new()); }
             let event = base(&session, EventKind::SessionStart, EventSource::Log, ctx, et);
             stream.session = Some(session);
+            stream.began = began.map(|ms| ms / 1000);
             Some(vec![event])
         },
         EnvelopeKind::Event => {
@@ -313,6 +322,12 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 diag.unknown_events = diag.unknown_events.saturating_add(1); return Some(Vec::new());
             }
             let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
+            // A helper gets the history of its parent (`spawn_agent`, `fork_turns` is "all" unless told otherwise), and so
+            // does a fork. Codex writes those turns again with the time of now, but with the start they had
+            // (codex-rs/core/src/agent/history.rs, rollout/src/recorder.rs): before this thread was made. When the
+            // clock was set back, the line itself is from before that too.
+            let started = message.started_at.and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok());
+            if started.zip(stream.began).is_some_and(|(at, began)| at < began && et.is_none_or(|et| et / 1000 >= began)) { return Some(Vec::new()); }
             let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),

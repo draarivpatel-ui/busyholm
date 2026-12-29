@@ -405,6 +405,48 @@ fn a_codex_helper_that_is_done_is_gone() {
 }
 
 #[test]
+fn a_codex_helper_with_the_context_of_its_parent_does_not_finish_the_parents_turns_again() {
+    let mut day = Day::new("codex-fork");
+    let mut x = Codex::open(&mut day, "codex");
+    for _ in 0..5 { x.prompt(&mut day); day.wait(8 * SECOND); x.finish(&mut day); day.wait(20 * SECOND); }
+    x.prompt(&mut day);
+    day.wait(10 * SECOND);
+    day.rings("five turns", "turn_end", 5); day.counted("five turns", Tool::Codex, "turns", 5);
+    // spawn_agent gives the history along (fork_turns is "all" unless told otherwise). Codex writes it into the rollout
+    // of the helper, every record with the time of now.
+    let mut h = x.child("helper");
+    let mut copy = vec![h.meta(&day)];
+    for line in fs::read_to_string(day.dir.join(&x.file)).unwrap().lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap();
+        v["timestamp"] = json!(day.iso());
+        let kind = v["payload"]["type"].as_str().unwrap_or("").to_owned();
+        if v["type"] != "response_item" || kind == "message" { copy.push(v); }
+    }
+    let file = h.file.clone();
+    day.append(&file, &copy);
+    day.poll();
+    h.started(&mut day); h.hook(&mut day, "SubagentStart", json!({}));
+    day.wait(10 * SECOND);
+    day.see("the helper works", Tool::Codex, "helper", "working");
+    day.rings("a helper began", "turn_end", 5);
+    day.counted("a helper began", Tool::Codex, "subagent_turns", 0); day.counted("a helper began", Tool::Codex, "turns", 5);
+    // A fork of a session whose history is in the older format ("legacy") begins with the same copies.
+    let mut f = Codex { id: "fork".into(), main: "fork".into(), file: "codex/sessions/2026/10/12/rollout-fork.jsonl".into(), turn: 0, calls: 0, turn_started: 0 };
+    let now = day.iso();
+    copy[0] = json!({"timestamp": now, "type": "session_meta", "payload": {"id": "fork", "session_id": "fork", "forked_from_id": "codex", "timestamp": now, "source": "cli", "cli_version": "0.162.1"}});
+    for line in &mut copy { line["timestamp"] = json!(now); }
+    f.hook(&mut day, "SessionStart", json!({"source": "fork"}));
+    day.wait(8 * SECOND);
+    let file = f.file.clone();
+    day.append(&file, &copy);
+    day.wait(5 * SECOND);
+    day.rings("a fork", "turn_end", 5); day.counted("a fork", Tool::Codex, "turns", 5); day.counted("a fork", Tool::Codex, "sessions", 2);
+    f.prompt(&mut day); day.wait(8 * SECOND); f.finish(&mut day); day.wait(5 * SECOND);
+    day.see("the fork's own turn", Tool::Codex, "fork", "your_turn"); day.counted("the fork's own turn", Tool::Codex, "turns", 6);
+    day.end();
+}
+
+#[test]
 fn a_restart_in_the_middle_of_a_long_command() {
     for minutes_before in [1, 12] {
         let mut day = Day::new("restart-working");

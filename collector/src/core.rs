@@ -513,7 +513,9 @@ impl Collector {
         if i.view.state==S::Limited&&e.kind==E::LimitHit&&i.limit.as_ref().is_some_and(|l|l.resets_at.is_none())&&e.limit.as_ref().is_some_and(|l|l.resets_at.is_some()) {
             i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;self.dirty=true;return Ok(self.emit(moments));
         }
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
+        // The hook that tells of a new Codex helper says nothing about its turn, which begins in the same moment.
+        let first_turn=e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::Starting;
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {

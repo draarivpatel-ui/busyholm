@@ -37,13 +37,15 @@ pub struct CodexAdapter {
     waits: Waits,
     /// The threads waiting for permission or an answer.
     asked: BTreeMap<String, decode::Session>,
+    /// The threads that ran into a limit. Nothing but their next turn or their end takes them off the island.
+    limited: BTreeMap<String, decode::Session>,
     /// The service's waker, shared with the rollout watch's notice callback (review r1 M5).
     waker: std::sync::Arc<std::sync::Mutex<Option<collector::Waker>>>,
 }
 
 impl Default for CodexAdapter {
     fn default() -> Self {
-        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), hook_relationships: BTreeSet::new(), asked: BTreeMap::new(),
+        Self { diagnostics: Diagnostics::default(), watch: None, root: None, pending: None, sessions: BTreeMap::new(), hook_relationships: BTreeSet::new(), asked: BTreeMap::new(), limited: BTreeMap::new(),
             waits: Waits::new(Some(WENT_ON_MS)), waker: Default::default() }
     }
 }
@@ -155,6 +157,14 @@ impl CodexAdapter {
         events
     }
 
+    /// Some thread stands at a limit, as far as this adapter knows.
+    pub fn at_limit(&self) -> bool { !self.limited.is_empty() }
+
+    /// No Codex process is left: ends the threads that ran into a limit.
+    pub fn limited_gone(&mut self, ctx: &AdapterContext) -> Vec<AgentEvent> {
+        std::mem::take(&mut self.limited).values().map(|session| decode::gone(session, ctx)).collect()
+    }
+
     pub fn diagnostics(&self) -> Diagnostics { self.diagnostics }
 
     fn observe_rollout(&mut self, session: Option<&decode::Session>, events: &mut [AgentEvent], ctx: &AdapterContext) {
@@ -170,6 +180,14 @@ impl CodexAdapter {
                 event.session_id = Some(known.session_id.clone());
             }
             self.waits.observe(event, None, ctx.clock.monotonic_ms());
+            match event.kind {
+                EventKind::LimitHit => if let Some(session) = session {
+                    // More than the list of residents can hold says nothing about anybody shown.
+                    if self.limited.len() < 256 { self.limited.insert(event.instance.clone(), session.clone()); }
+                },
+                EventKind::TurnEnd => { self.limited.remove(&event.instance); },
+                _ => {},
+            }
         }
     }
 
@@ -196,6 +214,7 @@ impl Adapter for CodexAdapter {
         let root = self.root_id(ctx);
         let mut events = decode::hook(body, ctx, &root, &self.sessions, &mut self.waits, &mut self.diagnostics)?;
         for e in &mut events {
+            if matches!(e.kind, EventKind::SessionEnd | EventKind::TurnEnd) { self.limited.remove(&e.instance); }
             let waits_for_user = matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer);
             // The root in an ordinary helper hook does not identify its direct parent.
             // Only change the cache if this adapter saw the explicit standalone resume.

@@ -573,6 +573,26 @@ fn a_limit_that_is_over() {
 }
 
 #[test]
+fn a_codex_at_its_limit_whose_window_is_closed_does_not_stay_for_days() {
+    let mut day = Day::new("codex-limit");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day);
+    day.wait(8 * SECOND);
+    x.complete(&mut day, json!({"message": "x", "codex_error_info": "usage_limit_exceeded"}));
+    day.wait(3 * SECOND);
+    day.see("the limit", Tool::Codex, "codex", "limited");
+    day.procs.0.lock().unwrap().clear();
+    day.wait(MINUTE);
+    for _ in 0..72 { day.clock.advance(HOUR); day.poll(); }
+    day.count_shown("three days without any agent", 0);
+    let mut y = Codex::open(&mut day, "new");
+    y.prompt(&mut day);
+    day.wait(5 * SECOND);
+    day.see("then one", Tool::Codex, "new", "working"); day.count_shown("then one", 1);
+    day.end();
+}
+
+#[test]
 fn yesterdays_limit_is_not_todays() {
     for restarted in [false, true] {
         let mut day = Day::new("old-limit");

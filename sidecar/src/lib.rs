@@ -112,32 +112,32 @@ impl Adapter for ClaudeWithProcesses {
 
 /// The Codex adapter plus the process scanner. Codex has no registry of its sessions, so the only evidence is that no
 /// Codex process runs any more: a killed Codex sends no hook, and its alert would stay for ever. Scans only while an
-/// alert is open, and only believes an absence after a Codex process was seen (it may run under another name).
+/// alert is open or a thread stands at a limit (that state has no end of its own either), and only believes an absence
+/// after a Codex process was seen (it may run under another name).
 pub struct CodexWithProcesses {
     inner: CodexAdapter,
     source: Option<Box<dyn ProcessSource>>,
+    waits: Watch,
+    limits: Watch,
+}
+
+/// What was seen of the Codex processes since somebody waits, or stands at a limit. The two are apart: a Codex that was
+/// seen for a limit says nothing about the one that waits now.
+#[derive(Default)]
+struct Watch {
     scanned_at: Option<u64>,
     seen: bool,
     missing: u8,
 }
 
-pub fn codex_adapter(inner: CodexAdapter, source: Option<Box<dyn ProcessSource>>) -> CodexWithProcesses {
-    CodexWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0 }
-}
+/// A limit lasts for hours and nobody is called, so a look now and then will do.
+const LIMIT_SCAN_MS: u64 = 60_000;
 
-impl CodexWithProcesses {
-    /// True when the Codex that waits for an answer is gone: two scans in a row without any Codex process.
-    fn gone(&mut self, ctx: &AdapterContext) -> bool {
-        let Some(source) = self.source.as_mut() else { return false };
-        if !self.inner.waiting() {
-            // Nothing waits: a Codex seen earlier says nothing about a later one, which may run under a name the
-            // scanner does not know (review: an alert was ended 15 s after a `codex` seen hours before).
-            self.seen = false;
-            self.missing = 0;
-            return false;
-        }
+impl Watch {
+    /// True after two scans in a row without any Codex process, once one was seen.
+    fn gone(&mut self, every: u64, source: &mut dyn ProcessSource, ctx: &AdapterContext) -> bool {
         let now = ctx.clock.monotonic_ms();
-        if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
+        if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < every) { return false; }
         self.scanned_at = Some(now);
         let Ok(procs) = source.snapshot() else { return false };
         if procs.iter().any(|p| classify(p).is_some_and(|m| m.tool == Tool::Codex)) {
@@ -150,6 +150,34 @@ impl CodexWithProcesses {
     }
 }
 
+pub fn codex_adapter(inner: CodexAdapter, source: Option<Box<dyn ProcessSource>>) -> CodexWithProcesses {
+    CodexWithProcesses { inner, source, waits: Watch::default(), limits: Watch::default() }
+}
+
+impl CodexWithProcesses {
+    /// True when the Codex that waits for an answer is gone.
+    fn gone(&mut self, ctx: &AdapterContext) -> bool {
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.waiting() {
+            // Nothing waits: a Codex seen earlier says nothing about a later one, which may run under a name the
+            // scanner does not know (review: an alert was ended 15 s after a `codex` seen hours before).
+            self.waits = Watch::default();
+            return false;
+        }
+        self.waits.gone(SCAN_MS, source.as_mut(), ctx)
+    }
+
+    /// True when a thread stands at a limit and its Codex is gone.
+    fn limited_gone(&mut self, ctx: &AdapterContext) -> bool {
+        let Some(source) = self.source.as_mut() else { return false };
+        if !self.inner.at_limit() {
+            self.limits = Watch::default();
+            return false;
+        }
+        self.limits.gone(LIMIT_SCAN_MS, source.as_mut(), ctx)
+    }
+}
+
 impl Adapter for CodexWithProcesses {
     fn tool(&self) -> Tool { Tool::Codex }
     fn set_waker(&mut self, waker: collector::Waker) { self.inner.set_waker(waker); }
@@ -158,9 +186,7 @@ impl Adapter for CodexWithProcesses {
         // for the previous wait says nothing about the one about to begin, so the
         // next poll looks again at once: the new one may be gone five seconds later.
         if !self.inner.waiting() {
-            self.scanned_at = None;
-            self.seen = false;
-            self.missing = 0;
+            self.waits = Watch::default();
         }
         self.inner.map_hook(body, ctx)
     }
@@ -168,9 +194,10 @@ impl Adapter for CodexWithProcesses {
     fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let mut events = self.inner.poll(ctx)?;
         if self.gone(ctx) {
-            self.missing = 0;
+            self.waits.missing = 0;
             events.extend(self.inner.all_gone(ctx));
         }
+        if self.limited_gone(ctx) { events.extend(self.inner.limited_gone(ctx)); }
         Ok(events)
     }
 }

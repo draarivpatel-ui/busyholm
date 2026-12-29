@@ -531,6 +531,32 @@ fn a_limit_that_is_over() {
 }
 
 #[test]
+fn yesterdays_limit_is_not_todays() {
+    for restarted in [false, true] {
+        let mut day = Day::new("old-limit");
+        let mut c = Claude::open(&mut day, "claude", 10, START);
+        c.prompt(&mut day);
+        day.wait(8 * SECOND);
+        c.hook(&mut day, "StopFailure", json!({"error": "rate_limit"}));
+        c.line(&mut day, json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 429, "error": "rate_limit", "message": {"id": "e", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "stop_sequence"}}));
+        c.register(&mut day, "idle");
+        day.wait(MINUTE);
+        c.exit(&mut day);
+        day.wait(HOUR);
+        if restarted { day.quit_for(9 * HOUR); } else { day.clock.advance(9 * HOUR); day.poll(); }
+        let mut again = Claude::open(&mut day, "claude", 20, "resume");
+        again.turn = 1;
+        day.wait(20 * SECOND);
+        day.see("opened again", Tool::Claude, "claude", "starting");
+        again.prompt(&mut day);
+        // The first answer of a long session takes a while.
+        for s in [2, 5, 8, 20] { day.wait(s * SECOND); day.see(&format!("restarted={restarted}, {s} s more after the prompt"), Tool::Claude, "claude", "working"); }
+        day.rings(&format!("restarted={restarted}"), "limit_hit", 1); day.counted("both days", Tool::Claude, "limit_hits", 1);
+        day.end();
+    }
+}
+
+#[test]
 fn eight_hours_of_sleep_in_the_middle_of_a_turn() {
     // The monotonic clock of macOS and Linux stands still while the computer sleeps, the one of Windows goes on.
     for windows in [false, true] {

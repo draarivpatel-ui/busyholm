@@ -36,6 +36,12 @@ pub(crate) struct Session {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct RolloutStream {
     pub(crate) session: Option<Session>,
+    /// When the thread was made, in seconds, as Codex gives the start of a turn.
+    #[serde(default)]
+    began: Option<u64>,
+    /// The last turn whose start was read, and whether it is a copy of a turn of another thread. Not persisted.
+    #[serde(skip)]
+    turn: Option<(String, bool)>,
     total_tokens: Option<u64>,
     five_hour: Option<EventUsage>,
     weekly: Option<EventUsage>,
@@ -64,12 +70,24 @@ impl RolloutStream {
         match window { Window::FiveHour => self.five_hour.as_ref(), Window::Weekly => self.weekly.as_ref() }
     }
 
-    fn retain_newest(&mut self, value: EventUsage, source_at: u64) -> bool {
+    /// The limit a failed turn ran into. Codex writes the state of the windows just before it (`update_rate_limits` in
+    /// codex-rs/core/src/session/turn.rs): when exactly one of them is used up, it is that one.
+    fn limit(&self, now: u64) -> EventLimit {
+        let full: Vec<_> = [&self.five_hour, &self.weekly].into_iter().flatten().filter(|u| u.used_pct >= 100.0 && u.resets_at > now).collect();
+        let (window, resets_at) = match full[..] {
+            [one] => (if one.window == Window::Weekly { LimitWindow::Weekly } else { LimitWindow::FiveHour }, Some(one.resets_at)),
+            _ => (LimitWindow::Unknown, None),
+        };
+        EventLimit { provider: collector::contracts::common::Provider::Codex, window, resets_at }
+    }
+
+    fn retain_newest(&mut self, value: EventUsage, source_at: u64, now: u64) -> bool {
         let (slot, at) = match value.window {
             Window::FiveHour => (&mut self.five_hour, &mut self.five_hour_at),
             Window::Weekly => (&mut self.weekly, &mut self.weekly_at),
         };
-        if at.is_some_and(|previous| previous > source_at) { return false; }
+        // One from the future (more than a minute) was taken before the clock was set back: it is not the newer one.
+        if at.is_some_and(|previous| previous > source_at && previous <= now + 60_000) { return false; }
         *slot = Some(value); *at = Some(source_at); true
     }
 }
@@ -113,6 +131,7 @@ struct Meta<'a> {
     #[serde(default, borrow)] source: Option<&'a RawValue>,
     #[serde(default, borrow)] parent_thread_id: Option<&'a str>,
     #[serde(default, borrow)] creator_account_id: Option<&'a str>,
+    #[serde(default, borrow)] timestamp: Option<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -182,6 +201,7 @@ struct Message<'a> {
     #[serde(default, borrow)] rate_limits: Option<&'a RawValue>,
     #[serde(default)] info: Option<TokenInfo>,
     #[serde(default, borrow)] turn_id: Option<&'a str>,
+    #[serde(default, borrow)] started_at: Option<&'a RawValue>,
 }
 // Only task_complete.error is terminal. Skip the message and any details inside
 // structured error codes, including transport errors with an HTTP status.
@@ -298,12 +318,16 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
             diag.unknown_envelopes = diag.unknown_envelopes.saturating_add(1); Some(Vec::new())
         },
         EnvelopeKind::SessionMeta => {
-            let session = session(serde_json::from_str(envelope.payload?.get()).ok()?, ctx, root)?;
+            let meta: Meta<'_> = serde_json::from_str(envelope.payload?.get()).ok()?;
+            // Not the time of the line: Codex can write the header after the first turn has begun.
+            let began = source_time(meta.timestamp.and_then(|raw| serde_json::from_str(raw.get()).ok()));
+            let session = session(meta, ctx, root)?;
             // The first header names the file, as in Codex itself: a later one is a copy, in a fork that of the
             // session it was forked from.
             if stream.session.is_some() { return Some(Vec::new()); }
             let event = base(&session, EventKind::SessionStart, EventSource::Log, ctx, et);
             stream.session = Some(session);
+            stream.began = began.map(|ms| ms / 1000);
             Some(vec![event])
         },
         EnvelopeKind::Event => {
@@ -312,14 +336,35 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 diag.unknown_events = diag.unknown_events.saturating_add(1); return Some(Vec::new());
             }
             let Some(session) = stream.session.clone() else { return Some(Vec::new()); };
+            // A helper gets the history of its parent (`spawn_agent`, `fork_turns` is "all" unless told otherwise), and so
+            // does a fork. Codex writes those turns again with the time of now, but with the start they had
+            // (codex-rs/core/src/agent/history.rs, rollout/src/recorder.rs): before this thread was made. When the
+            // clock was set back, the line itself is from before that too.
+            let started = message.started_at.and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok());
+            let before = started.zip(stream.began).is_some_and(|(at, began)| at < began && et.is_none_or(|et| et / 1000 >= began));
             let turn_id = usable_id(message.turn_id).map(|id| ctx.instance(Tool::Codex, &format!("turn:{}:{id}",session.instance)));
+            // The start decides for the whole turn: the clock can be set before its end, and the end has no start time in
+            // Codex 0.144 and older. A turn that began after its own line was written is a copy too: the clock was set
+            // back between the two.
+            let copy = match message.kind {
+                MessageKind::Started => {
+                    let copy = before || started.zip(et).is_some_and(|(at, et)| at > et / 1000 + 1);
+                    stream.turn = turn_id.clone().map(|id| (id, copy));
+                    copy
+                },
+                MessageKind::Complete | MessageKind::Aborted => match &stream.turn {
+                    Some((id, copy)) if Some(id) == turn_id.as_ref() => *copy,
+                    _ => before,
+                },
+                _ => false,
+            };
+            if copy { return Some(Vec::new()); }
             let mut event = match message.kind {
                 MessageKind::Started => base(&session, EventKind::TurnStart, EventSource::Log, ctx, et),
                 MessageKind::Complete => match message.failure() {
                     Some(Failure::Limit) => {
                         let mut event = base(&session, EventKind::LimitHit, EventSource::Log, ctx, et);
-                        event.limit = Some(EventLimit { provider: collector::contracts::common::Provider::Codex,
-                            window: LimitWindow::Unknown, resets_at: None }); event
+                        event.limit = Some(stream.limit(et.unwrap_or(ctx.now_ms()))); event
                     },
                     Some(Failure::Error(class)) => {
                         let mut event = base(&session, EventKind::Error, EventSource::Log, ctx, et);
@@ -455,7 +500,7 @@ fn token_events(stream: &mut RolloutStream, session: &Session, message: Message<
         let mut windows = Vec::new();
         for raw in std::iter::once(primary).chain(limits.secondary.as_ref()) {
             let Some(value) = usage(raw, sample_at.min(ctx.now_ms()), diag) else { continue; };
-            if windows.contains(&value.window) || !stream.retain_newest(value.clone(), sample_at) { continue; }
+            if windows.contains(&value.window) || !stream.retain_newest(value.clone(), sample_at, ctx.now_ms()) { continue; }
             windows.push(value.window);
             let mut event = base(session, EventKind::UsageSample, EventSource::Log, ctx, et);
             event.usage = Some(value); events.push(event);

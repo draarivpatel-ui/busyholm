@@ -394,19 +394,26 @@ impl TranscriptReader {
         }
     }
 
+    /// Older than `STALE_MS`.
+    pub fn is_history(e: &PendingEvent, now_ms: u64) -> bool {
+        now_ms.saturating_sub(e.et.unwrap_or(now_ms)) > STALE_MS
+    }
+
+    /// Does it say what the session does now?
+    pub fn bears_state(e: &PendingEvent) -> bool {
+        matches!(
+            e.kind,
+            EventKind::TurnStart | EventKind::TurnEnd | EventKind::TurnInterrupted | EventKind::Error | EventKind::LimitHit
+        )
+    }
+
     /// Keep live events; collapse events older than `STALE_MS` to the last state-bearing one
     /// per instance (an app start must not replay history as live activity).
     pub fn reduce_history(events: Vec<PendingEvent>, now_ms: u64) -> Vec<PendingEvent> {
-        let is_history = |e: &PendingEvent| now_ms.saturating_sub(e.et.unwrap_or(now_ms)) > STALE_MS;
-        let bearing = |e: &PendingEvent| {
-            matches!(
-                e.kind,
-                EventKind::TurnStart | EventKind::TurnEnd | EventKind::TurnInterrupted | EventKind::Error | EventKind::LimitHit
-            )
-        };
+        let is_history = |e: &PendingEvent| Self::is_history(e, now_ms);
         let mut last_idx: HashMap<InstanceId, usize> = HashMap::new();
         for (i, e) in events.iter().enumerate() {
-            if is_history(e) && bearing(e) {
+            if is_history(e) && Self::bears_state(e) {
                 last_idx.insert(e.instance.clone(), i);
             }
         }

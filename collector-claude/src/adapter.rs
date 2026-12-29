@@ -462,8 +462,12 @@ impl ClaudeCore {
             let reader = &mut entry.reader;
             let bad_before = reader.stats.bad_lines;
             let role = entry.role.clone();
+            // A transcript met while Busyholm runs is an old session that goes on (or a new one). What it told long ago,
+            // yesterday's limit say, is not news. But a limit that still holds, when nothing came after it, does count.
+            let old_news = !rebuild && entry.state.id.is_none();
+            let mut lines: Vec<PendingEvent> = Vec::new();
             match tail_step(&self.fsx, &path, &mut entry.state, entry.start, &mut |line| {
-                events.extend(reader.on_line(line, &role, &env));
+                lines.extend(reader.on_line(line, &role, &env));
             }) {
                 Ok(o) => {
                     self.stats.oversize_lines += u64::from(o.skipped_oversize);
@@ -471,6 +475,14 @@ impl ClaudeCore {
                 }
                 Err(_) => dead.push(path),
             }
+            if old_news {
+                lines = TranscriptReader::reduce_history(lines, now_ms);
+                let goes_on: HashSet<InstanceId> = lines.iter().filter(|e| !TranscriptReader::is_history(e, now_ms) && TranscriptReader::bears_state(e))
+                    .map(|e| e.instance.clone()).collect();
+                lines.retain(|e| !TranscriptReader::is_history(e, now_ms)
+                    || !goes_on.contains(&e.instance) && e.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|at| at > now_ms));
+            }
+            events.extend(lines);
             self.stats.bad_lines += reader.stats.bad_lines - bad_before;
         }
         for p in dead {

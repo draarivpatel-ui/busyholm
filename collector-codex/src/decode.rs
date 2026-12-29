@@ -64,12 +64,13 @@ impl RolloutStream {
         match window { Window::FiveHour => self.five_hour.as_ref(), Window::Weekly => self.weekly.as_ref() }
     }
 
-    fn retain_newest(&mut self, value: EventUsage, source_at: u64) -> bool {
+    fn retain_newest(&mut self, value: EventUsage, source_at: u64, now: u64) -> bool {
         let (slot, at) = match value.window {
             Window::FiveHour => (&mut self.five_hour, &mut self.five_hour_at),
             Window::Weekly => (&mut self.weekly, &mut self.weekly_at),
         };
-        if at.is_some_and(|previous| previous > source_at) { return false; }
+        // One from the future (more than a minute) was taken before the clock was set back: it is not the newer one.
+        if at.is_some_and(|previous| previous > source_at && previous <= now + 60_000) { return false; }
         *slot = Some(value); *at = Some(source_at); true
     }
 }
@@ -455,7 +456,7 @@ fn token_events(stream: &mut RolloutStream, session: &Session, message: Message<
         let mut windows = Vec::new();
         for raw in std::iter::once(primary).chain(limits.secondary.as_ref()) {
             let Some(value) = usage(raw, sample_at.min(ctx.now_ms()), diag) else { continue; };
-            if windows.contains(&value.window) || !stream.retain_newest(value.clone(), sample_at) { continue; }
+            if windows.contains(&value.window) || !stream.retain_newest(value.clone(), sample_at, ctx.now_ms()) { continue; }
             windows.push(value.window);
             let mut event = base(session, EventKind::UsageSample, EventSource::Log, ctx, et);
             event.usage = Some(value); events.push(event);

@@ -14,7 +14,10 @@ impl UsageStore {
             || !root.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase()) {return false;}
         if account.as_ref().is_some_and(|id|id.len()!=32||!id.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())) {return false;}
         let key=(sample.provider,sample.window,account,root);
-        if let Some(old)=self.samples.get(&key) {if sample.observed_at<=old.observed_at {return false;}}
+        if let Some(old)=self.samples.get(&key) {
+            // One from the future (more than a minute) was taken before the clock was set back: it is not the newer one.
+            if sample.observed_at<=old.observed_at&&old.observed_at<=now.saturating_add(60000) {return false;}
+        }
         if !self.samples.contains_key(&key)&&self.samples.len()>=16 {return false;}
         self.samples.insert(key,sample); true
     }

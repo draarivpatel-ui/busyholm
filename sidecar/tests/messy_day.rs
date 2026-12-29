@@ -600,6 +600,28 @@ fn the_clock_jumps_by_hours() {
 }
 
 #[test]
+fn the_usage_after_the_clock_was_set_back() {
+    let mut day = Day::new("usage-back");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day);
+    let usage = |x: &Codex, day: &mut Day, used: u32| {
+        let resets = (day.clock.now_ms() + 3 * HOUR) / 1000;
+        x.line(day, "event_msg", json!({"type": "token_count", "info": {"total_token_usage": {"total_tokens": 1000 + used}}, "rate_limits": {"limit_id": "codex", "primary": {"used_percent": used, "window_minutes": 300, "resets_at": resets}, "secondary": null, "rate_limit_reached_type": null}}));
+        day.hook(Tool::Claude, json!({"session_id": "claude", "rate_limits": {"five_hour": {"used_percentage": used, "resets_at": resets}}}));
+        day.wait(3 * SECOND);
+    };
+    usage(&x, &mut day, 40);
+    let now = day.clock.now_ms();
+    day.clock.set_wall(now - 3 * HOUR);
+    day.wait(5 * SECOND);
+    usage(&x, &mut day, 60);
+    day.wait(10 * MINUTE);
+    usage(&x, &mut day, 70);
+    for l in day.core.snapshot().limits { if l.used_pct != 70.0 { day.wrong.push(format!("{:?} shows {} %, right is 70 %", l.provider, l.used_pct)); } }
+    day.end();
+}
+
+#[test]
 fn midnight_and_a_change_of_time_zone() {
     /// The offset from UTC in seconds, which a journey or summer time changes.
     struct Journey(Mutex<i32>);

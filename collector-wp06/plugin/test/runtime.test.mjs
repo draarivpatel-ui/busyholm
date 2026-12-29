@@ -67,9 +67,11 @@ test("M7: the hooks do not read the runtime file themselves (events after the in
   const { runtimeFile } = setup();
   const posts = [];
   const hooks = await start({ runtimeFile, transport: (u) => { posts.push(u); return Promise.resolve({ ok: true, status: 204 }); } });
+  await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => posts.length === 1), "the background initial load posted the first event");
   writeFileSync(runtimeFile, "{not json");
   await hooks.event({ event: IDLE() });
-  assert.equal(posts.length, 1, "posted at once from the cached runtime, with no file read in the hook");
+  assert.ok(await waitFor(() => posts.length === 2), "posted at once from the cached runtime, with no file read in the hook");
 });
 
 test("M9: every POST refuses redirects so event data cannot leave loopback", async () => {
@@ -77,6 +79,7 @@ test("M9: every POST refuses redirects so event data cannot leave loopback", asy
   const inits = [];
   const hooks = await start({ runtimeFile, transport: (u, i) => { inits.push(i); return Promise.resolve({ ok: true, status: 204 }); } });
   await hooks.event({ event: IDLE() });
+  assert.ok(await waitFor(() => inits.length === 1), "the background initial load posted the first event");
   assert.equal(inits[0].redirect, "error");
 });
 

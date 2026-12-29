@@ -118,6 +118,8 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   assert.equal(typeof subscribed.signal?.aborted, "boolean");
   assert.deepEqual(toolHooks.map((hook) => hook.name), ["execute.after"]);
   stream.push({ type: "session.execution.started", data: { sessionID: SID } });
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "session.busy");
   await toolHooks[0].callback({ tool: "shell", sessionID: SID, status: "completed", result: {} });
   await waitForPosts(posts, 2);
   assert.deepEqual(posts.map((p) => p.body.type), ["session.busy", "tool.after"]);

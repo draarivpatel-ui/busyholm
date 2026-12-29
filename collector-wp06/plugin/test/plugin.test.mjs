@@ -156,6 +156,19 @@ test("permission and question events, both payload shapes, are deduplicated by r
   assert.equal(posts[0].body.sid, sha(SID));
 });
 
+test("OpenCode v2 form events ask and answer questions (form.created/replied/cancelled)", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") }); // duplicate delivery
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-replied.json") });
+  await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-cancelled.json") });
+  await tick();
+  assert.deepEqual(posts.map((p) => p.body.type), ["question.asked", "question.replied", "question.replied"]);
+  assert.equal(posts[0].body.rid, sha("bca1a700-0000-4000-8000-0000000000c1"));
+  assert.equal(posts[0].body.sid, sha(SID));
+});
+
 test("errors are reduced to a closed class; the message text is never read", async () => {
   const { posts, options } = recorder();
   const hooks = await start(options);

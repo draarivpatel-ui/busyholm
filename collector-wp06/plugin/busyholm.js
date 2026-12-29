@@ -184,6 +184,28 @@ function fromEvent(event, state) {
       const type = event.type.startsWith("question") ? "question.asked" : "permission.asked";
       return wire(type, { ...ids(state, id), rid });
     }
+    case "form.created":
+    case "form.replied":
+    case "form.cancelled": {
+      // OpenCode v2 asks the user through forms (packages/core/src/form.ts, Form.Event.*):
+      // created carries { form: { id, sessionID, ... } }, replied and cancelled carry
+      // { id, sessionID } flat. The question.* names above never fire on current OpenCode.
+      // A cancelled form closes the question without an answer, so it answers the wait.
+      const form = isObj(props.form) ? props.form : props;
+      const id = str(form.sessionID);
+      const req = str(form.id);
+      if (!id) return null;
+      const rid = req ? digest(req) : null;
+      if (event.type === "form.created") {
+        if (rid) {
+          if (state.seenRequests.has(rid)) return null;
+          state.seenRequests.add(rid);
+          if (state.seenRequests.size > SEEN_CAP) state.seenRequests.delete(state.seenRequests.values().next().value);
+        }
+        return wire("question.asked", { ...ids(state, id), rid });
+      }
+      return wire("question.replied", { ...ids(state, id), rid });
+    }
     case "permission.replied":
     case "permission.v2.replied":
     case "question.replied":

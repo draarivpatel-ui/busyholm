@@ -1250,3 +1250,27 @@ fn a_codex_that_ended_comes_back_after_the_clock_was_set_back() {
     day.see("the end", Tool::Codex, "codex", "your_turn"); day.counted("both turns", Tool::Codex, "turns", 2);
     day.end();
 }
+
+#[test]
+fn an_old_limit_does_not_come_back_when_the_session_already_worked_again() {
+    // Without hooks. The new prompt and its answer are both written before Busyholm looks for transcripts again.
+    let mut day = Day::new("worked-again");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    c.prompt(&mut day); day.wait(8 * SECOND);
+    let limit = refused(&day, Some(72 * HOUR));
+    c.line(&mut day, limit); c.register(&mut day, "idle");
+    day.wait(MINUTE); c.exit(&mut day); day.wait(HOUR);
+    day.quit_for(2 * HOUR);
+    let started = day.clock.now_ms();
+    day.procs.0.lock().unwrap().push(ProcInfo { pid: 20, start_ms: started, name: "2.1.296".into(), path: Some("/Users/someone/.local/share/claude/versions/2.1.296".into()) });
+    let mut again = Claude { id: "claude".into(), pid: 20, started, turn: 2, calls: 10 };
+    again.register(&mut day, "busy");
+    again.line(&mut day, json!({"type": "user", "promptId": again.prompt_id(), "origin": {"kind": "human"}, "message": {"role": "user", "content": "x"}}));
+    let said = again.says(json!({"type": "text", "text": "x"}), "end_turn");
+    again.line(&mut day, said); again.register(&mut day, "idle");
+    day.wait(12 * SECOND);
+    let id = day.ctx.instance(Tool::Claude, "claude");
+    let shown = day.core.snapshot().agents.iter().find(|a| a.id == id).map(|a| (name(a.state), a.limited_until));
+    if shown.as_ref().is_none_or(|(state, until)| state == "limited" || until.is_some()) { day.wrong.push(format!("it worked again and shows {shown:?}")); }
+    day.end();
+}

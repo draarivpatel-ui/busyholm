@@ -477,7 +477,10 @@ impl ClaudeCore {
             }
             if old_news {
                 lines = TranscriptReader::reduce_history(lines, now_ms);
-                lines.retain(|e| !TranscriptReader::is_history(e, now_ms) || e.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|at| at > now_ms));
+                let goes_on: HashSet<InstanceId> = lines.iter().filter(|e| !TranscriptReader::is_history(e, now_ms) && TranscriptReader::bears_state(e))
+                    .map(|e| e.instance.clone()).collect();
+                lines.retain(|e| !TranscriptReader::is_history(e, now_ms)
+                    || !goes_on.contains(&e.instance) && e.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|at| at > now_ms));
             }
             events.extend(lines);
             self.stats.bad_lines += reader.stats.bad_lines - bad_before;

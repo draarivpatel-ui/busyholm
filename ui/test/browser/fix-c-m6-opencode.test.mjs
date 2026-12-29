@@ -31,6 +31,45 @@ test('onboarding: OpenCode is disabled and the page gives the core\'s reason', a
   await p.ctx.close();
 });
 
+test('onboarding and settings: a missing OpenCode is optional, not a missing requirement', async () => {
+  const missing = 'OpenCode is optional and was not found on this computer.';
+  const p = await h.page({ snapshot: null, settings: DEFAULT_SETTINGS, connect: CONNECT, onboarded: false, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'onboarding.html');
+  await p.click('#ob-next');
+  await p.waitForSelector('#ob-parts [data-part="claude_hooks"]');
+  const onboarding = await p.evaluate(() => ({
+    opencodeRow: !!document.querySelector('#ob-parts [data-part="opencode_plugin"]'),
+    text: document.querySelector('#ob-parts').textContent,
+  }));
+  assert.equal(onboarding.opencodeRow, false);
+  assert.ok(!onboarding.text.includes('Not found on this computer'), onboarding.text);
+  await p.ctx.close();
+
+  const s = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await s.goto(h.base + 'settings.html');
+  await s.waitForSelector('[data-row-part="opencode_plugin"]');
+  assert.equal(await s.textContent('[data-row-part="opencode_plugin"] .status'), missing);
+  await s.ctx.close();
+});
+
+test('onboarding: an available OpenCode is never selected by itself', async () => {
+  const available = {
+    ...CONNECT,
+    parts: CONNECT.parts.map((p) => (p.part === 'opencode_plugin' ? { ...p, available: true } : p)),
+  };
+  const p = await h.page({ snapshot: null, settings: DEFAULT_SETTINGS, connect: available, onboarded: false, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'onboarding.html');
+  await p.click('#ob-next');
+  await p.waitForSelector('#ob-parts [data-part="opencode_plugin"]');
+  const row = await p.evaluate(() => {
+    const input = document.querySelector('#ob-parts [data-part="opencode_plugin"] input');
+    return { disabled: input.disabled, checked: input.checked };
+  });
+  assert.equal(row.disabled, false);
+  assert.equal(row.checked, false);
+  await p.ctx.close();
+});
+
 test('settings: the OpenCode row shows the reason and its Connect button is disabled', async () => {
   const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT_M6, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
   await p.goto(h.base + 'settings.html');

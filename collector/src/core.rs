@@ -184,7 +184,10 @@ impl Collector {
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
             // A new turn or session starts afresh.
             if !matches!(e.kind,E::TurnStart|E::SessionStart) {
-                let i=self.instances.get_mut(&e.instance).unwrap();i.turn_started=Some(start);i.view.turn_id=turn.or(i.view.turn_id.take());
+                // When another turn speaks, the silent one is over and only the start of this one was missed.
+                let i=self.instances.get_mut(&e.instance).unwrap();
+                let other=turn.is_some()&&i.view.turn_id.is_some()&&turn!=i.view.turn_id;
+                i.turn_started=Some(if other{mono}else{start});i.view.turn_id=i.view.turn_id.take().or(turn);
             }
         }
         Ok(())

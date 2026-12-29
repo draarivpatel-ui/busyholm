@@ -1190,3 +1190,19 @@ fn a_codex_turn_ends_although_the_clock_was_set_back_and_forth() {
     day.see("the end", Tool::Codex, "codex", "your_turn"); day.rings("the end", "turn_end", 1); day.counted("the end", Tool::Codex, "turns", 1);
     day.end();
 }
+
+#[test]
+fn the_turn_that_speaks_after_a_long_silence_is_the_current_one() {
+    let mut day = Day::new("silence");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day);
+    day.wait(5 * SECOND);
+    day.wait(40 * MINUTE);
+    day.count_shown("nothing for 40 minutes", 0);
+    // The start of the next turn was not read.
+    x.turn += 1; x.turn_started = day.clock.now_ms();
+    x.complete(&mut day, Value::Null);
+    day.wait(3 * SECOND);
+    day.see("the end of the next turn", Tool::Codex, "codex", "your_turn"); day.rings("the end of the next turn", "turn_end", 1); day.counted("the end of the next turn", Tool::Codex, "turns", 1);
+    day.end();
+}

@@ -131,8 +131,9 @@ pub struct Collector {
     /// Error or Limited state has faded to Idle. Kept apart from `completed`: a Stop-hook end of the
     /// same turn must not block the first real failure that supersedes it.
     failed:BTreeMap<(String,String,String),u64>,
-    /// Instances whose end is known. A late event of a child must not put a finished parent back as a placeholder.
-    ended:BTreeMap<String,u64>,
+    /// Instances whose end is known (monotonic and wall time). A late event of a child must not put a finished parent
+    /// back as a placeholder, and neither must the last lines of its own log bring an instance back.
+    ended:BTreeMap<String,(u64,u64)>,
     resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
     usage_stale:Vec<bool>,
@@ -171,7 +172,7 @@ impl Collector {
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
-        }); self.dirty=true; Ok(())
+        }); self.ended.remove(&e.instance); self.dirty=true; Ok(())
     }
     /// Makes sure the connector exists (at most 16); false when there is no room.
     fn add_connector(&mut self,tool:Tool,root_id:&str)->bool {
@@ -357,7 +358,7 @@ impl Collector {
             let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
-        if ended {self.ended.insert(id.to_string(),self.clock.monotonic_ms());}
+        if ended {self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms()));}
         let above=self.instances.remove(id).and_then(|i|i.view.parent);
         for (child,explicit) in children {
             let waits=self.instances.get(&child).is_some_and(|i|matches!(i.view.state,S::NeedsYou|S::Limited))||self.child_waiting(&child);
@@ -392,8 +393,8 @@ impl Collector {
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
-        self.ended.retain(|_,t|now.saturating_sub(*t)<86400000);
-        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.ended.remove(&key);}
+        self.ended.retain(|_,(t,_)|now.saturating_sub(*t)<86400000);
+        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -424,6 +425,11 @@ impl Collector {
         if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {
             if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
+        }
+        // The log is read up to a second after the hook that ended a session or a helper (a new file up to five seconds),
+        // and Codex writes the end of a turn after its Stop hook. Only a turn that began later brings the agent back.
+        if new&&e.source==EventSource::Log&&self.ended.get(&e.instance).is_some_and(|(_,end)|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=*end)) {
+            self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;

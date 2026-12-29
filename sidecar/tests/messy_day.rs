@@ -341,6 +341,70 @@ fn an_ordinary_turn_of_both() {
 }
 
 #[test]
+fn a_short_headless_run_leaves_nobody() {
+    for pause in [300, 1_500, 4_000, 7_000] {
+        let mut day = Day::new("headless");
+        let mut c = Claude::open(&mut day, "claude", 10, START);
+        c.prompt(&mut day);
+        day.wait(pause);
+        let t = c.tool(&mut day, "Read"); day.clock.advance(80); c.result(&mut day, "Read", &t);
+        day.wait(pause);
+        c.finish(&mut day); c.exit(&mut day);
+        for s in [1, 2, 6, 20] { day.wait(s * SECOND); day.count_shown(&format!("steps of {pause} ms, {s} s after the end"), 0); }
+        day.rings("one end", "turn_end", 1);
+        day.counted("the day", Tool::Claude, "turns", 1); day.counted("the day", Tool::Claude, "sessions", 1);
+        day.end();
+    }
+}
+
+#[test]
+fn a_claude_helper_that_is_done_is_gone() {
+    let mut day = Day::new("claude-helper");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    c.prompt(&mut day);
+    day.wait(2 * SECOND);
+    let task = c.tool(&mut day, "Agent");
+    c.helper(&mut day, "h1");
+    c.helper_line(&mut day, "h1", json!({"type": "user", "isSidechain": true, "message": {"role": "user", "content": "x"}}));
+    day.wait(8 * SECOND);
+    day.see("the helper works", Tool::Claude, "claude", "working"); day.count_shown("the helper works", 2);
+    c.hook(&mut day, "PreToolUse", json!({"agent_id": "h1", "tool_name": "Read", "tool_use_id": "h1-a"}));
+    c.hook(&mut day, "PostToolUse", json!({"agent_id": "h1", "tool_name": "Read", "tool_use_id": "h1-a"}));
+    c.helper_line(&mut day, "h1", json!({"type": "assistant", "isSidechain": true, "message": {"id": "mh", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "end_turn", "usage": {"input_tokens": 5, "output_tokens": 5}}}));
+    c.hook(&mut day, "SubagentStop", json!({"agent_id": "h1"}));
+    c.result(&mut day, "Agent", &task);
+    for s in [1, 5, 30] { day.wait(s * SECOND); day.count_shown(&format!("{s} s after the helper"), 1); }
+    day.see("the main one goes on", Tool::Claude, "claude", "working");
+    c.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Claude, "claude", "your_turn"); day.rings("the end", "turn_end", 1);
+    day.end();
+}
+
+#[test]
+fn a_codex_helper_that_is_done_is_gone() {
+    let mut day = Day::new("codex-helper");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day);
+    day.wait(2 * SECOND);
+    let mut h = x.child("helper");
+    let meta = h.meta(&day); let file = h.file.clone();
+    day.append(&file, &[meta]);
+    h.started(&mut day); h.hook(&mut day, "SubagentStart", json!({}));
+    day.wait(8 * SECOND);
+    day.count_shown("the helper works", 2);
+    let t = h.tool(&mut day); day.wait(2 * SECOND); h.result(&mut day, &t);
+    day.wait(2 * SECOND);
+    h.finish(&mut day);
+    for s in [1, 5, 30] { day.wait(s * SECOND); day.count_shown(&format!("{s} s after the helper"), 1); }
+    day.see("the main one goes on", Tool::Codex, "codex", "working");
+    x.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the end", Tool::Codex, "codex", "your_turn");
+    day.end();
+}
+
+#[test]
 fn a_restart_in_every_other_state() {
     let mut day = Day::new("restart-states");
     let ids = ["asks", "done", "error", "limit", "helper"];

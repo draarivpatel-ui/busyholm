@@ -1206,3 +1206,27 @@ fn the_turn_that_speaks_after_a_long_silence_is_the_current_one() {
     day.see("the end of the next turn", Tool::Codex, "codex", "your_turn"); day.rings("the end of the next turn", "turn_end", 1); day.counted("the end of the next turn", Tool::Codex, "turns", 1);
     day.end();
 }
+
+#[test]
+fn a_codex_that_went_on_after_its_limit_is_not_taken_for_a_limited_one() {
+    for (label, state) in [("its next turn failed", "error"), ("its next turn was interrupted", "your_turn"), ("its next turn was interrupted before an answer", "none")] {
+        let mut day = Day::new("went-on");
+        let mut x = Codex::open(&mut day, "codex");
+        x.prompt(&mut day);
+        day.wait(8 * SECOND);
+        x.complete(&mut day, json!({"message": "x", "codex_error_info": "usage_limit_exceeded"}));
+        day.wait(2 * MINUTE);
+        day.see("the limit", Tool::Codex, "codex", "limited");
+        x.prompt(&mut day);
+        day.wait(8 * SECOND);
+        if state != "none" { let t = x.tool(&mut day); day.wait(8 * SECOND); x.result(&mut day, &t); day.wait(8 * SECOND); }
+        if state == "error" { x.complete(&mut day, json!({"message": "x", "codex_error_info": "unauthorized"})); }
+        else { x.line(&mut day, "event_msg", json!({"type": "turn_aborted", "turn_id": x.turn_id(), "reason": "interrupted", "started_at": x.turn_started / 1000})); }
+        day.wait(2 * MINUTE);
+        // The window is closed. What it ended with stays to be read, only a limit nobody waits at any more goes.
+        day.procs.0.lock().unwrap().clear();
+        day.wait(4 * MINUTE);
+        day.see(label, Tool::Codex, "codex", state);
+        day.end();
+    }
+}

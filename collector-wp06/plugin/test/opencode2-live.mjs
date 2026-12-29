@@ -107,30 +107,31 @@ const llm = createServer(async (req, res) => {
     }
     const body = JSON.parse(await readBody(req) || "{}");
     const messages = Array.isArray(body.messages) ? body.messages : [];
-    const userText = messages.filter((m) => m && m.role === "user").map((m) => textOf(m.content)).join("\n");
+    const userTexts = messages.filter((m) => m && m.role === "user").map((m) => textOf(m.content));
+    const latestUserText = userTexts.at(-1) ?? "";
     const hasToolAnswer = messages.some((m) => m && (m.role === "tool" || textOf(m.content).includes("<tool_use_result>")));
     const tools = Array.isArray(body.tools) ? body.tools.map((t) => t?.function?.name ?? t?.name).filter(Boolean) : [];
     llmRequests.push({
       model: body.model,
       stream: body.stream === true,
       tools,
-      marker: userText.includes("BH_USE_SHELL") ? "shell" : userText.includes("BH_FAIL_SERVER") ? "fail-server" : userText.includes("BH_FAIL_AUTH") ? "fail-auth" : userText.includes("BH_SLOW_TURN") ? "slow" : "plain",
+      marker: latestUserText.includes("BH_USE_SHELL") ? "shell" : latestUserText.includes("BH_FAIL_SERVER") ? "fail-server" : latestUserText.includes("BH_FAIL_AUTH") ? "fail-auth" : latestUserText.includes("BH_SLOW_TURN") ? "slow" : "plain",
       toolAnswer: hasToolAnswer,
     });
-    if (userText.includes("BH_FAIL_SERVER") && !hasToolAnswer) {
+    if (latestUserText.includes("BH_FAIL_SERVER")) {
       res.writeHead(500, { "content-type": "application/json", "x-should-retry": "false" });
       res.end(JSON.stringify({ error: { message: "invented server failure for the Busyholm proof", type: "server_error" } }));
       return;
     }
-    if (userText.includes("BH_FAIL_AUTH") && !hasToolAnswer) {
+    if (latestUserText.includes("BH_FAIL_AUTH")) {
       res.writeHead(401, { "content-type": "application/json", "x-should-retry": "false" });
       res.end(JSON.stringify({ error: { message: "invented auth failure for the Busyholm proof", type: "authentication_error" } }));
       return;
     }
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-    if (userText.includes("BH_USE_SHELL") && !hasToolAnswer && tools.includes("shell")) {
+    if (latestUserText.includes("BH_USE_SHELL") && !hasToolAnswer && tools.includes("shell")) {
       res.end(toolCall("call_busyholm_proof", "shell", { command: "printf busyholm-proof", workdir: project }));
-    } else if (userText.includes("BH_SLOW_TURN") && !hasToolAnswer) {
+    } else if (latestUserText.includes("BH_SLOW_TURN")) {
       // The harness interrupts this turn; keep the stream open without sending content.
       const timer = setInterval(() => res.write(": waiting\n\n"), 250);
       req.on("close", () => clearInterval(timer));
@@ -320,6 +321,8 @@ function unwrapSession(value) {
   throw new Error(`session response had no id: ${JSON.stringify(value).slice(0, 300)}`);
 }
 
+const captureIds = {};
+
 async function driveCapture() {
   const parent = unwrapSession(await api("POST", "/api/session", {
     title: "Busyholm OpenCode proof",
@@ -331,6 +334,8 @@ async function driveCapture() {
     title: "Busyholm helper proof",
     model: { providerID: "test", id: "test-model" },
   }));
+  captureIds.parent = parent.id;
+  captureIds.child = childSession.id;
 
   const permission = await api("POST", `/api/session/${encodeURIComponent(parent.id)}/permission`, {
     action: "busyholm-proof-action",
@@ -340,6 +345,7 @@ async function driveCapture() {
   if (permission?.effect !== "ask") throw new Error(`permission was not asked: ${JSON.stringify(permission).slice(0, 300)}`);
   const permissionID = permission?.id;
   if (!permissionID) throw new Error(`permission response had no id: ${JSON.stringify(permission).slice(0, 300)}`);
+  captureIds.permission = permissionID;
   await api("POST", `/api/session/${encodeURIComponent(parent.id)}/permission/${encodeURIComponent(permissionID)}/reply`, { decision: "once" });
 
   const formOne = await api("POST", `/api/session/${encodeURIComponent(parent.id)}/form`, {
@@ -348,6 +354,7 @@ async function driveCapture() {
   });
   const formOneID = formOne?.id;
   if (!formOneID) throw new Error(`form response had no id: ${JSON.stringify(formOne).slice(0, 300)}`);
+  captureIds.formOne = formOneID;
   await api("POST", `/api/session/${encodeURIComponent(parent.id)}/form/${encodeURIComponent(formOneID)}/reply`, {
     answer: { answer: "proof" },
   });
@@ -355,6 +362,7 @@ async function driveCapture() {
     title: "Busyholm proof cancellation",
     fields: [{ key: "answer", type: "string", title: "Proof answer" }],
   });
+  captureIds.formTwo = formTwo.id;
   await api("DELETE", `/api/session/${encodeURIComponent(parent.id)}/form/${encodeURIComponent(formTwo.id)}`);
 
   await api("POST", `/api/session/${encodeURIComponent(parent.id)}/prompt`, { text: "Please answer with the proof word." });
@@ -417,6 +425,97 @@ function writeOut(name, value) {
   return text;
 }
 
+const CLEAN_IDS = {
+  parent: "bca1a700-0000-4000-8000-00000000007f",
+  child: "bca1a700-0000-4000-8000-000000000080",
+  permission: "bca1a700-0000-4000-8000-0000000000a1",
+  formOne: "bca1a700-0000-4000-8000-0000000000c1",
+  formTwo: "bca1a700-0000-4000-8000-0000000000c2",
+};
+function cleanId(value) {
+  for (const [key, clean] of Object.entries(CLEAN_IDS)) if (value === captureIds[key]) return clean;
+  return typeof value === "string" && value ? "bca1a700-0000-4000-8000-0000000000ff" : undefined;
+}
+function cleanEvent(event) {
+  const d = event.data && typeof event.data === "object" ? event.data : {};
+  const sid = cleanId(d.sessionID);
+  switch (event.type) {
+    case "session.created": {
+      const data = { sessionID: sid };
+      if (d.parentID) data.parentID = cleanId(d.parentID);
+      return { type: event.type, data };
+    }
+    case "session.deleted":
+    case "session.execution.started":
+    case "session.execution.succeeded":
+      return { type: event.type, data: { sessionID: sid } };
+    case "session.execution.interrupted":
+      return { type: event.type, data: { sessionID: sid, reason: typeof d.reason === "string" ? d.reason : "user" } };
+    case "session.execution.failed": {
+      const error = d.error && typeof d.error === "object" ? d.error : {};
+      const cleaned = { type: typeof error.type === "string" ? error.type : "unknown" };
+      if (typeof error.status === "number") cleaned.status = error.status;
+      return { type: event.type, data: { sessionID: sid, error: cleaned } };
+    }
+    case "session.usage.updated": {
+      const t = d.tokens && typeof d.tokens === "object" ? d.tokens : {};
+      const cache = t.cache && typeof t.cache === "object" ? t.cache : {};
+      return {
+        type: event.type,
+        data: {
+          sessionID: sid,
+          tokens: {
+            input: t.input ?? 0,
+            output: t.output ?? 0,
+            reasoning: t.reasoning ?? 0,
+            cache: { read: cache.read ?? 0, write: cache.write ?? 0 },
+          },
+        },
+      };
+    }
+    case "permission.asked":
+      return { type: event.type, data: { id: cleanId(d.id), sessionID: sid, action: "busyholm-proof-action", resources: ["proof-resource"] } };
+    case "permission.replied":
+      return { type: event.type, data: { sessionID: sid, requestID: cleanId(d.requestID), reply: typeof d.reply === "string" ? d.reply : "once" } };
+    case "form.created": {
+      const form = d.form && typeof d.form === "object" ? d.form : {};
+      return {
+        type: event.type,
+        data: {
+          form: {
+            id: cleanId(form.id),
+            sessionID: cleanId(form.sessionID),
+            title: "proof question",
+            fields: [{ key: "answer", type: "string", title: "proof answer" }],
+          },
+        },
+      };
+    }
+    case "form.replied":
+      return { type: event.type, data: { id: cleanId(d.id), sessionID: sid, answer: { answer: "proof" } } };
+    case "form.cancelled":
+      return { type: event.type, data: { id: cleanId(d.id), sessionID: sid } };
+    default:
+      return null;
+  }
+}
+function fixtureCandidates() {
+  const wanted = [
+    "session.created", "session.deleted", "session.execution.started", "session.execution.succeeded",
+    "session.execution.failed", "session.execution.interrupted", "session.usage.updated",
+    "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
+  ];
+  const out = {};
+  for (const type of wanted) {
+    const matches = events.filter((event) => event.type === type).map(cleanEvent).filter(Boolean);
+    matches.forEach((event, index) => {
+      const name = `${type.replaceAll(".", "-")}${index ? `-${index + 1}` : ""}`;
+      out[name] = event;
+    });
+  }
+  return out;
+}
+
 function summarizeEvents() {
   return events.map((event) => ({ type: event.type, data: event.data }));
 }
@@ -442,10 +541,13 @@ try {
     await driveCapture();
     const eventText = writeOut("opencode-events.json", summarizeEvents());
     const postText = writeOut("busyholm-posts.json", summarizePosts());
+    const fixtureText = writeOut("derived-fixtures.json", fixtureCandidates());
     console.log("Busyholm plugin posts captured in the real OpenCode run:");
     console.log(postText);
     console.log("OpenCode bus events captured in the same run:");
     console.log(eventText);
+    console.log("Sanitized fixture candidates derived from those events:");
+    console.log(fixtureText);
   } else {
     throw new Error(`unknown mode ${mode}`);
   }

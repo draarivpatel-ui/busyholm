@@ -508,6 +508,15 @@ impl Collector {
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
             &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+        // A limit from before this resident came: an old session that goes on while the limit still holds. It was announced
+        // then, or the person saw it in the terminal, so it is shown and neither rings nor counts. Once a turn began, the
+        // answer to that tells.
+        if e.kind==E::LimitHit&&e.source==EventSource::Log&&e.et.is_some_and(|at|at<i.view.started_at&&wall.saturating_sub(at)>600000) {
+            if !matches!(i.view.state,S::Starting|S::Unknown)||i.turn_started.is_some() {self.rejected+=1;return Ok(self.emit(moments));}
+            i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;
+            if let Some(key)=turn_key {self.completed.insert(key.clone(),mono);self.failed.insert(key,mono);}
+            self.dirty=true;return Ok(self.emit(moments));
+        }
         // Codex reports the terminal failure in the rollout, even immediately after a prompt
         // hook. Only a matching turn may override fresh hooks. A copied older turn cannot,
         // and neither can it turn a quiet newer YourTurn or Idle into Error. The rejection applies in

@@ -1092,3 +1092,49 @@ fn refused(day: &Day, left: Option<u64>) -> Value {
     if let Some(left) = left { line["quotaLimits"] = json!({"status": "rejected", "rateLimitType": "seven_day", "resetsAt": (day.clock.now_ms() + left) / 1000}); }
     line
 }
+
+#[test]
+fn a_limit_that_still_holds_shows_when_the_session_goes_on_and_does_not_ring_again() {
+    // The weekly limit ends in three days. Busyholm starts again and the session is opened the next evening. When a turn
+    // went well after the limit (paid by use, say), it holds no more.
+    for (goes_well, right) in [(false, "limited"), (true, "starting")] {
+        let mut day = Day::new("weekly");
+        let mut c = Claude::open(&mut day, "claude", 10, START); let mut x = Codex::open(&mut day, "codex");
+        c.prompt(&mut day); x.prompt(&mut day);
+        day.wait(8 * SECOND);
+        let limit = refused(&day, Some(72 * HOUR)); let resets = (day.clock.now_ms() + 72 * HOUR) / 1000;
+        c.hook(&mut day, "StopFailure", json!({"error": "rate_limit"})); c.line(&mut day, limit); c.register(&mut day, "idle");
+        x.line(&mut day, "event_msg", json!({"type": "token_count", "info": null, "rate_limits": {"limit_id": "codex", "primary": {"used_percent": 20, "window_minutes": 300, "resets_at": resets - 250_000},
+            "secondary": {"used_percent": 100, "window_minutes": 10080, "resets_at": resets}, "rate_limit_reached_type": null}}));
+        x.complete(&mut day, json!({"message": "x", "codex_error_info": "usage_limit_exceeded"}));
+        day.wait(MINUTE);
+        day.rings("the limits", "limit_hit", 2);
+        if goes_well {
+            c.prompt(&mut day); x.prompt(&mut day); day.wait(8 * SECOND);
+            // More than one look at a file takes in.
+            for _ in 0..50 { let t = x.tool(&mut day); x.result(&mut day, &t); }
+            c.finish(&mut day); x.finish(&mut day); day.wait(8 * SECOND);
+        }
+        c.exit(&mut day); x.hook(&mut day, "SessionEnd", json!({"reason": "other"}));
+        day.wait(HOUR);
+        day.quit_for(30 * HOUR);
+        let mut again = Claude::open(&mut day, "claude", 20, "resume"); again.turn = 2;
+        again.line(&mut day, json!({"type": "mode", "mode": "normal"}));
+        x.hook(&mut day, "SessionStart", json!({"source": "resume"}));
+        x.line(&mut day, "world_state", json!({}));
+        day.wait(12 * SECOND);
+        for (tool, id) in [(Tool::Claude, "claude"), (Tool::Codex, "codex")] {
+            day.see(&format!("opened again, goes_well={goes_well}"), tool, id, right);
+            let id = day.ctx.instance(tool, id);
+            let until = day.core.snapshot().agents.iter().find(|a| a.id == id).and_then(|a| a.limited_until);
+            if until != (!goes_well).then_some(resets * 1000) { day.wrong.push(format!("goes_well={goes_well}, {tool:?}: the end of the limit is {until:?}")); }
+        }
+        day.rings("opened again", "limit_hit", 2);
+        for tool in [Tool::Claude, Tool::Codex] { day.counted("opened again", tool, "limit_hits", 1); }
+        // And it does not hold up a session that works again.
+        again.prompt(&mut day); x.prompt(&mut day); day.wait(8 * SECOND);
+        again.tool(&mut day, "Read"); x.tool(&mut day); day.wait(SECOND);
+        for (tool, id) in [(Tool::Claude, "claude"), (Tool::Codex, "codex")] { day.see("the model answers", tool, id, "working"); }
+        day.end();
+    }
+}

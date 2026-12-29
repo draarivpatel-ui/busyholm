@@ -2,7 +2,7 @@ use std::{fs::{self, File}, io::{Read, Seek, SeekFrom}, path::{Component, Path, 
 #[cfg(windows)]
 use std::fs::OpenOptions;
 use collector::{AdapterContext, AdapterError};
-use collector::contracts::AgentEvent;
+use collector::contracts::{agent_event::EventKind, AgentEvent};
 use serde::{Deserialize, Serialize};
 use crate::{CodexAdapter, RolloutStream};
 
@@ -31,6 +31,8 @@ pub struct RolloutTailer {
     checkpoint: TailCheckpoint,
     recent: bool,
     live_only: bool,
+    /// The limit the session of a file met after startup stood at, while nothing came after it.
+    old_limit: Option<AgentEvent>,
     pub(crate) needs_more: bool,
 }
 
@@ -42,7 +44,7 @@ impl RolloutTailer {
         if fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
             return Err(AdapterError::InvalidPayload);
         }
-        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, needs_more: false })
+        Ok(Self { path, checkpoint: TailCheckpoint::default(), recent: false, live_only: false, old_limit: None, needs_more: false })
     }
 
     pub fn resume(path: impl AsRef<Path>, checkpoint: TailCheckpoint) -> Result<Self, AdapterError> {
@@ -154,7 +156,17 @@ impl RolloutTailer {
         self.needs_more |= consumed == READ_BUDGET && self.checkpoint.offset > start;
         if self.live_only {
             let now = ctx.now_ms();
-            events.retain(|e| e.et.is_none_or(|et| now.saturating_sub(et) <= RECENT_MS));
+            events.retain(|e| {
+                let news = e.et.is_none_or(|et| now.saturating_sub(et) <= RECENT_MS);
+                if matches!(e.kind, EventKind::TurnStart | EventKind::TurnEnd | EventKind::TurnInterrupted | EventKind::Error | EventKind::LimitHit) {
+                    self.old_limit = (!news && e.kind == EventKind::LimitHit).then(|| e.clone());
+                }
+                news
+            });
+            // It is no news, but when it still holds the session goes on with it.
+            if !self.needs_more {
+                events.extend(self.old_limit.take().filter(|e| e.limit.as_ref().and_then(|l| l.resets_at).is_some_and(|at| at > now)));
+            }
         }
         // A resumed file can describe an old completion after a live permission hook.
         // Keep its session metadata, but only let delivered events change live waits.

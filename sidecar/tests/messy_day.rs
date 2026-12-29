@@ -1,0 +1,661 @@
+//! A long, ordinary, messy day of Claude Code and Codex, replayed in seconds. The real adapters read real files (invented
+//! registry entries, transcripts and rollouts) and invented hook calls; the test moves the clock. At each step the state
+//! on the island is compared with what a person at the desk would call right. All steps of a day are looked at before it
+//! fails, so one wrong state does not hide the next.
+use std::{collections::BTreeMap, fs, io::Write, path::{Path, PathBuf}, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}}, time::{Duration, UNIX_EPOCH}};
+use collector::{Adapter, AdapterContext, AdapterError, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher,
+    contracts::{Validate, common::Tool, snapshot::AgentState}, ledger::{Calendar, FixedCalendar}};
+use collector_claude::ClaudeConfig;
+use collector_codex::CodexAdapter;
+use collector_wp06::{ProcInfo, ProcessSource};
+use serde_json::{json, Value};
+
+/// 2026-10-12 12:00 UTC.
+const NOON: u64 = 1_791_806_400_000;
+const SECOND: u64 = 1_000;
+const MINUTE: u64 = 60 * SECOND;
+const HOUR: u64 = 60 * MINUTE;
+const START: &str = "startup";
+
+#[derive(Clone, Default)]
+struct Processes(Arc<Mutex<Vec<ProcInfo>>>);
+impl ProcessSource for Processes {
+    fn snapshot(&mut self) -> Result<Vec<ProcInfo>, AdapterError> { Ok(self.0.lock().unwrap().clone()) }
+}
+
+/// The desk: the files of both agents, their processes, and Busyholm looking at them.
+struct Day {
+    dir: PathBuf,
+    clock: Arc<FakeClock>,
+    calendar: Arc<dyn Calendar>,
+    ctx: AdapterContext,
+    procs: Processes,
+    claude: sidecar::ClaudeWithProcesses,
+    codex: sidecar::CodexWithProcesses,
+    core: Collector,
+    moments: Vec<(String, String)>,
+    wrong: Vec<String>,
+}
+
+impl Day {
+    fn new(name: &str) -> Day { Day::with(name, Arc::new(FixedCalendar(0))) }
+    fn with(name: &str, calendar: Arc<dyn Calendar>) -> Day {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("bh-day-{name}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["claude/sessions", "claude/projects/-invented", "codex/sessions/2026/10/12"] { fs::create_dir_all(dir.join(sub)).unwrap(); }
+        let clock = Arc::new(FakeClock::new(NOON));
+        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([5; 32]) };
+        let procs = Processes::default();
+        let (claude, codex) = Day::adapters(&dir, &procs);
+        let core = Collector::with_calendar(clock.clone(), 1, calendar.clone());
+        let mut day = Day { dir, clock, calendar, ctx, procs, claude, codex, core, moments: Vec::new(), wrong: Vec::new() };
+        day.rebuild();
+        day
+    }
+    fn adapters(dir: &Path, procs: &Processes) -> (sidecar::ClaudeWithProcesses, sidecar::CodexWithProcesses) {
+        (sidecar::claude_adapter(ClaudeConfig { root: dir.join("claude") }, Some(Box::new(procs.clone()))),
+         sidecar::codex_adapter(CodexAdapter::watch(dir.join("codex/sessions")).unwrap(), Some(Box::new(procs.clone()))))
+    }
+    fn rebuild(&mut self) {
+        let mut events = self.claude.rebuild(&self.ctx).unwrap();
+        events.extend(self.codex.rebuild(&self.ctx).unwrap());
+        let out = self.core.rebuild(events).unwrap();
+        self.note(out);
+    }
+    /// Busyholm ends and starts again after a while, with what it keeps on disk.
+    fn quit_for(&mut self, ms: u64) {
+        let out = self.core.tick();
+        self.note(out);
+        let (ledger, alerts) = (self.core.ledger().clone(), self.core.pending_alerts());
+        let (coverage, resumed) = (self.core.coverage_record(), self.core.resumed_sessions().clone());
+        for v in [ledger.validate(), alerts.validate()] { v.unwrap(); }
+        self.clock.advance(ms);
+        self.core = Collector::with_calendar(self.clock.clone(), 1, self.calendar.clone());
+        self.core.load_ledger(ledger).unwrap();
+        self.core.restore_pending(alerts).unwrap();
+        self.core.restore_resumed_sessions(resumed).unwrap();
+        self.core.restore_coverage(coverage).unwrap();
+        (self.claude, self.codex) = Day::adapters(&self.dir, &self.procs);
+        self.rebuild();
+    }
+    fn note(&mut self, out: Vec<CollectorOutput>) {
+        for o in out {
+            if let CollectorOutput::Moment(m) = o {
+                m.validate().unwrap();
+                let kind = serde_json::to_value(m.kind).unwrap().as_str().unwrap().to_owned();
+                self.moments.push((kind, m.agent.unwrap_or_default()));
+            }
+        }
+    }
+    fn ingest(&mut self, events: Vec<collector::contracts::AgentEvent>) {
+        for e in events { if let Ok(out) = self.core.ingest(e) { self.note(out); } }
+    }
+    /// As the service does it: both adapters once a second.
+    fn wait(&mut self, ms: u64) {
+        let mut left = ms;
+        while left > 0 {
+            let step = left.min(SECOND);
+            self.clock.advance(step);
+            left -= step;
+            self.poll();
+        }
+    }
+    fn poll(&mut self) {
+        let mut events = self.claude.poll(&self.ctx).unwrap();
+        events.extend(self.codex.poll(&self.ctx).unwrap());
+        self.ingest(events);
+        let out = self.core.tick();
+        self.note(out);
+        self.core.snapshot().validate().unwrap();
+        self.core.ledger().validate().unwrap();
+    }
+    fn hook(&mut self, tool: Tool, body: Value) {
+        self.clock.advance(20);
+        let body = body.to_string();
+        let events = if tool == Tool::Claude { self.claude.map_hook(body.as_bytes(), &self.ctx) } else { self.codex.map_hook(body.as_bytes(), &self.ctx) }.unwrap();
+        self.ingest(events);
+    }
+    fn iso(&self) -> String { iso(self.clock.now_ms()) }
+    /// Adds lines to a file that then carries the time of the test clock.
+    fn append(&mut self, file: &str, lines: &[Value]) {
+        let path = self.dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
+        for line in lines { writeln!(f, "{line}").unwrap(); }
+        f.set_modified(UNIX_EPOCH + Duration::from_millis(self.clock.now_ms())).unwrap();
+        // The file notice of the system comes a moment later.
+        if file.starts_with("codex/") { std::thread::sleep(Duration::from_millis(40)); }
+    }
+    fn state(&self, tool: Tool, raw: &str) -> String {
+        let id = self.ctx.instance(tool, raw);
+        self.core.snapshot().agents.iter().find(|a| a.id == id).map_or("none".into(), |a| name(a.state))
+    }
+    fn see(&mut self, when: &str, tool: Tool, raw: &str, right: &str) {
+        let is = self.state(tool, raw);
+        if is != right { self.wrong.push(format!("{when}: {raw} shows {is}, right is {right}")); }
+    }
+    fn count_shown(&mut self, when: &str, right: usize) {
+        let shown: Vec<_> = self.core.snapshot().agents.iter().map(|a| name(a.state)).collect();
+        if shown.len() != right { self.wrong.push(format!("{when}: {} residents {shown:?}, right is {right}", shown.len())); }
+    }
+    fn rings(&mut self, when: &str, kind: &str, right: usize) {
+        let n = self.moments.iter().filter(|(k, _)| k == kind).count();
+        if n != right { self.wrong.push(format!("{when}: {n} times {kind}, right is {right}")); }
+    }
+    fn counts(&self, tool: Tool) -> BTreeMap<String, u64> {
+        let mut sum = BTreeMap::new();
+        for day in self.core.ledger().days.values() {
+            if let Some(c) = day.get(&tool) {
+                for (k, v) in serde_json::to_value(c).unwrap().as_object().unwrap() { *sum.entry(k.clone()).or_default() += v.as_u64().unwrap_or(0); }
+            }
+        }
+        sum
+    }
+    fn counted(&mut self, when: &str, tool: Tool, what: &str, right: u64) {
+        let n = self.counts(tool).get(what).copied().unwrap_or(0);
+        if n != right { self.wrong.push(format!("{when}: {what} is {n}, right is {right}")); }
+    }
+    fn end(self) {
+        let _ = fs::remove_dir_all(&self.dir);
+        assert!(self.wrong.is_empty(), "\n  {}\n", self.wrong.join("\n  "));
+    }
+}
+fn name(s: AgentState) -> String { serde_json::to_value(s).unwrap().as_str().unwrap().to_owned() }
+fn iso(ms: u64) -> String { jiff::Timestamp::from_millisecond(ms as i64).unwrap().to_string() }
+
+/// One Claude Code in a terminal: writes its transcript, its registry file and its hooks in the order the real one does.
+struct Claude { id: String, pid: u32, started: u64, turn: u32, calls: u32 }
+impl Claude {
+    fn open(day: &mut Day, id: &str, pid: u32, source: &str) -> Claude {
+        let started = day.clock.now_ms();
+        day.procs.0.lock().unwrap().push(ProcInfo { pid, start_ms: started, name: "2.1.296".into(), path: Some("/Users/someone/.local/share/claude/versions/2.1.296".into()) });
+        let c = Claude { id: id.into(), pid, started, turn: 0, calls: 0 };
+        c.register(day, "idle");
+        c.hook(day, "SessionStart", json!({"source": source}));
+        c
+    }
+    fn file(&self) -> String { format!("claude/projects/-invented/{}.jsonl", self.id) }
+    fn prompt_id(&self) -> String { format!("{}-p{}", self.id, self.turn) }
+    fn register(&self, day: &mut Day, status: &str) {
+        let now = day.clock.now_ms();
+        let mut entry = json!({"pid": self.pid, "sessionId": self.id, "startedAt": self.started, "procStart": sidecar::lstart(self.started),
+            "version": "2.1.296", "kind": "interactive", "entrypoint": "cli", "status": status, "statusUpdatedAt": now, "updatedAt": now});
+        if status == "waiting" { entry["waitingFor"] = json!("permission"); }
+        let path = day.dir.join(format!("claude/sessions/{}.json", self.pid));
+        fs::write(&path, entry.to_string()).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_millis(now)).unwrap();
+    }
+    fn hook(&self, day: &mut Day, event: &str, more: Value) {
+        let mut body = json!({"hook_event_name": event, "session_id": self.id, "prompt_id": self.prompt_id(), "permission_mode": "default"});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        day.hook(Tool::Claude, body);
+    }
+    fn line(&self, day: &mut Day, more: Value) {
+        let line = self.record(day, more);
+        day.append(&self.file(), &[line]);
+    }
+    fn record(&self, day: &Day, more: Value) -> Value {
+        let mut line = json!({"sessionId": self.id, "version": "2.1.296", "entrypoint": "cli", "timestamp": day.iso()});
+        line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        line
+    }
+    fn prompt(&mut self, day: &mut Day) {
+        self.turn += 1;
+        self.hook(day, "UserPromptSubmit", json!({}));
+        self.register(day, "busy");
+        self.line(day, json!({"type": "user", "promptId": self.prompt_id(), "origin": {"kind": "human"}, "message": {"role": "user", "content": "x"}}));
+    }
+    fn says(&mut self, content: Value, stop: &str) -> Value {
+        self.calls += 1;
+        json!({"type": "assistant", "message": {"id": format!("m{}-{}", self.id, self.calls), "role": "assistant", "content": [content], "stop_reason": stop,
+            "usage": {"input_tokens": 100, "output_tokens": 10}}})
+    }
+    fn tool(&mut self, day: &mut Day, name: &str) -> String {
+        let said = self.says(json!({"type": "tool_use", "id": format!("{}-t{}", self.id, self.calls + 1), "name": name, "input": {}}), "tool_use");
+        self.line(day, said);
+        let id = format!("{}-t{}", self.id, self.calls);
+        self.hook(day, "PreToolUse", json!({"tool_name": name, "tool_use_id": id}));
+        id
+    }
+    fn result(&self, day: &mut Day, name: &str, id: &str) {
+        self.hook(day, "PostToolUse", json!({"tool_name": name, "tool_use_id": id}));
+        self.log_result(day, id);
+    }
+    fn log_result(&self, day: &mut Day, id: &str) {
+        self.line(day, json!({"type": "user", "promptId": self.prompt_id(), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "x"}]}}));
+    }
+    fn asks(&self, day: &mut Day, name: &str) {
+        self.hook(day, "PermissionRequest", json!({"tool_name": name}));
+        self.register(day, "waiting");
+    }
+    /// Somebody answers in the terminal: only the registry tells at once.
+    fn allowed(&self, day: &mut Day) { day.clock.advance(50); self.register(day, "busy"); }
+    fn finish(&mut self, day: &mut Day) {
+        let said = self.says(json!({"type": "text", "text": "x"}), "end_turn");
+        self.line(day, said);
+        self.hook(day, "Stop", json!({"stop_hook_active": false}));
+        self.register(day, "idle");
+    }
+    fn gone(&self, day: &mut Day) { let pid = self.pid; day.procs.0.lock().unwrap().retain(|p| p.pid != pid); }
+    fn exit(&self, day: &mut Day) {
+        self.hook(day, "SessionEnd", json!({"reason": "prompt_input_exit"}));
+        fs::remove_file(day.dir.join(format!("claude/sessions/{}.json", self.pid))).unwrap();
+        self.gone(day);
+    }
+    fn helper(&self, day: &mut Day, agent: &str) { self.hook(day, "SubagentStart", json!({"agent_id": agent, "agent_type": "general-purpose"})); }
+    fn helper_line(&self, day: &mut Day, agent: &str, line: Value) {
+        let line = self.record(day, line);
+        day.append(&format!("claude/projects/-invented/{}/subagents/agent-{agent}.jsonl", self.id), &[line]);
+    }
+}
+
+/// One Codex: its rollout and its hooks. `Stop` and `SubagentStop` run before `task_complete` is written.
+struct Codex { id: String, main: String, file: String, turn: u32, calls: u32, turn_started: u64 }
+impl Codex {
+    fn open(day: &mut Day, id: &str) -> Codex {
+        let c = Codex { id: id.into(), main: id.into(), file: format!("codex/sessions/2026/10/12/rollout-{id}.jsonl"), turn: 0, calls: 0, turn_started: 0 };
+        let mut procs = day.procs.0.lock().unwrap();
+        if !procs.iter().any(|p| p.name == "codex") { procs.push(ProcInfo { pid: 77, start_ms: NOON, name: "codex".into(), path: Some("/opt/homebrew/bin/codex".into()) }); }
+        drop(procs);
+        c.hook(day, "SessionStart", json!({"source": START}));
+        let now = day.iso();
+        c.line(day, "session_meta", json!({"id": id, "session_id": id, "timestamp": now, "source": "cli", "cli_version": "0.162.1"}));
+        c
+    }
+    fn child(&self, id: &str) -> Codex { Codex { id: id.into(), main: self.id.clone(), file: format!("codex/sessions/2026/10/12/rollout-{id}.jsonl"), turn: 0, calls: 0, turn_started: 0 } }
+    fn meta(&self, day: &Day) -> Value {
+        json!({"timestamp": day.iso(), "type": "session_meta", "payload": {"id": self.id, "session_id": self.main, "parent_thread_id": self.main, "timestamp": day.iso(),
+            "source": {"subagent": {"thread_spawn": {"parent_thread_id": self.main, "depth": 1}}}, "cli_version": "0.162.1"}})
+    }
+    fn turn_id(&self) -> String { format!("{}-u{}", self.id, self.turn) }
+    fn hook(&self, day: &mut Day, event: &str, more: Value) {
+        let mut body = json!({"hook_event_name": event, "session_id": self.main, "turn_id": self.turn_id(), "model": "gpt-6.1"});
+        if self.main != self.id { body["agent_id"] = json!(self.id); body["agent_type"] = json!("worker"); }
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        day.hook(Tool::Codex, body);
+    }
+    fn line(&self, day: &mut Day, kind: &str, payload: Value) {
+        let line = json!({"timestamp": day.iso(), "type": kind, "payload": payload});
+        day.append(&self.file, &[line]);
+    }
+    fn started(&mut self, day: &mut Day) {
+        self.turn += 1;
+        self.turn_started = day.clock.now_ms();
+        self.line(day, "event_msg", json!({"type": "task_started", "turn_id": self.turn_id(), "started_at": self.turn_started / 1000}));
+    }
+    fn prompt(&mut self, day: &mut Day) {
+        self.started(day);
+        self.hook(day, "UserPromptSubmit", json!({}));
+    }
+    fn call(&mut self) -> String { self.calls += 1; format!("{}-c{}", self.id, self.calls) }
+    fn tool(&mut self, day: &mut Day) -> String {
+        let id = self.call();
+        self.line(day, "response_item", json!({"type": "function_call", "name": "shell", "arguments": "{}", "call_id": id}));
+        self.hook(day, "PreToolUse", json!({"tool_name": "Bash", "tool_use_id": id}));
+        id
+    }
+    fn result(&self, day: &mut Day, id: &str) {
+        self.hook(day, "PostToolUse", json!({"tool_name": "Bash", "tool_use_id": id}));
+        self.line(day, "event_msg", json!({"type": "item_completed", "turn_id": self.turn_id(), "item": {"type": "CommandExecution", "id": id, "status": "completed"}}));
+        self.line(day, "response_item", json!({"type": "function_call_output", "call_id": id, "output": "x"}));
+    }
+    fn complete(&self, day: &mut Day, error: Value) {
+        let now = day.clock.now_ms();
+        let mut done = json!({"type": "task_complete", "turn_id": self.turn_id(), "started_at": self.turn_started / 1000, "completed_at": now / 1000, "duration_ms": now.saturating_sub(self.turn_started)});
+        if !error.is_null() { done["error"] = error; }
+        self.line(day, "event_msg", done);
+    }
+    fn finish(&self, day: &mut Day) {
+        self.hook(day, if self.main == self.id { "Stop" } else { "SubagentStop" }, json!({}));
+        self.complete(day, Value::Null);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+#[test]
+fn an_ordinary_turn_of_both() {
+    let mut day = Day::new("ordinary");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    let mut x = Codex::open(&mut day, "codex");
+    day.wait(3 * SECOND);
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(2 * SECOND);
+    day.see("prompt", Tool::Claude, "claude", "working"); day.see("prompt", Tool::Codex, "codex", "working");
+    let t = c.tool(&mut day, "Bash"); let u = x.tool(&mut day);
+    day.wait(4 * MINUTE);
+    day.see("a long command", Tool::Claude, "claude", "working"); day.see("a long command", Tool::Codex, "codex", "working");
+    c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+    day.wait(6 * SECOND);
+    c.finish(&mut day); x.finish(&mut day);
+    day.see("the end", Tool::Claude, "claude", "your_turn"); day.see("the end", Tool::Codex, "codex", "your_turn");
+    day.wait(30 * SECOND);
+    day.rings("one end each", "turn_end", 2);
+    c.exit(&mut day); x.hook(&mut day, "SessionEnd", json!({"reason": "other"}));
+    day.wait(10 * SECOND);
+    day.count_shown("both closed", 0);
+    for tool in [Tool::Claude, Tool::Codex] { day.counted("the day", tool, "turns", 1); day.counted("the day", tool, "sessions", 1); }
+    day.end();
+}
+
+#[test]
+fn a_restart_in_every_other_state() {
+    let mut day = Day::new("restart-states");
+    let ids = ["asks", "done", "error", "limit", "helper"];
+    let mut all: Vec<Claude> = ids.iter().enumerate().map(|(n, id)| Claude::open(&mut day, id, 10 + n as u32, START)).collect();
+    day.wait(3 * SECOND);
+    for c in &mut all { c.prompt(&mut day); }
+    day.wait(6 * SECOND);
+    all[0].tool(&mut day, "Bash"); all[0].asks(&mut day, "Bash");
+    all[1].finish(&mut day);
+    let failed = |c: &Claude, day: &mut Day, error: &str, status: u32| {
+        c.line(day, json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": status, "error": error, "message": {"id": "e", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "stop_sequence"}}));
+        c.hook(day, "StopFailure", json!({"error": error})); c.register(day, "idle");
+    };
+    failed(&all[2], &mut day, "server_error", 500); failed(&all[3], &mut day, "rate_limit", 429);
+    all[4].tool(&mut day, "Agent"); all[4].helper(&mut day, "h");
+    all[4].hook(&mut day, "PreToolUse", json!({"agent_id": "h", "tool_name": "Bash", "tool_use_id": "h-a"}));
+    all[4].hook(&mut day, "PermissionRequest", json!({"agent_id": "h", "tool_name": "Bash"}));
+    all[4].register(&mut day, "waiting");
+    day.wait(5 * SECOND);
+    let right = [("asks", "needs_you"), ("done", "your_turn"), ("error", "error"), ("limit", "limited"), ("h", "needs_you")];
+    for (id, state) in right { day.see("before", Tool::Claude, id, state); }
+    let rung = day.moments.len();
+    for time in 0..3 {
+        day.quit_for(3 * SECOND);
+        for (id, state) in right { day.see(&format!("right after restart {time}"), Tool::Claude, id, state); }
+        day.wait(90 * SECOND);
+        for (id, state) in right { day.see(&format!("90 s after restart {time}"), Tool::Claude, id, state); }
+    }
+    if day.moments.len() != rung { let more = day.moments[rung..].to_vec(); day.wrong.push(format!("rang again: {more:?}")); }
+    all[0].allowed(&mut day);
+    day.wait(3 * SECOND);
+    day.see("answered in the terminal", Tool::Claude, "asks", "working");
+    day.end();
+}
+
+#[test]
+fn the_clock_jumps_by_hours() {
+    for (jump, back) in [(3 * HOUR, false), (3 * HOUR, true), (30 * HOUR, true)] {
+        let mut day = Day::new("jump");
+        let label = format!("{} h {}", jump / HOUR, if back { "back" } else { "forward" });
+        let mut c = Claude::open(&mut day, "works", 10, START); let mut a = Claude::open(&mut day, "asks", 11, START); let mut x = Codex::open(&mut day, "codex");
+        day.wait(3 * SECOND);
+        c.prompt(&mut day); a.prompt(&mut day); x.prompt(&mut day);
+        day.wait(6 * SECOND);
+        let t = c.tool(&mut day, "Bash"); let asked = a.tool(&mut day, "Bash"); a.asks(&mut day, "Bash"); let u = x.tool(&mut day);
+        day.wait(4 * SECOND);
+        let now = day.clock.now_ms();
+        day.clock.set_wall(if back { now - jump } else { now + jump });
+        day.poll();
+        day.wait(5 * SECOND);
+        for (id, state) in [("works", "working"), ("asks", "needs_you")] { day.see(&label, Tool::Claude, id, state); }
+        day.see(&label, Tool::Codex, "codex", "working");
+        a.allowed(&mut day);
+        day.wait(3 * SECOND);
+        day.see(&format!("{label}, answered in the terminal"), Tool::Claude, "asks", "working");
+        a.result(&mut day, "Bash", &asked); c.result(&mut day, "Bash", &t); x.result(&mut day, &u);
+        day.wait(8 * SECOND);
+        for k in [&mut c, &mut a] { k.finish(&mut day); } x.finish(&mut day);
+        day.wait(5 * SECOND);
+        for (tool, id) in [(Tool::Claude, "works"), (Tool::Claude, "asks"), (Tool::Codex, "codex")] { day.see(&format!("{label}, the end"), tool, id, "your_turn"); }
+        // The next turn after the jump, and one more session.
+        c.prompt(&mut day); x.prompt(&mut day);
+        let mut n = Claude::open(&mut day, "new", 12, START); n.prompt(&mut day);
+        day.wait(10 * SECOND);
+        for (tool, id) in [(Tool::Claude, "works"), (Tool::Codex, "codex"), (Tool::Claude, "new")] { day.see(&format!("{label}, the next turn"), tool, id, "working"); }
+        c.finish(&mut day); x.finish(&mut day); n.finish(&mut day);
+        day.wait(5 * SECOND);
+        day.counted(&label, Tool::Claude, "turns", 4); day.counted(&label, Tool::Codex, "turns", 2); day.rings(&label, "needs_you", 1); day.rings(&label, "turn_end", 6);
+        day.end();
+    }
+}
+
+#[test]
+fn midnight_and_a_change_of_time_zone() {
+    /// The offset from UTC in seconds, which a journey or summer time changes.
+    struct Journey(Mutex<i32>);
+    impl Calendar for Journey { fn day(&self, ms: u64) -> String { FixedCalendar(*self.0.lock().unwrap()).day(ms) } }
+    let zone = Arc::new(Journey(Mutex::new(0)));
+    let mut day = Day::with("midnight", zone.clone());
+    day.clock.advance(12 * HOUR - 2 * MINUTE); // 23:58
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    c.prompt(&mut day);
+    let t = c.tool(&mut day, "Bash");
+    day.wait(4 * MINUTE);
+    c.result(&mut day, "Bash", &t);
+    day.wait(6 * SECOND);
+    c.finish(&mut day);
+    day.wait(5 * SECOND);
+    let days: Vec<_> = day.core.ledger().days.iter().map(|(d, t)| { let k = &t[&Tool::Claude]; (d.clone(), k.sessions, k.turns, k.working_seconds) }).collect();
+    let sum: u32 = days.iter().map(|d| d.3).sum();
+    if days.len() != 2 || days[0].1 != 1 || days[1].2 != 1 || !(118..=122).contains(&days[0].3) || !(240..=252).contains(&sum) { day.wrong.push(format!("midnight: {days:?}")); }
+    // Eight hours to the west: it is yesterday again. Then summer time ends.
+    for offset in [-8 * 3600, -7 * 3600] {
+        *zone.0.lock().unwrap() = offset;
+        c.prompt(&mut day);
+        day.wait(MINUTE);
+        c.finish(&mut day);
+        day.wait(5 * SECOND);
+        day.see("after the journey", Tool::Claude, "claude", "your_turn");
+    }
+    day.counted("the journey", Tool::Claude, "turns", 3); day.counted("the journey", Tool::Claude, "sessions", 1);
+    day.end();
+}
+
+#[test]
+fn killed_while_it_works_and_while_it_waits() {
+    let mut day = Day::new("killed");
+    let mut c = Claude::open(&mut day, "works", 10, START); let mut a = Claude::open(&mut day, "asks", 11, START); let mut x = Codex::open(&mut day, "codex");
+    day.wait(3 * SECOND);
+    c.prompt(&mut day); a.prompt(&mut day); x.prompt(&mut day);
+    c.tool(&mut day, "Bash"); a.tool(&mut day, "Bash"); a.asks(&mut day, "Bash"); x.tool(&mut day); x.hook(&mut day, "PermissionRequest", json!({"tool_name": "Bash"}));
+    day.wait(20 * SECOND);
+    day.see("before", Tool::Codex, "codex", "needs_you");
+    day.procs.0.lock().unwrap().clear();
+    day.wait(20 * SECOND);
+    day.count_shown("the windows were closed", 0);
+    if day.core.pending_alerts().alerts.len() != 0 { day.wrong.push("an alert of nobody stays".into()); }
+    // The same sessions are opened again.
+    let mut again = Claude::open(&mut day, "asks", 21, "resume"); again.turn = 1;
+    day.wait(5 * SECOND);
+    again.prompt(&mut day);
+    day.wait(8 * SECOND);
+    day.see("opened again", Tool::Claude, "asks", "working"); day.count_shown("opened again", 1); day.rings("no second alert", "needs_you", 2);
+    day.end();
+}
+
+#[test]
+fn questions_answers_and_refusals() {
+    let mut day = Day::new("questions");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    day.wait(3 * SECOND);
+    c.prompt(&mut day);
+    day.wait(6 * SECOND);
+    // Allowed in the terminal, then the command runs for four minutes.
+    let t = c.tool(&mut day, "Bash"); c.asks(&mut day, "Bash");
+    day.see("a request", Tool::Claude, "claude", "needs_you");
+    day.wait(6 * SECOND);
+    c.hook(&mut day, "Notification", json!({"notification_type": "permission_prompt"}));
+    day.wait(30 * SECOND);
+    day.rings("the notification is a copy", "needs_you", 1);
+    c.allowed(&mut day);
+    day.wait(2 * SECOND);
+    day.see("allowed", Tool::Claude, "claude", "working");
+    day.wait(4 * MINUTE);
+    day.see("the allowed command runs", Tool::Claude, "claude", "working");
+    c.result(&mut day, "Bash", &t);
+    // Two questions behind each other, without a pause.
+    for n in 1..=2 {
+        let q = c.tool(&mut day, "AskUserQuestion");
+        c.register(&mut day, "waiting");
+        day.see(&format!("question {n}"), Tool::Claude, "claude", "needs_you");
+        day.wait(12 * SECOND);
+        day.see(&format!("question {n} waits"), Tool::Claude, "claude", "needs_you");
+        c.result(&mut day, "AskUserQuestion", &q); c.register(&mut day, "busy");
+        day.see(&format!("answer {n}"), Tool::Claude, "claude", "working");
+    }
+    day.rings("two questions", "needs_you", 3);
+    // Two commands at once, both ask, one after the other.
+    let (a, b) = (c.tool(&mut day, "Bash"), c.tool(&mut day, "Edit"));
+    c.asks(&mut day, "Bash"); day.wait(9 * SECOND); c.allowed(&mut day); c.result(&mut day, "Bash", &a);
+    day.wait(2 * SECOND);
+    c.asks(&mut day, "Edit");
+    day.see("the second request", Tool::Claude, "claude", "needs_you");
+    day.wait(9 * SECOND);
+    c.allowed(&mut day); c.result(&mut day, "Edit", &b);
+    day.wait(2 * SECOND);
+    day.see("both allowed", Tool::Claude, "claude", "working"); day.rings("both allowed", "needs_you", 5);
+    // A plan: refused once ("keep planning"), then accepted.
+    let p = c.tool(&mut day, "ExitPlanMode"); c.asks(&mut day, "ExitPlanMode");
+    day.see("a plan", Tool::Claude, "claude", "needs_you");
+    day.wait(40 * SECOND);
+    c.allowed(&mut day); c.log_result(&mut day, &p);
+    day.wait(3 * SECOND);
+    day.see("the plan is refused", Tool::Claude, "claude", "working");
+    let p = c.tool(&mut day, "ExitPlanMode"); c.asks(&mut day, "ExitPlanMode");
+    day.see("a second plan", Tool::Claude, "claude", "needs_you");
+    day.wait(40 * SECOND);
+    c.allowed(&mut day); c.result(&mut day, "ExitPlanMode", &p);
+    day.wait(2 * SECOND);
+    day.see("the plan is accepted", Tool::Claude, "claude", "working"); day.rings("the plans", "needs_you", 7);
+    // Escape while it asks: the turn is over, without any hook.
+    c.tool(&mut day, "Bash"); c.asks(&mut day, "Bash");
+    day.wait(10 * SECOND);
+    c.register(&mut day, "idle");
+    day.wait(5 * SECOND);
+    day.see("escape", Tool::Claude, "claude", "your_turn");
+    c.prompt(&mut day);
+    day.wait(9 * SECOND);
+    day.see("the next prompt", Tool::Claude, "claude", "working");
+    c.register(&mut day, "idle");
+    day.wait(5 * SECOND);
+    day.see("escape while it works", Tool::Claude, "claude", "your_turn");
+    day.counted("the day", Tool::Claude, "interrupted_turns", 2); day.counted("the day", Tool::Claude, "turns", 0);
+    day.end();
+}
+
+#[test]
+fn a_network_error_and_a_retry() {
+    let mut day = Day::new("network");
+    let mut c = Claude::open(&mut day, "claude", 10, START); let mut x = Codex::open(&mut day, "codex");
+    c.prompt(&mut day); x.prompt(&mut day);
+    for n in 1..=4 {
+        c.line(&mut day, json!({"type": "system", "subtype": "api_error", "level": "error", "retryAttempt": n, "maxRetries": 10, "retryInMs": 9000, "error": {"status": 529, "type": "overloaded_error"}}));
+        x.line(&mut day, "event_msg", json!({"type": "stream_error", "message": "x"}));
+        day.wait(9 * SECOND);
+        day.see(&format!("try {n}"), Tool::Claude, "claude", "working"); day.see(&format!("try {n}"), Tool::Codex, "codex", "working");
+    }
+    c.line(&mut day, json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 500, "error": "server_error", "message": {"id": "e", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "stop_sequence"}}));
+    c.hook(&mut day, "StopFailure", json!({"error": "server_error"})); c.register(&mut day, "idle");
+    x.complete(&mut day, json!({"message": "x", "codex_error_info": {"response_stream_disconnected": {"http_status_code": null}}}));
+    day.wait(2 * SECOND);
+    day.see("given up", Tool::Claude, "claude", "error"); day.see("given up", Tool::Codex, "codex", "error"); day.rings("given up", "error", 2);
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(8 * SECOND);
+    day.see("again", Tool::Claude, "claude", "working"); day.see("again", Tool::Codex, "codex", "working"); day.rings("again", "error", 2); day.rings("again", "recovered", 2);
+    c.finish(&mut day); x.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.counted("the day", Tool::Claude, "errors", 1); day.counted("the day", Tool::Codex, "errors", 1); day.counted("the day", Tool::Claude, "turns", 1); day.counted("the day", Tool::Codex, "turns", 1);
+    day.end();
+}
+
+#[test]
+fn clear_and_compaction_in_the_middle_of_a_turn() {
+    let mut day = Day::new("clear");
+    let mut c = Claude::open(&mut day, "one", 10, START); let mut x = Codex::open(&mut day, "codex");
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(10 * SECOND);
+    c.hook(&mut day, "PreCompact", json!({"trigger": "auto"})); x.hook(&mut day, "PreCompact", json!({"trigger": "auto"}));
+    day.wait(2 * MINUTE);
+    day.see("compaction", Tool::Claude, "one", "working"); day.see("compaction", Tool::Codex, "codex", "working");
+    c.hook(&mut day, "SessionStart", json!({"source": "compact"})); c.hook(&mut day, "PostCompact", json!({"trigger": "auto"}));
+    x.hook(&mut day, "SessionStart", json!({"source": "compact"})); x.hook(&mut day, "PostCompact", json!({"trigger": "auto"}));
+    day.wait(5 * SECOND);
+    day.see("compacted", Tool::Claude, "one", "working"); day.see("compacted", Tool::Codex, "codex", "working");
+    day.counted("compacted", Tool::Claude, "sessions", 1); day.counted("compacted", Tool::Codex, "sessions", 1);
+    // /clear: the same process, a new session.
+    c.hook(&mut day, "SessionEnd", json!({"reason": "clear"}));
+    let mut two = Claude { id: "two".into(), pid: 10, started: c.started, turn: 0, calls: 0 };
+    two.register(&mut day, "idle"); two.hook(&mut day, "SessionStart", json!({"source": "clear"}));
+    day.wait(20 * SECOND);
+    day.see("cleared", Tool::Claude, "one", "none"); day.count_shown("cleared", 2);
+    two.prompt(&mut day);
+    day.wait(8 * SECOND);
+    day.see("goes on", Tool::Claude, "two", "working"); day.see("goes on", Tool::Claude, "one", "none");
+    day.end();
+}
+
+#[test]
+fn a_transcript_of_200_mb() {
+    let mut day = Day::new("huge");
+    let mut c = Claude::open(&mut day, "claude", 10, START); let mut x = Codex::open(&mut day, "codex");
+    let big = "y".repeat(400_000);
+    let line = c.record(&day, json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "old", "content": big}]}})).to_string() + "\n";
+    let item = json!({"timestamp": day.iso(), "type": "response_item", "payload": {"type": "function_call_output", "call_id": "old", "output": big}}).to_string() + "\n";
+    for (file, line) in [(c.file(), line), (x.file.clone(), item)] {
+        let mut f = std::io::BufWriter::new(fs::OpenOptions::new().create(true).append(true).open(day.dir.join(&file)).unwrap());
+        for _ in 0..500 { f.write_all(line.as_bytes()).unwrap(); }
+        f.into_inner().unwrap().set_modified(UNIX_EPOCH + Duration::from_millis(day.clock.now_ms())).unwrap();
+    }
+    day.quit_for(SECOND);
+    let began = std::time::Instant::now();
+    c.prompt(&mut day); x.prompt(&mut day);
+    day.wait(7 * SECOND);
+    day.see("a turn in a huge file", Tool::Claude, "claude", "working"); day.see("a turn in a huge file", Tool::Codex, "codex", "working");
+    c.finish(&mut day); x.finish(&mut day);
+    day.wait(3 * SECOND);
+    day.see("the end", Tool::Claude, "claude", "your_turn"); day.see("the end", Tool::Codex, "codex", "your_turn"); day.rings("the end", "turn_end", 2);
+    if began.elapsed() > Duration::from_secs(5) { day.wrong.push(format!("ten seconds of the day took {:?}", began.elapsed())); }
+    day.end();
+}
+
+#[test]
+fn codex_asks_is_interrupted_and_is_opened_again_the_next_day() {
+    let mut day = Day::new("codex-asks");
+    let mut x = Codex::open(&mut day, "codex");
+    day.wait(3 * SECOND);
+    x.prompt(&mut day);
+    day.wait(6 * SECOND);
+    let t = x.tool(&mut day); x.hook(&mut day, "PermissionRequest", json!({"tool_name": "Bash"}));
+    day.see("a request", Tool::Codex, "codex", "needs_you");
+    day.wait(5 * MINUTE);
+    day.see("nobody at the desk", Tool::Codex, "codex", "needs_you");
+    x.result(&mut day, &t);
+    day.see("allowed", Tool::Codex, "codex", "working");
+    // Two questions behind each other.
+    for n in 1..=2 {
+        let id = x.call();
+        x.line(&mut day, "response_item", json!({"type": "function_call", "name": "request_user_input", "arguments": "{}", "call_id": id}));
+        x.hook(&mut day, "PreToolUse", json!({"tool_name": "request_user_input", "tool_use_id": id}));
+        day.see(&format!("question {n}"), Tool::Codex, "codex", "needs_you");
+        day.wait(20 * SECOND);
+        x.hook(&mut day, "PostToolUse", json!({"tool_name": "request_user_input", "tool_use_id": id}));
+        x.line(&mut day, "response_item", json!({"type": "function_call_output", "call_id": id, "output": "x"}));
+        day.see(&format!("answer {n}"), Tool::Codex, "codex", "working");
+    }
+    day.rings("one request, two questions", "needs_you", 3);
+    // Escape while it asks.
+    x.tool(&mut day); x.hook(&mut day, "PermissionRequest", json!({"tool_name": "Bash"}));
+    day.wait(9 * SECOND);
+    x.hook(&mut day, "Interrupt", json!({}));
+    x.line(&mut day, "event_msg", json!({"type": "turn_aborted", "turn_id": x.turn_id(), "reason": "interrupted", "started_at": x.turn_started / 1000}));
+    day.wait(3 * SECOND);
+    day.see("escape", Tool::Codex, "codex", "your_turn"); day.counted("escape", Tool::Codex, "interrupted_turns", 1);
+    x.prompt(&mut day); day.wait(8 * SECOND); x.finish(&mut day); day.wait(2 * SECOND);
+    x.hook(&mut day, "SessionEnd", json!({"reason": "other"}));
+    day.wait(20 * SECOND);
+    day.count_shown("closed", 0);
+    day.clock.advance(20 * HOUR); day.poll();
+    x.hook(&mut day, "SessionStart", json!({"source": "resume"}));
+    day.wait(5 * SECOND);
+    x.prompt(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the next day", Tool::Codex, "codex", "working");
+    x.finish(&mut day);
+    day.wait(5 * SECOND);
+    day.see("the next day, the end", Tool::Codex, "codex", "your_turn"); day.counted("both days", Tool::Codex, "turns", 2); day.rings("both days", "turn_end", 2);
+    day.end();
+}

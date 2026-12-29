@@ -63,7 +63,11 @@ checkpoint persistence in the app data directory.
   A `Stop` hook does not prove the end: if it came first and counted the turn, the
   failure still shows and that finished turn stays counted. A failure that names
   another turn than the current one is ignored.
-  An explicit usage or spend limit shows as limited with no assumed reset time.
+  An explicit usage or spend limit whose window is not known shows as limited with no
+  assumed reset time. Before a terminal error Codex writes the state of its usage
+  windows; when exactly one is full and still running, that window and its reset time
+  go with the limit. An old limit whose reset has passed, or one a later sign of work
+  has already ended, is not shown again.
 - Tool failures are activity observations, not proof of a failed turn. Of a
   `response_item` only the type, the call id and the function name are read.
   Its content, instructions, messages and compacted records are ignored.

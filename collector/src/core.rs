@@ -37,6 +37,8 @@ struct Instance {
     end_inferred:bool,
     /// A tool started although the turn had ended.
     went_on:bool,
+    /// Its end is known, and only the failure it ended with brought it back.
+    over:bool,
     /// Source time (wall ms) of the newest evidence that raised or confirmed the current alert. A rebuild
     /// observation that is not newer than this cannot answer it (review r1 H3).
     alert_at:u64,
@@ -79,6 +81,8 @@ impl Instance {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
             else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
+        // Nobody can go on in a session that is over, so its limit is only news.
+        if self.view.state==S::Limited&&self.over&&!child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         deadlines.into_iter().min_by_key(|x|x.0)
     }
 }
@@ -132,8 +136,9 @@ pub struct Collector {
     /// same turn must not block the first real failure that supersedes it.
     failed:BTreeMap<(String,String,String),u64>,
     /// Instances whose end is known (monotonic and wall time). A late event of a child must not put a finished parent
-    /// back as a placeholder, and neither must the last lines of its own log bring an instance back.
-    ended:BTreeMap<String,(u64,u64)>,
+    /// back as a placeholder, and neither must the last lines of its own log bring an instance back. True when it
+    /// ended with its failure shown.
+    ended:BTreeMap<String,(u64,u64,bool)>,
     /// Instances that left the list only because they were silent, in the middle of a turn: when they left, when the
     /// turn began and its id. The turn can still go on and end.
     silent:BTreeMap<String,(u64,u64,Option<String>)>,
@@ -174,7 +179,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
             // A new turn or session starts afresh.
@@ -368,8 +373,11 @@ impl Collector {
             let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
-        if ended {self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms()));}
         let gone=self.instances.remove(id);
+        if ended {
+            let failed=gone.as_ref().is_some_and(|i|matches!(i.view.state,S::Error|S::Limited));
+            self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms(),failed));
+        }
         self.silent.remove(id);
         if let Some((i,start)) = gone.as_ref().filter(|_|!ended).and_then(|i|i.turn_started.or(i.silent_turn).map(|start|(i,start))) {
             self.silent.insert(id.to_string(),(self.clock.monotonic_ms(),start,i.view.turn_id.clone()));
@@ -396,7 +404,7 @@ impl Collector {
             }
             if let Some((at,id,state))=due {
                 if let Some(state)=state {let i=self.instances.get_mut(&id).unwrap();let in_turn=i.view.state==S::Working&&state!=S::Unknown;let silent=if in_turn {i.turn_started}else{i.silent_turn};let inferred=in_turn||state==S::Idle&&i.end_inferred;i.state(state,wall.saturating_sub(now.saturating_sub(at)),at,Confidence::Inferred);i.codex_open=false;i.registry_busy=false;if state!=S::Unknown{i.turn_started=None;}i.silent_turn=silent;i.end_inferred=inferred;self.dirty=true;}
-                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some());self.remove_tree(&id,all,ended);}
+                else {let i=&self.instances[&id];let (all,ended)=(i.view.parent.is_none(),i.gone_at.is_some()||i.over);self.remove_tree(&id,all,ended);}
             }else{break;}
         }
         self.last_accounted=now;self.last_wall=wall;
@@ -408,10 +416,10 @@ impl Collector {
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.failed.retain(|_,t|now.saturating_sub(*t)<86400000);
-        self.ended.retain(|_,(t,_)|now.saturating_sub(*t)<86400000);
+        self.ended.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
         self.silent.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
         while self.silent.len()>4096 {let key=self.silent.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.silent.remove(&key);}
-        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
+        while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -444,8 +452,12 @@ impl Collector {
             return Ok(self.emit(Vec::new()));
         }
         // The log is read up to a second after the hook that ended a session or a helper (a new file up to five seconds),
-        // and Codex writes the end of a turn after its Stop hook. Only a turn that began later brings the agent back.
-        if new&&e.source==EventSource::Log&&self.ended.get(&e.instance).is_some_and(|(_,end)|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=*end)) {
+        // and Codex writes the end of a turn after its Stop hook. Only a turn that began later brings the agent back, or
+        // the failure it ended with: often nothing but the log tells of that (`codex exec` at a limit is gone at once).
+        let late_failure=new&&e.source==EventSource::Log&&matches!(e.kind,E::Error|E::LimitHit)
+            &&self.ended.get(&e.instance).is_some_and(|(_,_,failed)|!failed)&&e.et.is_none_or(|at|wall.saturating_sub(at)<=600000)
+            &&!e.turn_id.as_ref().is_some_and(|t|self.failed.contains_key(&(e.root_id.clone(),e.instance.clone(),t.clone())));
+        if new&&e.source==EventSource::Log&&!late_failure&&self.ended.get(&e.instance).is_some_and(|(_,end,_)|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=*end)) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.
@@ -484,6 +496,7 @@ impl Collector {
         let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
+        if late_failure {i.over=true;}else if matches!(e.kind,E::SessionStart|E::TurnStart|E::ProcessUp) {i.over=false;}
         if e.kind==E::ProcessUp {i.alive=Some(true);i.gone_at=None;}
         if e.kind==E::ProcessDown {i.alive=Some(false);i.gone_at=Some(mono);self.dirty=true;return Ok(self.emit(moments));}
         if e.source==EventSource::Registry {

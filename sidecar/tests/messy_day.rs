@@ -1019,3 +1019,76 @@ fn a_codex_limit_that_is_over() {
     day.see("a new window has begun", Tool::Codex, "codex", "idle"); day.rings("a new window", "limit_reset", 1);
     day.end();
 }
+
+#[test]
+fn a_failure_that_is_read_after_the_end_still_shows_and_rings_once() {
+    // `codex exec` runs into the limit, or is not signed in, and is gone: its SessionEnd hook can be faster than the look
+    // at the rollout. No hook tells of the failure.
+    for (info, state, ring, count) in [("usage_limit_exceeded", "limited", "limit_hit", "limit_hits"), ("unauthorized", "error", "error", "errors")] {
+        let mut day = Day::new("exec");
+        let mut x = Codex::open(&mut day, "codex");
+        x.prompt(&mut day);
+        day.wait(8 * SECOND);
+        x.complete(&mut day, json!({"message": "x", "codex_error_info": info}));
+        x.hook(&mut day, "SessionEnd", json!({"reason": "other"}));
+        day.procs.0.lock().unwrap().clear();
+        day.wait(5 * SECOND);
+        day.see(info, Tool::Codex, "codex", state);
+        day.wait(5 * MINUTE);
+        day.rings(info, ring, 1); day.counted(info, Tool::Codex, count, 1); day.counted(info, Tool::Codex, "sessions", 1);
+        // Nobody can go on in it, so it does not wait for the end of the limit.
+        day.wait(30 * MINUTE);
+        day.count_shown(&format!("{info}, half an hour later"), 0); day.rings(info, ring, 1);
+        day.end();
+    }
+    // The same for a helper.
+    let mut day = Day::new("helper-fails");
+    let mut x = Codex::open(&mut day, "codex");
+    x.prompt(&mut day);
+    day.wait(2 * SECOND);
+    let mut h = x.child("helper");
+    let meta = h.meta(&day); let file = h.file.clone();
+    day.append(&file, &[meta]);
+    h.started(&mut day); h.hook(&mut day, "SubagentStart", json!({}));
+    day.wait(8 * SECOND);
+    h.hook(&mut day, "SubagentStop", json!({}));
+    h.complete(&mut day, json!({"message": "x", "codex_error_info": "unauthorized"}));
+    day.wait(5 * SECOND);
+    day.see("a helper failed", Tool::Codex, "helper", "error"); day.see("a helper failed", Tool::Codex, "codex", "working"); day.rings("a helper failed", "error", 1);
+    day.end();
+    // Claude Code without hooks: its registry file is read before its transcript.
+    let mut day = Day::new("no-hooks");
+    let mut c = Claude { id: "claude".into(), pid: 10, started: day.clock.now_ms(), turn: 1, calls: 0 };
+    day.procs.0.lock().unwrap().push(ProcInfo { pid: 10, start_ms: c.started, name: "2.1.296".into(), path: Some("/Users/someone/.local/share/claude/versions/2.1.296".into()) });
+    c.register(&mut day, "idle");
+    c.line(&mut day, json!({"type": "user", "promptId": c.prompt_id(), "origin": {"kind": "human"}, "message": {"role": "user", "content": "x"}}));
+    c.register(&mut day, "busy");
+    day.wait(8 * SECOND);
+    c.tool(&mut day, "Read");
+    day.wait(8 * SECOND);
+    let limit = refused(&day, None);
+    c.line(&mut day, limit);
+    fs::remove_file(day.dir.join("claude/sessions/10.json")).unwrap(); c.gone(&mut day);
+    day.wait(5 * SECOND);
+    day.see("no hooks", Tool::Claude, "claude", "limited"); day.rings("no hooks", "limit_hit", 1);
+    day.wait(31 * MINUTE);
+    day.count_shown("no hooks, half an hour later", 0); day.rings("no hooks", "limit_hit", 1);
+    day.end();
+    // With hooks the failure was shown before the end: its copy in the transcript is no second one.
+    let mut day = Day::new("shown-before");
+    let mut c = Claude::open(&mut day, "claude", 10, START);
+    c.prompt(&mut day);
+    day.wait(8 * SECOND);
+    let limit = refused(&day, Some(2 * HOUR));
+    c.hook(&mut day, "StopFailure", json!({"error": "rate_limit"})); c.line(&mut day, limit); c.exit(&mut day);
+    day.wait(8 * SECOND);
+    day.count_shown("shown before the end", 0); day.rings("shown before the end", "limit_hit", 1);
+    day.end();
+}
+
+/// The line of a Claude Code whose request was refused at a limit, with the end of the weekly one when it is known.
+fn refused(day: &Day, left: Option<u64>) -> Value {
+    let mut line = json!({"type": "assistant", "isApiErrorMessage": true, "apiErrorStatus": 429, "error": "rate_limit", "message": {"id": "e", "role": "assistant", "content": [{"type": "text", "text": "x"}], "stop_reason": "stop_sequence"}});
+    if let Some(left) = left { line["quotaLimits"] = json!({"status": "rejected", "rateLimitType": "seven_day", "resetsAt": (day.clock.now_ms() + left) / 1000}); }
+    line
+}

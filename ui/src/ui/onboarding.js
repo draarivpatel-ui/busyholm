@@ -90,6 +90,7 @@ function renderParts() {
     const st = byPart[d.part] || { available: false, connected: false, path: "" };
     const id = "part-" + d.part;
     const disabled = !st.available || st.connected || !(status && status.shim_available);
+    if (d.part === "opencode_plugin" && !st.available && !st.connected && !st.unavailable_reason && !st.elsewhere) return null;
     const note = st.elsewhere ? st.elsewhere : st.connected ? "Already connected" : st.unavailable_reason ? st.unavailable_reason : !st.available ? "Not found on this computer" : st.path;
     return h(
       "label.ob-check",
@@ -97,7 +98,7 @@ function renderParts() {
       h("input", { type: "checkbox", id, value: d.part, checked: !disabled && d.defaultOn, disabled, "aria-describedby": id + "-desc" }),
       h("span", null, h("strong", { text: d.title }), h("small", { id: id + "-desc", text: d.desc }), h("small.ob-path", { text: note })),
     );
-  });
+  }).filter(Boolean);
   fill(box, legend, rows);
   if (status && !status.shim_available) {
     $("ob-choose-note").textContent = "The hook helper is missing from this build, so hooks cannot be connected. Busyholm can still show agents at work.";

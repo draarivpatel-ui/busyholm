@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  The first day of a user on Windows, in the running app: onboarding, connecting both agents, a turn that starts, waits and
+  The first day of a user on Windows, in the running app: onboarding, connecting Claude Code and Codex, a turn that starts, waits and
   ends, the tray, the shortcut, the ambient scene, the start with the login, an update, and "Delete everything".
 
 .DESCRIPTION
@@ -254,7 +254,7 @@ $Steps = [ordered]@{
     $w = Window 'Busyholm Settings' 30
     Rec 'the first start opens the setup' ([bool]$w -and (Says $w 'Welcome to Busyholm')); Picture 'setup'
     Press $w 'Get started'
-    Rec 'the setup finds both agents' ((Says $w 'Connect your agents') -and -not (Says $w 'Not found on this computer' 0) ); Picture 'choose'
+    Rec 'the setup finds Claude Code and Codex' ((Says $w 'Connect your agents') -and -not (Says $w 'Not found on this computer' 0) ); Picture 'choose'
     $line = Find $w '*tatus line*' $Kinds::CheckBox 3
     if ($line -and $line.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne 'On') { Press $w '*tatus line*' $Kinds::CheckBox }
     Press $w 'Preview changes'
@@ -262,7 +262,7 @@ $Steps = [ordered]@{
     Press $w 'Connect'
     [void](Says $w 'One more step for Codex')
     $s = Json "$Claude\settings.json"
-    Rec 'Connect writes the hooks of both agents' ((@($s.hooks.PSObject.Properties).Count -eq 13) -and (@((Json "$Codex\hooks.json").hooks.PSObject.Properties).Count -eq 10) -and $s.model -eq 'opus')
+    Rec 'Connect writes the hooks of Claude Code and Codex' ((@($s.hooks.PSObject.Properties).Count -eq 13) -and (@((Json "$Codex\hooks.json").hooks.PSObject.Properties).Count -eq 10) -and $s.model -eq 'opus')
     Rec 'and the status line' ($s.statusLine.command -match 'busyholm-hook') $s.statusLine.command
     Press $w 'Continue'; [void](Says $w 'Start from your past activity')
     Press $w 'Import past counts*' $Kinds::CheckBox; Press $w 'Continue'

@@ -55,6 +55,18 @@ fn answering_one_of_two_permission_requests_keeps_the_agent_waiting() {
     assert_eq!(run.tool("PostToolUse", "b"), AgentState::Working);
 }
 
+/// Hook delivery can put a call's end before its start. The late start is not a second open call,
+/// so it must not keep a later permission open after that permission's own answer.
+#[test]
+fn a_start_hook_after_its_own_end_does_not_hold_a_later_permission() {
+    let mut run = Run::new();
+    run.tool("PostToolUse", "old");
+    run.tool("PreToolUse", "old");
+    run.tool("PreToolUse", "permission");
+    assert_eq!(run.asks(), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "permission"), AgentState::Working);
+}
+
 /// A refused or failed call has no PostToolUse hook (codex-rs/core/src/tools/registry.rs).
 #[test]
 fn a_refused_call_does_not_hold_the_alert() {

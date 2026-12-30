@@ -97,7 +97,7 @@ INT-2 (coverage): the core tells the collector what the install manifest says ab
 
 INT-2 (preview truth): `tests/int2_preview_fixture.rs` builds the real installer plan in a temp home with synthetic config files, applies it in a second temp home to read back which hook events really land (13 for Claude, 10 for Codex), and keeps the plan as `ui/test/fixtures/real-plan.json`; `ui/test/browser/int2-preview.test.mjs` renders it in the real onboarding page and checks every diff line is in the page and every event is named outside the scrolling diff box (in the entry's note). The single "Stop" line seen in the WP-11 screenshots came from the test double (`ui/test/fake-core.js` answers with one fixed line), not from the page.
 
-The core also sends OS notifications itself (needs you, a reminder after 5 minutes, long turn, error; decided in `src/notify.rs`), shows the needs-you count on the tray (macOS title, tooltip, flag icon), and on macOS opens the popover with the native popover material and `window.__BH_GLASS__ = true`.
+The core also sends OS notifications itself (needs you, a reminder after 5 minutes, long turn, error; decided in `src/notify.rs`), plays the optional needs-you sound on macOS through `afplay` (decided in `src/sound.rs` from the same episode events), shows the needs-you count on the tray (macOS title, tooltip, flag icon), and on macOS opens the popover with the native popover material and `window.__BH_GLASS__ = true`.
 
 Errors: a command that fails rejects its promise with the error string (Tauri's behaviour), so wrap calls in `try`/`catch`; `pages/bridge.js` does this for you.
 

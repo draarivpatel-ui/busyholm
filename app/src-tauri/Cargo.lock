@@ -249,6 +249,7 @@ dependencies = [
  "busyholm-installer",
  "busyholm-sidecar",
  "gtk",
+ "jiff 1.0.3",
  "objc2",
  "objc2-foundation",
  "serde",

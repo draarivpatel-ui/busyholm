@@ -3,7 +3,8 @@
 //!
 //! Pure on purpose: no tauri, no clock reads, no IO. The caller feeds every Snapshot and Moment in,
 //! passes a monotonic millisecond clock (`now`) with each call, calls [`Notifier::tick`] when
-//! [`Notifier::next_due`] says a reminder is due, and shows whatever [`Notice`]s come back.
+//! [`Notifier::next_due`] says a reminder is due, shows whatever [`Notice`]s come back, and lets
+//! the sound shell play the [`Ring`]s of the same episode decisions.
 //!
 //! The shell uses `Notifier::ordered` on the validated feed before snapshot coalescing.
 //! There the order of arrival replaces wall time for episode comparisons, even if the clock
@@ -95,6 +96,22 @@ pub struct Notice {
     pub body: String,
 }
 
+/// A new wait that may ring the audible bell. It is separate from a visible notification: the two
+/// settings are independent, while both come from this one episode decision.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ring {
+    /// Internal agent id, never displayed.
+    pub agent: String,
+    pub tool: Tool,
+    pub reason: NeedsYouReason,
+}
+
+#[derive(Default)]
+pub struct FeedOutcome {
+    pub notices: Vec<Notice>,
+    pub rings: Vec<Ring>,
+}
+
 /// One agent waiting on one request.
 struct Episode {
     request: Option<String>,
@@ -167,6 +184,11 @@ struct Signal<'a> {
     live: bool,
 }
 
+struct SignalOutcome {
+    notice: Option<Notice>,
+    ring: Option<Ring>,
+}
+
 impl Notifier {
     pub fn new() -> Self {
         Self::default()
@@ -184,6 +206,10 @@ impl Notifier {
     }
 
     pub fn on_snapshot(&mut self, s: &Snapshot, now: u64, prefs: &Prefs) -> Vec<Notice> {
+        self.on_snapshot_feed(s, now, prefs).notices
+    }
+
+    pub fn on_snapshot_feed(&mut self, s: &Snapshot, now: u64, prefs: &Prefs) -> FeedOutcome {
         self.prune(now);
         let order = self.order(s.t);
         self.demo = s.demo;
@@ -218,7 +244,7 @@ impl Notifier {
         }
 
         // Open or refresh the ones that are waiting.
-        let mut out = Vec::new();
+        let mut out = FeedOutcome::default();
         for a in s.agents.iter().filter(|a| a.state == AgentState::NeedsYou) {
             let sig = Signal {
                 agent: &a.id,
@@ -229,15 +255,26 @@ impl Notifier {
                 t: order,
                 live: a.confidence == Confidence::Exact,
             };
-            out.extend(self.signal(sig, now, prefs));
+            if let Some(hit) = self.signal(sig, now, prefs) {
+                if let Some(ring) = hit.ring {
+                    out.rings.push(ring);
+                }
+                if let Some(notice) = hit.notice {
+                    out.notices.push(notice);
+                }
+            }
         }
         out
     }
 
     pub fn on_moment(&mut self, m: &Moment, now: u64, prefs: &Prefs) -> Vec<Notice> {
+        self.on_moment_feed(m, now, prefs).notices
+    }
+
+    pub fn on_moment_feed(&mut self, m: &Moment, now: u64, prefs: &Prefs) -> FeedOutcome {
         self.prune(now);
         let (Some(agent), Some(tool)) = (m.agent.as_deref(), m.tool) else {
-            return Vec::new();
+            return FeedOutcome::default();
         };
         let order = self.order(m.t);
         match m.kind {
@@ -250,15 +287,24 @@ impl Notifier {
                     t: order,
                     live: true,
                 };
-                self.signal(sig, now, prefs).into_iter().collect()
+                let mut out = FeedOutcome::default();
+                if let Some(hit) = self.signal(sig, now, prefs) {
+                    if let Some(ring) = hit.ring {
+                        out.rings.push(ring);
+                    }
+                    if let Some(notice) = hit.notice {
+                        out.notices.push(notice);
+                    }
+                }
+                out
             }
             MomentKind::Answered => {
                 self.on_answered(agent, m.request_id.as_deref(), order, now);
-                Vec::new()
+                FeedOutcome::default()
             }
-            MomentKind::TurnEnd => self.on_turn_end(agent, tool, m, now, prefs),
-            MomentKind::Error => self.on_error(agent, tool, now, prefs),
-            _ => Vec::new(),
+            MomentKind::TurnEnd => FeedOutcome { notices: self.on_turn_end(agent, tool, m, now, prefs), rings: Vec::new() },
+            MomentKind::Error => FeedOutcome { notices: self.on_error(agent, tool, now, prefs), rings: Vec::new() },
+            _ => FeedOutcome::default(),
         }
     }
 
@@ -291,7 +337,7 @@ impl Notifier {
 
     // ------------------------------------------------------------------ episodes
 
-    fn signal(&mut self, sig: Signal<'_>, now: u64, prefs: &Prefs) -> Option<Notice> {
+    fn signal(&mut self, sig: Signal<'_>, now: u64, prefs: &Prefs) -> Option<SignalOutcome> {
         if self.is_answered(sig.agent, sig.request, sig.t) {
             return None;
         }
@@ -319,6 +365,7 @@ impl Notifier {
         }
 
         let announce = sig.live && prefs.needs_you && !self.demo;
+        let ring = (sig.live && !self.demo).then(|| Ring { agent: sig.agent.to_owned(), tool: sig.tool, reason: sig.reason });
         let mut ep = Episode {
             request: sig.request.map(str::to_owned),
             tool: sig.tool,
@@ -333,7 +380,7 @@ impl Notifier {
             ep.reminder_due = Some(now.saturating_add(RENOTIFY_AFTER_MS));
         }
         self.insert_episode(sig.agent, ep);
-        announce.then(|| self.notice(NoticeKind::NeedsYou, sig.agent, sig.tool, Some(sig.reason)))
+        Some(SignalOutcome { notice: announce.then(|| self.notice(NoticeKind::NeedsYou, sig.agent, sig.tool, Some(sig.reason))), ring })
     }
 
     fn insert_episode(&mut self, agent: &str, ep: Episode) {

@@ -736,3 +736,40 @@ fn an_idless_answer_after_a_clock_rollback_cancels_the_reminder() {
     assert!(nf.tick(RENOTIFY_AFTER_MS, &ON).is_empty());
     assert_eq!(nf.on_moment(&needs(earlier + 300_000, 1, "claude", None, "question"), 310_000, &ON).len(), 1);
 }
+
+// ---------------------------------------------------------------- audible bell events
+
+#[test]
+fn rings_follow_new_waits_not_the_notification_switch_or_finished_and_failed_agents() {
+    let off = Prefs { needs_you: false, ..ON };
+    let mut nf = Notifier::new();
+    let out = nf.on_moment_feed(&needs(T0, 1, "claude", Some(1), "permission"), 0, &off);
+    assert!(out.notices.is_empty(), "the OS notification switch is independent");
+    assert_eq!(out.rings.len(), 1, "the same episode decision still produces one bell ring");
+    assert!(nf.on_moment_feed(&needs(T0 + 1, 1, "claude", Some(1), "permission"), 1, &off).rings.is_empty(), "a copy rings no second time");
+    nf.on_moment(&answered(T0 + 2, 1, "claude", Some(1)), 2, &ON);
+
+    let finished = nf.on_moment_feed(&turn_end(T0 + 3, 1, "claude", Some(200_000)), 3, &ON);
+    assert_eq!(finished.notices.len(), 1);
+    assert!(finished.rings.is_empty(), "a finished long turn never rings the needs-you bell");
+    let failed = nf.on_moment_feed(&error(T0 + 4, 1, "claude"), 4, &ON);
+    assert_eq!(failed.notices.len(), 1);
+    assert!(failed.rings.is_empty(), "an error never rings the needs-you bell");
+}
+
+#[test]
+fn restored_or_demo_waits_do_not_ring_at_startup() {
+    let mut nf = Notifier::new();
+    let restored = agent(1, "claude", 1, "needs_you", Some(7), "permission", "inferred");
+    let out = nf.on_snapshot_feed(&snap(T0, vec![restored]), 0, &ON);
+    assert!(out.notices.is_empty());
+    assert!(out.rings.is_empty(), "a wait restored after a restart is silent");
+    let confirmed = nf.on_moment_feed(&needs(T0 + 10, 1, "claude", Some(7), "permission"), 10, &ON);
+    assert!(confirmed.rings.is_empty(), "confirming that same restored request is silent too");
+    let new = nf.on_moment_feed(&needs(T0 + 20, 1, "claude", Some(8), "question"), 20, &ON);
+    assert_eq!(new.rings.len(), 1, "a genuinely new request still rings");
+
+    let mut demo = Notifier::new();
+    let out = demo.on_snapshot_feed(&snap_with(T0, true, vec![asking(1, "claude", 1, Some(1))]), 0, &ON);
+    assert!(out.rings.is_empty(), "demo mode never makes a real sound");
+}

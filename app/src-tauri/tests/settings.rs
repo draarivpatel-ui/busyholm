@@ -29,6 +29,43 @@ fn first_run_writes_the_defaults() {
 }
 
 #[test]
+fn existing_settings_are_migrated_to_silent_once() {
+    let dir = common::temp_dir("settings-sound-migration");
+    let before = defaults();
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&before).unwrap()).unwrap();
+
+    let (mut store, note) = SettingsStore::load(&dir).unwrap();
+    assert_eq!(note, LoadNote::Loaded);
+    assert!(!store.get().sound.bell, "an update from the silent build starts with the bell off");
+
+    let mut on = store.get().clone();
+    on.sound.bell = true;
+    store.set(on.clone()).unwrap();
+    let (again, _) = SettingsStore::load(&dir).unwrap();
+    assert!(again.get().sound.bell, "a bell turned on after the migration stays on");
+}
+
+
+#[test]
+fn turning_the_bell_on_recreates_the_migration_marker() {
+    let dir = common::temp_dir("settings-sound-marker-choice");
+    let before = defaults();
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&before).unwrap()).unwrap();
+    let (mut store, _) = SettingsStore::load(&dir).unwrap();
+    assert!(!store.get().sound.bell);
+    let marker = dir.join(".sound-bell-migrated-v1");
+    assert!(marker.exists());
+    std::fs::remove_file(&marker).unwrap();
+
+    let mut on = store.get().clone();
+    on.sound.bell = true;
+    store.set(on).unwrap();
+    assert!(marker.exists(), "switching the bell on also preserves that explicit choice");
+    let (again, _) = SettingsStore::load(&dir).unwrap();
+    assert!(again.get().sound.bell, "the explicit on survives the next start even after the first marker was lost");
+}
+
+#[test]
 fn set_round_trips_atomically() {
     let dir = common::temp_dir("settings-rt");
     let (mut store, _) = SettingsStore::load(&dir).unwrap();
@@ -41,7 +78,7 @@ fn set_round_trips_atomically() {
     let (reloaded, _) = SettingsStore::load(&dir).unwrap();
     assert_eq!(reloaded.get(), &s);
     let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "settings.json").collect();
+        .map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n != "settings.json" && n != ".sound-bell-migrated-v1").collect();
     assert!(leftovers.is_empty(), "no temp files left: {leftovers:?}");
 }
 
@@ -63,7 +100,9 @@ fn a_corrupt_file_is_replaced_by_defaults_and_kept_aside() {
     std::fs::write(dir.join("settings.json"), b"{ not json").unwrap();
     let (store, note) = SettingsStore::load(&dir).unwrap();
     assert_eq!(note, LoadNote::ReplacedCorrupt);
-    assert_eq!(*store.get(), defaults());
+    let mut silent_defaults = defaults();
+    silent_defaults.sound.bell = false;
+    assert_eq!(*store.get(), silent_defaults, "a corrupt existing file is still an update from the silent build");
     let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok())
         .any(|e| e.file_name().to_string_lossy().starts_with("settings.json.corrupt"));
     assert!(kept, "the corrupt file is kept for inspection");
@@ -76,7 +115,9 @@ fn damaged_utf8_in_settings_is_kept_aside_and_does_not_block_startup() {
     std::fs::write(dir.join("settings.json"), broken).unwrap();
     let (store, note) = SettingsStore::load(&dir).unwrap();
     assert_eq!(note, LoadNote::ReplacedCorrupt);
-    assert_eq!(*store.get(), defaults());
+    let mut silent_defaults = defaults();
+    silent_defaults.sound.bell = false;
+    assert_eq!(*store.get(), silent_defaults, "the same silent migration applies to damaged UTF-8");
     let aside = std::fs::read_dir(&dir).unwrap().flatten()
         .find(|e| e.file_name().to_string_lossy().starts_with("settings.json.corrupt-")).unwrap();
     assert_eq!(std::fs::read(aside.path()).unwrap(), broken);

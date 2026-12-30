@@ -4,6 +4,7 @@
 use super::{core, log};
 use crate::connect::{self, Connector, Part};
 use crate::notify::{Notice, Notifier, Prefs};
+use crate::sound::{self, Bell, RingOutcome};
 use busyholm_contracts::{Moment, Snapshot};
 use serde_json::json;
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ pub struct Wp11 {
     data_dir: PathBuf,
     connector: Mutex<Connector>,
     notifier: Mutex<Notifier>,
+    sound: Mutex<Bell>,
     started: Instant,
 }
 
@@ -37,7 +39,13 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
     }
     // INT-2: tell the collector what the install manifest says, before and without waiting for it to start.
     connector.report_hooks();
-    app.manage(Wp11 { data_dir: data_dir.clone(), connector: Mutex::new(connector), notifier: Mutex::new(Notifier::ordered()), started: Instant::now() });
+    app.manage(Wp11 {
+        data_dir: data_dir.clone(),
+        connector: Mutex::new(connector),
+        notifier: Mutex::new(Notifier::ordered()),
+        sound: Mutex::new(sound::system_bell(&data_dir)),
+        started: Instant::now(),
+    });
     // Reminders (re-notify after 5 minutes) need a clock; snapshots only arrive on change.
     let h = app.clone();
     std::thread::Builder::new()
@@ -62,16 +70,37 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
 
 pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
     let Some(st) = state(app) else { return };
-    let prefs = Prefs::from(&core(app).settings());
-    let out = st.notifier.lock().unwrap().on_snapshot(s, st.now(), &prefs);
-    deliver(app, out);
+    let settings = core(app).settings();
+    let prefs = Prefs::from(&settings);
+    let out = st.notifier.lock().unwrap().on_snapshot_feed(s, st.now(), &prefs);
+    ring(st, &settings, out.rings.len());
+    deliver(app, out.notices);
 }
 
 pub fn on_moment(app: &AppHandle, m: &Moment) {
     let Some(st) = state(app) else { return };
-    let prefs = Prefs::from(&core(app).settings());
-    let out = st.notifier.lock().unwrap().on_moment(m, st.now(), &prefs);
-    deliver(app, out);
+    let settings = core(app).settings();
+    let prefs = Prefs::from(&settings);
+    let out = st.notifier.lock().unwrap().on_moment_feed(m, st.now(), &prefs);
+    ring(st, &settings, out.rings.len());
+    deliver(app, out.notices);
+}
+
+/// The sound decision uses the fresh settings and the local wall clock at this moment. Writing
+/// the bell file, starting afplay and watching it happen on one small worker thread, never in the
+/// collector or window path; while that thread is busy a later ring is dropped.
+fn ring(st: tauri::State<'_, Wp11>, settings: &busyholm_contracts::Settings, rings: usize) {
+    if rings == 0 {
+        return;
+    }
+    let minute = sound::local_minute();
+    let now = st.now();
+    let r = st.sound.lock().unwrap().ring(rings, &settings.sound, minute, now);
+    match r {
+        Ok(RingOutcome::Played) => log("bell_sound", json!({ "played": true, "rings": rings })),
+        Ok(why) => log("bell_sound", json!({ "played": false, "rings": rings, "why": format!("{:?}", why) })),
+        Err(e) => log("bell_sound_error", json!({ "error": e })),
+    }
 }
 
 /// Show notices as OS notifications. Skipped (but still counted as sent) while a Busyholm window

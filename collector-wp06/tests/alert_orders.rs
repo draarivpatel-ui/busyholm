@@ -48,3 +48,16 @@ fn a_delayed_ask_cannot_reopen_a_replied_request() {
     assert_eq!(run.core.snapshot().attention.needs_you, 0);
     assert!(!moments.contains(&MomentKind::NeedsYou));
 }
+
+#[test]
+fn answering_the_newer_request_leaves_the_first_one_open() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    let first = run.core.snapshot().agents[0].request_id.clone();
+    run.post("permission.asked", Some("b"));
+    run.post("permission.replied", Some("b"));
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    assert_eq!(run.core.snapshot().agents[0].request_id, first);
+    run.post("permission.replied", Some("a"));
+    assert_eq!(run.state(), AgentState::Working);
+}

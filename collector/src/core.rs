@@ -30,6 +30,8 @@ struct Instance {
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
+    // Only the latest request is visible. Older OpenCode prompts can still be open.
+    opencode_pending:Vec<(String,NeedsYouReason)>,
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
@@ -50,7 +52,7 @@ impl Instance {
     fn state(&mut self,state:S,wall:u64,mono:u64,confidence:Confidence) {
         if self.view.state!=state {self.view.since=wall.max(self.view.started_at); self.state_at=mono;}
         self.view.state=state; self.view.confidence=confidence;
-        if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
+        if state!=S::NeedsYou {self.opencode_pending.clear();self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
         if state!=S::Idle {self.silent_turn=None;self.end_inferred=false;}
@@ -179,6 +181,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
+            opencode_pending:Vec::new(),
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
@@ -574,6 +577,18 @@ impl Collector {
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it.
         let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
+            if let Some(id)=&e.request_id {
+                i.opencode_pending.retain(|(other,_)|other!=id);
+                if matched_request {
+                    if let Some((request,reason))=i.opencode_pending.pop() {
+                        // It already rang when it opened. Keep the agent waiting silently.
+                        i.view.request_id=Some(request);i.view.reason=Some(reason);
+                        self.dirty=true;return Ok(self.emit(moments));
+                    }
+                }
+            }
+        }
         if answering&&matched_request {
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
@@ -645,6 +660,14 @@ impl Collector {
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
                     if !same {
+                        if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
+                            if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
+                                if i.opencode_pending.iter().any(|(id,_)|id==next) {return Ok(self.emit(moments));}
+                                // Bound live request memory like the hook adapters in waits.rs.
+                                if i.opencode_pending.len()==63 {i.opencode_pending.remove(0);}
+                                i.opencode_pending.push((current.clone(),reason));
+                            }
+                        }
                         // After a clock rollback the session must still start no later than this request.
                         i.view.started_at=i.view.started_at.min(wall);
                         i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}

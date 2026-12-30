@@ -68,8 +68,9 @@ impl Run {
         self.send(events);
     }
 
-    fn restart(&mut self) {
-        self.trace.push("restart".into());
+    /// Of a long rollout only the header and the last part are read again, so the start of the turn can be missing.
+    fn restart(&mut self, whole: bool) {
+        self.trace.push(format!("restart, whole rollout: {whole}"));
         let mut core = Collector::new(self.clock.clone(), 1);
         core.restore_pending(self.core.pending_alerts()).unwrap();
         core.restore_resumed_sessions(self.core.resumed_sessions().clone()).unwrap();
@@ -77,6 +78,7 @@ impl Run {
         self.stream = RolloutStream::default();
         let mut history = Vec::new();
         for line in &self.lines {
+            if !whole && !String::from_utf8_lossy(line).contains("session_meta") { continue; }
             history.extend(self.adapter.decode_record(&mut self.stream, line, &self.ctx).unwrap());
         }
         self.observe(core.rebuild(history).unwrap());
@@ -179,7 +181,7 @@ fn random_orders_follow_the_callers() {
         run.observe(outputs);
         run.check(NeedsYou, helper, &bells);
         if waiting.len() == 1 && pick(2) == 0 {
-            run.restart();
+            run.restart(pick(2) == 0);
             run.check(NeedsYou, helper, &bells);
         }
         if resumed {
@@ -198,7 +200,7 @@ fn random_orders_follow_the_callers() {
             }
             run.check(if waiting.is_empty() { Working } else { NeedsYou }, helper, &bells);
             if waiting.len() == 1 && pick(2) == 0 {
-                run.restart();
+                run.restart(pick(2) == 0);
                 run.check(NeedsYou, helper, &bells);
             }
         }

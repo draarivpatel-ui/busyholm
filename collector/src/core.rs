@@ -550,9 +550,11 @@ impl Collector {
         }
         // The hook that tells of a new Codex helper says nothing about its turn, which begins in the same moment.
         let first_turn=e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::Starting;
+        // After a restart an answer opens the turn again without its id. The next end is the end of that turn.
+        let this_turn=same_turn||i.codex_open&&i.view.turn_id.is_none();
         // No hook says that the turn of a Codex helper was stopped. The rollout says it once, maybe right after a hook.
-        let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn;
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped {
+        let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&this_turn;
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&this_turn)&&!log_answers&&!stopped {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {
@@ -598,7 +600,8 @@ impl Collector {
             i.state(S::Working,wall,mono,e.confidence);moments.push(m);
             // The turn that asked goes on. Nothing else may say so: a helper of Codex has no prompt hook, and a
             // restart forgets the turn of a saved alert. It must not look finished when it is quiet after the answer.
-            if e.agent==Tool::Codex&&e.kind!=E::TurnStart {i.codex_open=true;i.turn_started.get_or_insert(mono);if i.view.turn_id.is_none() {i.view.turn_id=e.turn_id.clone();}}
+            // The answer does not name that turn for sure: it can be a late result of an older one.
+            if e.agent==Tool::Codex&&e.kind!=E::TurnStart {i.codex_open=true;i.turn_started.get_or_insert(mono);}
         }else if answering&&!matched_request {self.rejected+=1;return Ok(self.emit(moments));}
         // Review r1 M1: a prompt after a limit hit is an attempt (the same limit may still apply), so it keeps the
         // agent limited. The limit ends on the first sign the model answered that attempt: tool activity, a

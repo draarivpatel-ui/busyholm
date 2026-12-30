@@ -217,12 +217,12 @@ impl ClaudeCore {
 
     fn admit_all(&mut self, events: Vec<PendingEvent>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
         for ev in events {
-            self.admit(ev, None, out, mono_ms);
+            self.admit(ev, None, None, out, mono_ms);
         }
     }
 
     /// `call` is the tool call that a hook is about.
-    fn admit(&mut self, mut ev: PendingEvent, call: Option<Call>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
+    fn admit(&mut self, mut ev: PendingEvent, call: Option<Call>, stop_hook_active: Option<bool>, out: &mut Vec<AgentEvent>, mono_ms: u64) {
         // The hook of one of several terminals with this session: the registry tells when the last one is gone.
         if ev.kind == EventKind::SessionEnd && ev.source == EventSource::Hook && self.registry.open_in(&ev.instance) > 1 {
             return;
@@ -232,7 +232,7 @@ impl ClaudeCore {
         if !copy {
             self.waits.observe(&mut ev, call, mono_ms);
         }
-        if self.dedup.admit_at(&ev, mono_ms) {
+        if self.dedup.admit_at_with(&ev, mono_ms, stop_hook_active) {
             if copy {
                 self.waits.observe(&mut ev, None, mono_ms);
             }
@@ -278,11 +278,13 @@ impl ClaudeCore {
         let account_of = |i: &InstanceId| dir.account.get(i).cloned();
         let env = Env { now_ms, id, host_of: &host_of, account_of: &account_of, root_id: &root };
 
+        let mut hook_stop_active = None;
         let events = if is_hook {
             let mapped = map_hook(body, &env)?;
             if mapped.unknown_event {
                 self.stats.unknown_hook_events += 1;
             }
+            hook_stop_active = mapped.stop_hook_active;
             mapped.events
         } else if is_status {
             map_statusline(body, &env)?
@@ -293,7 +295,8 @@ impl ClaudeCore {
         let mut out = Vec::new();
         for ev in events {
             let call = tool.as_deref().map(|name| Call { name: Some(name), id: call_id.clone() });
-            self.admit(ev, call, &mut out, mono_ms);
+            let active = (ev.kind == EventKind::TurnEnd).then_some(hook_stop_active).flatten();
+            self.admit(ev, call, active, &mut out, mono_ms);
         }
         Ok(out)
     }

@@ -181,7 +181,7 @@ fn all_claude_fixtures_through_the_core_leak_no_canary_byte() {
 /// are closed enums only on SessionEnd and StopFailure; elsewhere they are free text.
 const KEEP: &[&str] = &[
     "hook_event_name", "session_id", "prompt_id", "turn_id", "request_id", "tool_use_id", "agent_id",
-    "tool_name", "notification_type", "source", "is_interrupt",
+    "tool_name", "notification_type", "source", "is_interrupt", "stop_hook_active",
 ];
 
 fn strip(v: serde_json::Value) -> serde_json::Value {

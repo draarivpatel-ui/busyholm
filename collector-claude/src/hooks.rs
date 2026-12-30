@@ -42,6 +42,8 @@ pub struct HookMapped {
     pub events: Vec<PendingEvent>,
     /// The event name is neither mapped nor ignored: format drift to count.
     pub unknown_event: bool,
+    /// Adapter-internal Stop evidence. It is not part of AgentEvent's wire contract.
+    pub stop_hook_active: Option<bool>,
 }
 
 /// A string field, only if it is a string of sane length.
@@ -66,7 +68,7 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
         return Ok(HookMapped::default());
     }
     if !MAPPED_EVENTS.contains(&name) {
-        return Ok(HookMapped { events: Vec::new(), unknown_event: true });
+        return Ok(HookMapped { events: Vec::new(), unknown_event: true, stop_hook_active: None });
     }
 
     let session_raw = text(obj, "session_id").ok_or(MapError::MissingField)?;
@@ -99,6 +101,7 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
             .request(if with_request { request.clone() } else { None })
     };
     let exact = Confidence::Exact;
+    let mut stop_hook_active = None;
 
     let event = match name {
         "SessionStart" => {
@@ -152,7 +155,10 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
         "PermissionRequest" => Some(make(EventKind::NeedsPermission, exact)),
         "PermissionDenied" => Some(make(EventKind::Answered, exact)),
         "Notification" => Some(notification(&make, text(obj, "notification_type"))),
-        "Stop" => Some(make(EventKind::TurnEnd, exact).detail(|d| d.stop_reason = Some(StopReason::EndTurn))),
+        "Stop" => {
+            stop_hook_active = obj.get("stop_hook_active").and_then(Value::as_bool);
+            Some(make(EventKind::TurnEnd, exact).detail(|d| d.stop_reason = Some(StopReason::EndTurn)))
+        }
         "StopFailure" => {
             let label = text(obj, "error");
             if label == Some("rate_limit") {
@@ -170,7 +176,7 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
         "SubagentStop" => Some(make(EventKind::SessionEnd, exact).detail(|d| d.end_reason = Some(EndReason::Exit))),
         _ => None,
     };
-    Ok(HookMapped { events: event.map(Draft::done).into_iter().collect(), unknown_event: false })
+    Ok(HookMapped { events: event.map(Draft::done).into_iter().collect(), unknown_event: false, stop_hook_active })
 }
 
 fn notification(make: &dyn Fn(EventKind, Confidence) -> Draft, kind: Option<&str>) -> Draft {

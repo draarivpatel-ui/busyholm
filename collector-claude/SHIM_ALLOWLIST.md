@@ -21,6 +21,7 @@ fixtures). Types: strings unless noted; ids are at most 256 characters.
 | `reason` | `SessionEnd` only | closed vocabulary (`clear`, `resume`, `logout`, `prompt_input_exit`, `other`). On `PermissionDenied` it is free text: do not send |
 | `error` | `StopFailure` only | closed vocabulary (`rate_limit`, `overloaded`, ...). On `PostToolUseFailure` it is free text: do not send |
 | `is_interrupt` (boolean) | `PostToolUseFailure` interruption | optional |
+| `stop_hook_active` (boolean) | `Stop` only: whether Claude is already inside a continuation a Stop hook asked for | optional |
 
 A body with only `hook_event_name` and `session_id` already maps (activity becomes `other`).
 

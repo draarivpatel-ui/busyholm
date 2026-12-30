@@ -332,3 +332,23 @@ fn a_helper_that_is_quiet_after_the_answer_still_works() {
     run.core.tick();
     assert_eq!(run.state("child-1"), AgentState::Working, "a helper that thinks looks finished");
 }
+
+/// Codex runs no hook when it stops the turn of a helper. Its rollout can say so seconds after the last hook.
+#[test]
+fn a_helper_stopped_right_after_the_answer_does_not_look_busy() {
+    let mut run = Run::new();
+    let mut child = RolloutStream::default();
+    std::mem::swap(&mut run.stream, &mut child);
+    run.log("session_meta", json!({"id": "child-1", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "main"}}}}));
+    run.hook("SubagentStart", json!({"agent_id": "child-1", "turn_id": "turn-c"}));
+    run.clock.advance(3_000);
+    let call = json!({"agent_id": "child-1", "turn_id": "turn-c", "tool_name": "Bash", "tool_use_id": "a"});
+    run.hook("PreToolUse", call.clone());
+    run.hook("PermissionRequest", json!({"agent_id": "child-1", "turn_id": "turn-c", "tool_name": "Bash"}));
+    run.hook("PostToolUse", call);
+    assert_eq!(run.state("child-1"), AgentState::Working);
+    run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-other", "reason": "interrupted"}));
+    assert_eq!(run.state("child-1"), AgentState::Working, "the stop of another turn counted");
+    run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-c", "reason": "interrupted"}));
+    assert_eq!(run.state("child-1"), AgentState::YourTurn);
+}

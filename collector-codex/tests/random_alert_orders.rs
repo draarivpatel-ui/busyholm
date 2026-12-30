@@ -186,7 +186,9 @@ fn random_orders_follow_the_callers() {
             run.hook("SessionEnd", json!({"session_id":"parent","reason":"exit"}));
             run.check(NeedsYou, false, &bells);
         }
-        while !waiting.is_empty() {
+        // Escape stops the turn at any moment. For a helper no hook says so, only the rollout.
+        let stop_with = if pick(4) == 0 { Some(pick(waiting.len() as u64 + 1) as usize) } else { None };
+        while !waiting.is_empty() && stop_with != Some(waiting.len()) {
             let id = waiting.swap_remove(pick(waiting.len() as u64) as usize);
             if question && pick(2) == 0 {
                 // A rejected question can have a durable output and no post hook.
@@ -199,6 +201,16 @@ fn random_orders_follow_the_callers() {
                 run.restart();
                 run.check(NeedsYou, helper, &bells);
             }
+        }
+        if stop_with.is_some() {
+            let delay = pick(10_000);
+            run.clock.advance(delay);
+            run.trace.push(format!("delay {delay}"));
+            for _ in 0..2 {
+                run.line("event_msg", json!({"type":"turn_aborted","turn_id":"t","reason":"interrupted"}), run.clock.now_ms());
+                run.check(YourTurn, helper, &bells);
+            }
+            continue;
         }
         if pick(2) == 0 {
             // The model can think for minutes without a hook. Its turn is open all the time.

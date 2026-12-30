@@ -178,9 +178,7 @@ fn random_orders_follow_the_callers() {
         let outputs = run.core.tick();
         run.observe(outputs);
         run.check(NeedsYou, helper, &bells);
-        let mut restarted = false;
         if waiting.len() == 1 && pick(2) == 0 {
-            restarted = true;
             run.restart();
             run.check(NeedsYou, helper, &bells);
         }
@@ -198,12 +196,11 @@ fn random_orders_follow_the_callers() {
             }
             run.check(if waiting.is_empty() { Working } else { NeedsYou }, helper, &bells);
             if waiting.len() == 1 && pick(2) == 0 {
-                restarted = true;
                 run.restart();
                 run.check(NeedsYou, helper, &bells);
             }
         }
-        if !restarted && pick(2) == 0 {
+        if pick(2) == 0 {
             // The model can think for minutes without a hook. Its turn is open all the time.
             run.clock.advance(100_000);
             let outputs = run.core.tick();

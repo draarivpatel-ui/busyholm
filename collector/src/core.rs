@@ -534,10 +534,8 @@ impl Collector {
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
         // The watcher can catch up after the hook priority window. The rollout start
-        // of the very same Codex turn cannot be a new prompt answering its request. It does say that the turn is
-        // open: a helper has no prompt hook, and must not look finished when it is quiet after the answer.
+        // of the very same Codex turn cannot be a new prompt answering its request.
         if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
-            i.codex_open=true;i.turn_started.get_or_insert(mono);
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
@@ -596,6 +594,9 @@ impl Collector {
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
             if let Some(r)=i.view.request_id.as_ref().or(e.request_id.as_ref()) {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}
             i.state(S::Working,wall,mono,e.confidence);moments.push(m);
+            // The turn that asked goes on. Nothing else may say so: a helper of Codex has no prompt hook, and a
+            // restart forgets the turn of a saved alert. It must not look finished when it is quiet after the answer.
+            if e.agent==Tool::Codex {i.codex_open=true;i.turn_started.get_or_insert(mono);}
         }else if answering&&!matched_request {self.rejected+=1;return Ok(self.emit(moments));}
         // Review r1 M1: a prompt after a limit hit is an attempt (the same limit may still apply), so it keeps the
         // agent limited. The limit ends on the first sign the model answered that attempt: tool activity, a

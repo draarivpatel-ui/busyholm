@@ -24,7 +24,7 @@ impl Run {
         let scratch = Scratch::new("issue-37");
         std::fs::create_dir_all(scratch.path().join("sessions")).unwrap();
         let clock = Arc::new(FakeClock::new(NOW));
-        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new([7; 32]) };
+        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
         let adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
         let collector = Collector::new(clock.clone(), 17);
         let mut run = Run { scratch, clock, ctx, adapter, collector, moments: Vec::new() };

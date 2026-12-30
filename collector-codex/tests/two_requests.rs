@@ -385,8 +385,8 @@ fn a_late_result_of_an_older_turn_does_not_hide_the_end_of_this_one() {
             assert_eq!(run.state("main"), AgentState::NeedsYou);
 
             run.hook("PostToolUse", old);
-            // Without the start nobody knows which turn the rollout means, so a fresh hook wins for five seconds.
-            if !start_is_read { run.clock.advance(5_000); }
+            // That hook is the newest evidence and names another turn, so it wins over the rollout for five seconds.
+            if stopped { run.clock.advance(5_000); }
             let end = if stopped {
                 run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-2", "reason": "interrupted"}))
             } else {

@@ -530,6 +530,11 @@ impl Collector {
         // Limited. A real new failure is still shown when it names the current turn or no turn is
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
+        // The watcher can catch up after the hook priority window. The rollout start
+        // of the very same Codex turn cannot be a new prompt answering its request.
+        if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
+            self.rejected+=1;return Ok(self.emit(moments));
+        }
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
             self.rejected+=1;return Ok(self.emit(moments));
         }
@@ -634,6 +639,8 @@ impl Collector {
             E::NeedsPermission|E::NeedsAnswer=> {
                 if matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact&&!hooks_gone
                     && (matches!(i.view.state,S::Working|S::Starting|S::Unknown|S::NeedsYou)) {
+                    // The first thing to name a helper's turn can be the request itself.
+                    if e.agent==Tool::Codex&&i.view.turn_id.is_none() {i.view.turn_id=e.turn_id.clone();}
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
                     if !same {

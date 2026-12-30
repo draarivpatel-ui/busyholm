@@ -300,3 +300,14 @@ fn output_of_seen_ordinary_call_stays_silent_while_a_question_is_open() {
     let output = json!({"type": "function_call_output", "call_id": "call_question", "output": "answered"});
     assert_eq!(run.log("response_item", output), AgentState::Working);
 }
+
+#[test]
+fn a_late_start_of_the_same_turn_does_not_answer_a_permission_request() {
+    let mut run = Run::new();
+    let ask = json!({"tool_name":"Bash","turn_id":"turn-1"});
+    assert_eq!(run.hook("PermissionRequest", ask), AgentState::NeedsYou);
+    run.clock.advance(5_001);
+    let start = json!({"type":"task_started","turn_id":"turn-1","started_at":NOW / 1000});
+    assert_eq!(run.log("event_msg", start), AgentState::NeedsYou);
+    assert_eq!(run.tool("PostToolUse", "a"), AgentState::Working);
+}

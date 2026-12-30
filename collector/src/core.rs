@@ -26,10 +26,15 @@ const MAX_RESUMED_SESSIONS:usize=256;
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
 struct Instance {
     view:SnapshotAgent, state_at:u64, last_signal:u64, last_activity:u64,
-    authority:(u8,u64), reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
+    /// The newest evidence: its rank, when it came and the turn it named.
+    authority:(u8,u64), authority_turn:Option<String>,
+    /// The turn that the open request named.
+    asked_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
+    // Only the latest request is visible. Older OpenCode prompts can still be open.
+    opencode_pending:Vec<(String,NeedsYouReason)>,
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
@@ -50,7 +55,7 @@ impl Instance {
     fn state(&mut self,state:S,wall:u64,mono:u64,confidence:Confidence) {
         if self.view.state!=state {self.view.since=wall.max(self.view.started_at); self.state_at=mono;}
         self.view.state=state; self.view.confidence=confidence;
-        if state!=S::NeedsYou {self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
+        if state!=S::NeedsYou {self.opencode_pending.clear();self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
         if state!=S::Idle {self.silent_turn=None;self.end_inferred=false;}
@@ -179,7 +184,8 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
+            opencode_pending:Vec::new(),
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
             // A new turn or session starts afresh.
@@ -530,6 +536,15 @@ impl Collector {
         // Limited. A real new failure is still shown when it names the current turn or no turn is
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
+        // The watcher can catch up after the hook priority window. The rollout start
+        // of the very same Codex turn cannot be a new prompt answering its request.
+        if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
+            self.rejected+=1;return Ok(self.emit(moments));
+        }
+        // The plugin of OpenCode posts concurrently. A start from before the request came is a late post, no answer to it.
+        if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::TurnStart&&i.view.state==S::NeedsYou&&e.et.is_some_and(|at|at<=i.alert_at) {
+            self.rejected+=1;return Ok(self.emit(moments));
+        }
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {
             self.rejected+=1;return Ok(self.emit(moments));
         }
@@ -542,7 +557,11 @@ impl Collector {
         }
         // The hook that tells of a new Codex helper says nothing about its turn, which begins in the same moment.
         let first_turn=e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::Starting;
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers {
+        // No hook says that the turn of a Codex helper was stopped. The rollout says it once, maybe right after a hook.
+        // A hook of the next turn can be there before that line is read. It is newer, so the line must not undo it.
+        let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn&&i.authority_turn==e.turn_id
+            &&(i.view.state!=S::NeedsYou||i.asked_turn==e.turn_id);
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {
@@ -554,11 +573,12 @@ impl Collector {
         }
         // A log Answered for an exact call id is remembered even before any question opens, so a later
         // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
-        if e.source==EventSource::Log&&e.kind==E::Answered {
+        // OpenCode posts concurrently and retries an ask independently of its reply.
+        if e.kind==E::Answered&&(e.source==EventSource::Log||e.agent==Tool::Opencode&&e.source==EventSource::Plugin) {
             if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
-        i.authority=(rank(&e),mono);i.view.host=e.host;
+        i.authority=(rank(&e),mono);i.authority_turn=e.turn_id.clone();i.view.host=e.host;
         if e.account_id.is_some(){i.view.account_id=e.account_id.clone();}
         if e.session_id.is_some(){i.view.session_id=e.session_id.clone();}
         let main=i.view.parent.is_none();
@@ -568,11 +588,28 @@ impl Collector {
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it.
         let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
+            if let Some(id)=&e.request_id {
+                i.opencode_pending.retain(|(other,_)|other!=id);
+                if matched_request {
+                    if let Some((request,reason))=i.opencode_pending.pop() {
+                        // It already rang when it opened. Keep the agent waiting silently.
+                        i.view.request_id=Some(request);i.view.reason=Some(reason);
+                        self.dirty=true;return Ok(self.emit(moments));
+                    }
+                }
+            }
+        }
         if answering&&matched_request {
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
             if let Some(r)=i.view.request_id.as_ref().or(e.request_id.as_ref()) {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}
             i.state(S::Working,wall,mono,e.confidence);moments.push(m);
+            // The turn that asked goes on. Nothing else may say so: a helper of Codex has no prompt hook, and a
+            // restart forgets the turn of a saved alert. It must not look finished when it is quiet after the answer.
+            // Only when the answer names the turn that is known. It can be a late result of an older turn, and the
+            // known turn can be an older one whose end was missed. Then the silence of 90 s still ends this one.
+            if e.agent==Tool::Codex&&e.kind!=E::TurnStart&&same_turn {i.codex_open=true;i.turn_started.get_or_insert(mono);}
         }else if answering&&!matched_request {self.rejected+=1;return Ok(self.emit(moments));}
         // Review r1 M1: a prompt after a limit hit is an attempt (the same limit may still apply), so it keeps the
         // agent limited. The limit ends on the first sign the model answered that attempt: tool activity, a
@@ -634,13 +671,23 @@ impl Collector {
             E::NeedsPermission|E::NeedsAnswer=> {
                 if matches!(e.source,EventSource::Hook|EventSource::Plugin)&&e.confidence==Confidence::Exact&&!hooks_gone
                     && (matches!(i.view.state,S::Working|S::Starting|S::Unknown|S::NeedsYou)) {
+                    // The first thing to name a helper's turn can be the request itself.
+                    if e.agent==Tool::Codex&&i.view.turn_id.is_none() {i.view.turn_id=e.turn_id.clone();}
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
                     if !same {
+                        if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
+                            if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
+                                if i.opencode_pending.iter().any(|(id,_)|id==next) {return Ok(self.emit(moments));}
+                                // Bound live request memory like the hook adapters in waits.rs.
+                                if i.opencode_pending.len()==63 {i.opencode_pending.remove(0);}
+                                i.opencode_pending.push((current.clone(),reason));
+                            }
+                        }
                         // After a clock rollback the session must still start no later than this request.
                         i.view.started_at=i.view.started_at.min(wall);
                         i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
-                    i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
+                    i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
                 }
             }
             E::Answered|E::ToolEnd=> {
@@ -679,11 +726,12 @@ impl Collector {
         }
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
-        while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
         Ok(self.emit(moments))
     }
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {
+        // A keyed reply may have taken an early return while another request was visible.
+        while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         let mut output:Vec<_>=moments.into_iter().map(CollectorOutput::Moment).collect();let mono=self.clock.monotonic_ms();
         if self.dirty&&self.last_snapshot.map_or(true,|last|mono.saturating_sub(last)>=250) {
             output.push(CollectorOutput::Snapshot(self.snapshot()));self.last_snapshot=Some(mono);self.dirty=false;

@@ -61,3 +61,72 @@ fn answering_the_newer_request_leaves_the_first_one_open() {
     run.post("permission.replied", Some("a"));
     assert_eq!(run.state(), AgentState::Working);
 }
+
+#[test]
+fn random_plugin_orders_match_open_requests() {
+    // The agent asks once per id. It may receive a reply before the plugin's first
+    // successful POST. In that case only the stale ask (and possibly a retry) remains.
+    let seed = std::env::var("FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(37u64);
+    let cases = std::env::var("FUZZ_CASES").ok().and_then(|s| s.parse().ok()).unwrap_or(512u64);
+    for case in 0..cases {
+        let mut bits = seed ^ (case + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut pick = |n: usize| {
+            bits ^= bits << 13;
+            bits ^= bits >> 7;
+            bits ^= bits << 17;
+            bits as usize % n
+        };
+        let mut run = Run::new();
+        run.post("session.busy", None);
+        let mut open = Vec::new();
+        let mut retries = Vec::new();
+        let mut trace = Vec::new();
+        let mut remaining = 2 + pick(5);
+        while remaining > 0 || !open.is_empty() || !retries.is_empty() {
+            let (kind, id, ring) = if !retries.is_empty() && pick(3) == 0 {
+                retries.swap_remove(pick(retries.len()))
+            } else if remaining > 0 && (open.is_empty() || pick(2) == 0) {
+                remaining -= 1;
+                let id = ["a", "b", "c", "d", "e", "f"][remaining];
+                let (ask, reply) = if pick(2) == 0 {
+                    ("permission.asked", "permission.replied")
+                } else {
+                    ("question.asked", "question.replied")
+                };
+                if pick(4) == 0 {
+                    retries.push((ask, id, false));
+                    (reply, id, false)
+                } else {
+                    open.push((reply, id));
+                    if pick(2) == 0 { retries.push((ask, id, false)); }
+                    (ask, id, true)
+                }
+            } else if !open.is_empty() {
+                let (reply, id) = open.swap_remove(pick(open.len()));
+                (reply, id, false)
+            } else {
+                retries.pop().unwrap()
+            };
+            trace.push((kind, id));
+            let moments = run.post(kind, Some(id));
+            let rings = moments.iter().filter(|&&m| m == MomentKind::NeedsYou).count();
+            assert_eq!(rings, usize::from(ring), "seed {seed} case {case} {trace:?}");
+            let state = if open.is_empty() { AgentState::Working } else { AgentState::NeedsYou };
+            assert_eq!(run.state(), state, "seed {seed} case {case} {trace:?}");
+            if pick(3) == 0 {
+                run.post("tool.after", None);
+                assert_eq!(run.state(), state, "parallel tool, seed {seed} case {case} {trace:?}");
+            }
+        }
+        let (end, state, notice) = if pick(2) == 0 {
+            ("session.idle", AgentState::YourTurn, MomentKind::TurnEnd)
+        } else {
+            ("session.error", AgentState::Error, MomentKind::Error)
+        };
+        for count in [1, 0] {
+            let moments = run.post(end, None);
+            assert_eq!(moments.iter().filter(|&&m| m == notice).count(), count, "seed {seed} case {case}");
+            assert_eq!(run.state(), state, "seed {seed} case {case}");
+        }
+    }
+}

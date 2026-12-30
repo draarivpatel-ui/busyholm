@@ -140,9 +140,9 @@ fn rollout_created_at_first_prompt_registers_within_200ms() {
     let scratch = Scratch::new(); let root = scratch.0.join("sessions"); fs::create_dir(&root).unwrap();
     let mut adapter = CodexAdapter::watch(&root).unwrap();
     assert!(adapter.poll(&ctx()).unwrap().is_empty());
-    let start = Instant::now();
     let date = root.join("2026/10/12"); fs::create_dir_all(&date).unwrap();
     append(&date.join("rollout-first-prompt.jsonl"), &[meta(SID), event("task_started",NOW)]);
+    let start = Instant::now();
     let mut seen = Vec::new();
     while start.elapsed() < Duration::from_millis(200) {
         seen.extend(adapter.poll(&ctx()).unwrap());

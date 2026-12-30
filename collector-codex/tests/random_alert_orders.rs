@@ -178,7 +178,8 @@ fn random_orders_follow_the_callers() {
         let outputs = run.core.tick();
         run.observe(outputs);
         run.check(NeedsYou, helper, &bells);
-        if waiting.len() == 1 && pick(2) == 0 {
+        let mut restarted = waiting.len() == 1 && pick(2) == 0;
+        if restarted {
             run.restart();
             run.check(NeedsYou, helper, &bells);
         }
@@ -188,16 +189,20 @@ fn random_orders_follow_the_callers() {
         }
         // Escape stops the turn at any moment. For a helper no hook says so, only the rollout.
         let stop_with = if pick(4) == 0 { Some(pick(waiting.len() as u64 + 1) as usize) } else { None };
+        // The output of a question in the rollout does not say which turn it belongs to, a hook does.
+        let mut turn_known = true;
         while !waiting.is_empty() && stop_with != Some(waiting.len()) {
             let id = waiting.swap_remove(pick(waiting.len() as u64) as usize);
             if question && pick(2) == 0 {
                 // A rejected question can have a durable output and no post hook.
                 run.line("response_item", json!({"type":"function_call_output","call_id":id}), run.clock.now_ms());
+                turn_known = !restarted;
             } else {
                 run.hook("PostToolUse", call(id));
             }
             run.check(if waiting.is_empty() { Working } else { NeedsYou }, helper, &bells);
             if waiting.len() == 1 && pick(2) == 0 {
+                restarted = true;
                 run.restart();
                 run.check(NeedsYou, helper, &bells);
             }
@@ -219,7 +224,7 @@ fn random_orders_follow_the_callers() {
             run.hook("PostToolUse", old);
             run.check(Working, helper, &bells);
         }
-        if pick(2) == 0 {
+        if pick(2) == 0 && turn_known {
             // The model can think for minutes without a hook. Its turn is open all the time.
             run.clock.advance(100_000);
             let outputs = run.core.tick();

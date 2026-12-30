@@ -71,14 +71,16 @@ test('the form shows every stored value', async () => {
   assert.match(bodyText, /never keeps, shows or sends their text/i);
   assert.match(bodyText, /no outbound network connections; loopback only/i);
   assert.doesNotMatch(bodyText, /Check for updates/);
+  assert.doesNotMatch(bodyText, /plays no sound/i);
   assert.doesNotMatch(bodyText, /Show project names/);
   assert.deepEqual(p.errors, []);
   await p.ctx.close();
 });
 
-// Every switch that can be used, in page order. The Sound switches are shown but disabled, since nothing plays a sound yet.
+// Every switch that can be used, in page order.
 const USABLE_SWITCHES = [
   'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',
+  'sound.bell', 'sound.quiet_hours',
   'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors',
   'privacy.history_backfill', 'other.launch_at_login',
 ];
@@ -122,6 +124,8 @@ test('radios, ranges and selects save one field each', async () => {
   await step(() => p.check('input[data-path="sky.hemisphere"][value="south"]'), 'sky.hemisphere');
   await step(() => p.evaluate(() => { const e = document.querySelector('input[data-path="strip.height"]'); e.value = '136'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }), 'strip.height');
   assert.equal(prev.strip.height, 136);
+  await step(() => p.evaluate(() => { const e = document.querySelector('input[data-path="sound.volume"]'); e.value = '0.7'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }), 'sound.volume');
+  assert.equal(prev.sound.volume, 0.7);
   assert.ok(Number.isInteger(prev.strip.height));
   await step(() => p.selectOption('select[data-path="ambient.idle_minutes"]', ''), 'ambient.idle_minutes');
   assert.equal(prev.ambient.idle_minutes, null);

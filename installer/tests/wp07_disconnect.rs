@@ -577,6 +577,8 @@ fn p1_1_delete_everything_disconnects_first_then_removes_data_folder() {
     let ldir = sb.layout.data_dir.join("logs");
     std::fs::create_dir_all(&ldir).unwrap();
     std::fs::write(ldir.join("app.log"), b"log\n").unwrap();
+    std::fs::write(sb.layout.data_dir.join("bell.wav"), b"sound\n").unwrap();
+    std::fs::write(sb.layout.data_dir.join(".sound-bell-migrated-v1"), b"sound bell migration 1\n").unwrap();
 
     sb.installer().delete_everything().expect("delete_everything should succeed");
 

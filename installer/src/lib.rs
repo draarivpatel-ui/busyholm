@@ -1739,7 +1739,9 @@ fn is_symlink_entry(path: &Path) -> bool {
 /// - `collector/src/receiver.rs`: `receiver-keys.json`
 /// - `collector/src/private_io.rs`: `salt`, `.busyholm-<pid>-<hex>.tmp`
 /// - `installer/src/lib.rs` & `fsio.rs`: `install-manifest.json`, `.<name>.busyholm-<hex>.tmp`
-/// - `app/src-tauri/src/settings.rs`: `settings.json`, `settings.json.corrupt-<ts>`, `.settings.json.tmp-<pid>`
+/// - `app/src-tauri/src/settings.rs`: `settings.json`, `settings.json.corrupt-<ts>`, `.settings.json.tmp-<pid>`,
+///   `.sound-bell-migrated-v1`
+/// - `app/src-tauri/src/sound.rs`: `bell.wav`
 /// - `app/src-tauri/src/onboarding.rs`: `onboarding.json`, `.onboarding.json.tmp-<pid>`
 /// - `app/src-tauri/src/world_inputs.rs` & `SPEC.md` 6.8: `choices.json`, `choices.json.corrupt`,
 ///   `demo-ledger.json`, `demo-ledger.json.corrupt`
@@ -1757,6 +1759,8 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "salt",
     "install-manifest.json",
     "settings.json",
+    ".sound-bell-migrated-v1",
+    "bell.wav",
     "onboarding.json",
     "choices.json",
     "choices.json.corrupt",
@@ -1771,7 +1775,12 @@ fn is_known_top_file(name: &str) -> bool {
     if let Some(rest) = name.strip_prefix("settings.json.corrupt-") {
         return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
     }
-    if let Some(rest) = name.strip_prefix(".settings.json.tmp-").or_else(|| name.strip_prefix(".onboarding.json.tmp-")) {
+    if let Some(rest) = name
+        .strip_prefix(".settings.json.tmp-")
+        .or_else(|| name.strip_prefix(".onboarding.json.tmp-"))
+        .or_else(|| name.strip_prefix(".bell.wav.tmp-"))
+        .or_else(|| name.strip_prefix("..sound-bell-migrated-v1.tmp-"))
+    {
         return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
     }
     is_collector_temp(name) || is_installer_temp(name)

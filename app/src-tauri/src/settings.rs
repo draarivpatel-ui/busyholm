@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use busyholm_contracts::settings::*;
 use busyholm_contracts::{Settings, Validate};
 
+/// Written once after the first load that can migrate the audible bell. Settings v1 is closed, so
+/// this one-time migration state cannot be a settings field.
+const SOUND_BELL_MIGRATION: &str = ".sound-bell-migrated-v1";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadNote {
     Created,
@@ -70,22 +74,55 @@ fn encode(s: &Settings) -> Result<Vec<u8>, String> {
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<(SettingsStore, LoadNote), String> {
         let path = dir.join("settings.json");
+        let existed = path.is_file();
+        let migrate = |s: &mut Settings| {
+            // Until this feature existed every installed copy was silent, whatever the disabled
+            // form showed. The first load of an existing file therefore turns the bell off once.
+            // A fresh install keeps the documented default, and the marker keeps a later explicit
+            // choice exactly as the user left it. A migration write is best effort: it must never
+            // stop a settings file that was readable before the update.
+            let marker = dir.join(SOUND_BELL_MIGRATION);
+            let mut migration_written = true;
+            if existed && !marker.exists() {
+                let was_on = s.sound.bell;
+                s.sound.bell = false;
+                if was_on {
+                    migration_written = encode(s).is_ok_and(|bytes| write_atomic(&path, &bytes).is_ok());
+                }
+            }
+            // Do not mark a migration whose settings write failed: the next start must try again
+            // rather than read the old bell=true file as if it were a deliberate choice.
+            if !marker.exists() && migration_written {
+                let _ = write_atomic(&marker, b"sound bell migration 1\n");
+            }
+        };
         match std::fs::read(&path) {
             Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(|text| busyholm_contracts::from_json::<Settings>(text).ok()) {
-                Some(s) => Ok((SettingsStore { path, current: s }, LoadNote::Loaded)),
+                Some(mut s) => {
+                    migrate(&mut s);
+                    Ok((SettingsStore { path, current: s }, LoadNote::Loaded))
+                }
                 None => {
                     // Keep the bad file for inspection; never delete user data.
                     let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
                     let aside = dir.join(format!("settings.json.corrupt-{ts}"));
                     std::fs::rename(&path, &aside).map_err(|e| format!("move corrupt settings aside: {e}"))?;
-                    let s = defaults();
+                    let mut s = defaults();
+                    if existed {
+                        s.sound.bell = false;
+                    }
                     write_atomic(&path, &encode(&s)?)?;
+                    let marker = dir.join(SOUND_BELL_MIGRATION);
+                    if !marker.exists() {
+                        let _ = write_atomic(&marker, b"sound bell migration 1\n");
+                    }
                     Ok((SettingsStore { path, current: s }, LoadNote::ReplacedCorrupt))
                 }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let s = defaults();
                 write_atomic(&path, &encode(&s)?)?;
+                let _ = write_atomic(&dir.join(SOUND_BELL_MIGRATION), b"sound bell migration 1\n");
                 Ok((SettingsStore { path, current: s }, LoadNote::Created))
             }
             Err(e) => Err(format!("read {}: {e}", path.display())),

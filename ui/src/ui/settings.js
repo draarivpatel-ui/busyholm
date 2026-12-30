@@ -725,9 +725,7 @@ function buildSound() {
     timeRow("sound.quiet_hours.start", "Quiet hours start", "Local time."),
     timeRow("sound.quiet_hours.end", "Quiet hours end", "Can be earlier than the start, to run past midnight."),
   ];
-  // Nothing plays these yet, so they are shown but cannot be changed.
-  for (const r of rows) for (const c of r.querySelectorAll("input, select, button")) c.disabled = true;
-  return [note("The bell is visual for now. Busyholm plays no sound in this version, so these settings have no effect yet."), group(...rows)];
+  return [group(...rows)];
 }
 
 function buildNotifications() {

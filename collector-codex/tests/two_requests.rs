@@ -311,3 +311,24 @@ fn a_late_start_of_the_same_turn_does_not_answer_a_permission_request() {
     assert_eq!(run.log("event_msg", start), AgentState::NeedsYou);
     assert_eq!(run.tool("PostToolUse", "a"), AgentState::Working);
 }
+
+/// A helper has no prompt hook, so only the rollout says that its turn runs.
+#[test]
+fn a_helper_that_is_quiet_after_the_answer_still_works() {
+    let mut run = Run::new();
+    let mut child = RolloutStream::default();
+    std::mem::swap(&mut run.stream, &mut child);
+    run.log("session_meta", json!({"id": "child-1", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "main"}}}}));
+    run.hook("SubagentStart", json!({"agent_id": "child-1", "turn_id": "turn-c"}));
+    run.clock.advance(3_000); // a new helper shows as starting for two seconds
+    let call = json!({"agent_id": "child-1", "turn_id": "turn-c", "tool_name": "Bash", "tool_use_id": "a"});
+    run.hook("PreToolUse", call.clone());
+    run.hook("PermissionRequest", json!({"agent_id": "child-1", "turn_id": "turn-c", "tool_name": "Bash"}));
+    run.log("event_msg", json!({"type": "task_started", "turn_id": "turn-c", "started_at": NOW / 1000}));
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou);
+    run.hook("PostToolUse", call);
+    assert_eq!(run.state("child-1"), AgentState::Working);
+    run.clock.advance(100_000);
+    run.core.tick();
+    assert_eq!(run.state("child-1"), AgentState::Working, "a helper that thinks looks finished");
+}

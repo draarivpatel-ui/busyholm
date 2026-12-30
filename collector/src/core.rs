@@ -534,8 +534,10 @@ impl Collector {
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
         // The watcher can catch up after the hook priority window. The rollout start
-        // of the very same Codex turn cannot be a new prompt answering its request.
+        // of the very same Codex turn cannot be a new prompt answering its request. It does say that the turn is
+        // open: a helper has no prompt hook, and must not look finished when it is quiet after the answer.
         if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
+            i.codex_open=true;i.turn_started.get_or_insert(mono);
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure&&i.view.turn_id.is_some()&&!same_turn {

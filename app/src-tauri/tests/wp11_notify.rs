@@ -757,31 +757,6 @@ fn rings_follow_new_waits_not_the_notification_switch_or_finished_and_failed_age
     assert!(failed.rings.is_empty(), "an error never rings the needs-you bell");
 }
 
-
-#[test]
-fn same_id_confirmation_makes_a_later_idless_copy_quiet() {
-    let mut nf = Notifier::new();
-    let restored = agent(1, "claude", 1, "needs_you", Some(7), "permission", "inferred");
-    assert!(nf.on_snapshot_feed(&snap(T0, vec![restored]), 0, &ON).rings.is_empty());
-    assert!(nf.on_moment_feed(&needs(T0 + 10, 1, "claude", Some(7), "permission"), 10, &ON).rings.is_empty());
-    let later = nf.on_moment_feed(&needs(T0 + 20, 1, "claude", None, "permission"), 20, &ON);
-    assert!(later.notices.is_empty(), "the same wait must not be announced again");
-    assert!(later.rings.is_empty(), "the same wait must not ring again");
-}
-
-#[test]
-fn an_idless_restored_wait_confirmed_live_rings_once_not_twice() {
-    let mut nf = Notifier::new();
-    let restored = agent(1, "claude", 1, "needs_you", None, "permission", "inferred");
-    assert!(nf.on_snapshot_feed(&snap(T0, vec![restored]), 0, &ON).rings.is_empty());
-    let first = nf.on_moment_feed(&needs(T0 + 10, 1, "claude", None, "permission"), 10, &ON);
-    assert_eq!(first.notices.len(), 1, "the first unidentified live confirmation still notifies");
-    assert_eq!(first.rings.len(), 1, "the sound follows that first notice");
-    let copy = nf.on_moment_feed(&needs(T0 + 20, 1, "claude", None, "permission"), 20, &ON);
-    assert!(copy.notices.is_empty());
-    assert!(copy.rings.is_empty(), "the same live copy must not ring twice");
-}
-
 #[test]
 fn restored_or_demo_waits_do_not_ring_at_startup() {
     let mut nf = Notifier::new();

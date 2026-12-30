@@ -29,9 +29,8 @@
 //! Decisions beyond the written rules, each pinned by a test:
 //! - Inferred (restored after a restart) `needs_you` is tracked silently, never announced, and
 //!   never reminded. A later live signal (Moment or exact snapshot) for the SAME request id stays
-//!   quiet and confirms the episode, so a later idless copy of that wait stays quiet too. A live
-//!   signal with a different id, or an idless signal before such a confirmation, is treated as new
-//!   and does notify, because staying quiet there could swallow a real ask.
+//!   quiet too; a live signal with a different or missing id is treated as new and does notify,
+//!   because staying quiet there could swallow a real ask.
 //! - An episode opened while a pref was off or a demo snapshot was newest is tracked but silent.
 //!   Turning a pref on later never fires for it, and it never gets a reminder.
 //! - A reminder is scheduled only if the first notice went out with `renotify` on, and it is only
@@ -353,11 +352,8 @@ impl Notifier {
             };
             if same {
                 ep.last_seen_t = ep.last_seen_t.max(sig.t);
-                if sig.live {
-                    ep.inferred = false;
-                    if ep.request.is_none() {
-                        ep.request = sig.request.map(str::to_owned);
-                    }
+                if sig.live && ep.request.is_none() {
+                    ep.request = sig.request.map(str::to_owned);
                 }
                 return None;
             }

@@ -164,6 +164,8 @@ class HarnessAcceptance(unittest.TestCase):
         self.file("data/coverage.json", "{}")
         self.file("data/codex-resumed.json", "[]")
         self.file("data/codex-resumed.json.corrupt", "invalid")
+        self.file("data/bell.wav", "sound")
+        self.file("data/.sound-bell-migrated-v1", "sound bell migration 1")
         self.assertEqual(inventory_errors(self.root / "data"), [])
         self.file("data/raw-prompt.json", "{}")
         self.assertTrue(inventory_errors(self.root / "data"))

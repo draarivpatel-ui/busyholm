@@ -172,7 +172,7 @@ export function limitItem(it) {
       { role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(it.pct)), "aria-label": it.label + " used" },
       h("span.bar-fill", { style: { "--used": it.pct + "%" } }),
     ),
-    h("div.limit-reset", null, icon(it.stale ? "history" : "clock"), h("span", { text: it.stale ? it.staleText : "Resets in " + it.resetsIn })),
+    h("div.limit-reset", null, icon(it.stale ? "history" : "clock"), h("span", { text: it.runoutText || (it.stale ? it.staleText : "Resets in " + it.resetsIn) })),
   );
 }
 

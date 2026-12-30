@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, sync::{Arc, Condvar, Mutex}, sync::mpsc::{RecvError, RecvTimeoutError, TryRecvError}, time::{Duration,Instant}};
 use busyholm_contracts::{ledger::LedgerDays, AgentEvent, Snapshot, Moment, Ledger, Validate, common::Tool, snapshot::HooksStatus, agent_event::EventKind};
+use crate::UsageRunout;
 use serde::Serialize;
 
 #[derive(Debug, Clone)]
@@ -19,7 +20,7 @@ pub enum CollectorInput {
 /// One JSON object per stdout line in sidecar mode.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
-pub enum CollectorOutput { Snapshot(Snapshot), Moment(Moment), Ledger(Ledger) }
+pub enum CollectorOutput { Snapshot(Snapshot), Runouts(Vec<UsageRunout>), Moment(Moment), Ledger(Ledger) }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendError { InvalidEvent, Full, Closed }

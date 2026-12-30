@@ -10,10 +10,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use busyholm_contracts::{Ledger, Moment, Snapshot, Validate};
+use busyholm_contracts::common::{InstanceId, Ms, Provider, Window};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageRunout {
+    pub provider: Provider,
+    pub window: Window,
+    pub account_id: Option<InstanceId>,
+    pub root_id: InstanceId,
+    pub runout_at: Ms,
+}
 
 #[derive(Debug, Clone)]
 pub enum Feed {
     Snapshot(Snapshot),
+    Runouts(Vec<UsageRunout>),
     Moment(Moment),
     Ledger(Ledger),
 }
@@ -43,6 +55,7 @@ pub trait Outlet: Send + Sync + 'static {
     /// Validated snapshots in collector order, before UI coalescing can delay them past a Moment.
     fn observe_snapshot(&self, _s: &Snapshot) {}
     fn snapshot(&self, s: &Snapshot);
+    fn runouts(&self, _runouts: &[UsageRunout]) {}
     fn moment(&self, m: &Moment);
     fn ledger(&self, _l: &Ledger) {}
     fn note(&self, _event: &str, _data: serde_json::Value) {}
@@ -64,6 +77,7 @@ struct Shared {
     stop: AtomicBool,
     restarts: AtomicU64,
     latest: Mutex<Option<Snapshot>>,
+    latest_runouts: Mutex<Vec<UsageRunout>>,
     /// Wakes the supervisor out of a backoff sleep on shutdown.
     wake: (Mutex<()>, Condvar),
 }
@@ -83,6 +97,7 @@ impl Hub {
             stop: AtomicBool::new(false),
             restarts: AtomicU64::new(0),
             latest: Mutex::new(None),
+            latest_runouts: Mutex::new(Vec::new()),
             wake: (Mutex::new(()), Condvar::new()),
         });
         let (tx, rx) = mpsc::channel::<Feed>();
@@ -106,6 +121,10 @@ impl Hub {
 
     pub fn latest(&self) -> Option<Snapshot> {
         self.shared.latest.lock().unwrap().clone()
+    }
+
+    pub fn runouts(&self) -> Vec<UsageRunout> {
+        self.shared.latest_runouts.lock().unwrap().clone()
     }
 
     pub fn restarts(&self) -> u64 {
@@ -199,6 +218,19 @@ fn dispatch(rx: mpsc::Receiver<Feed>, outlet: Arc<dyn Outlet>, shared: Arc<Share
                     pending = true;
                 } else {
                     outlet.note("hub_rejected", serde_json::json!({ "kind": "snapshot" }));
+                }
+            }
+            Some(Feed::Runouts(runouts)) => {
+                let valid = runouts.len() <= 16 && runouts.iter().all(|r| {
+                    (946684800000..=4102444800000).contains(&r.runout_at)
+                        && r.root_id.len() == 32 && r.root_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        && r.account_id.as_ref().is_none_or(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+                });
+                if valid {
+                    *shared.latest_runouts.lock().unwrap() = runouts.clone();
+                    outlet.runouts(&runouts);
+                } else {
+                    outlet.note("hub_rejected", serde_json::json!({ "kind": "runouts" }));
                 }
             }
             Some(Feed::Ledger(l)) => {

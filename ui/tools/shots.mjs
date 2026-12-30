@@ -3,7 +3,7 @@
 // (the same code path as in the app), with live (non-demo) snapshots.
 import { join } from 'node:path';
 import { start, DEFAULT_SETTINGS, CONNECT } from '../test/harness.mjs';
-import { SCENARIOS, DEMO_WORLD_INPUTS } from '../src/ui/scenarios.js';
+import { SCENARIOS, DEMO_WORLD_INPUTS, DEMO_RUNOUTS } from '../src/ui/scenarios.js';
 
 const out = join(import.meta.dirname, '..', 'evidence');
 const live = (k) => ({ ...SCENARIOS[k], demo: false });
@@ -24,8 +24,8 @@ async function shot(name, surface, init, opts, before) {
 for (const theme of ['light', 'dark']) {
   for (const dpr of [1, 2]) {
     for (const k of ['one', 'three', 'six']) {
-      await shot(`popover-${k}-${theme}-${dpr}x`, 'popover', { snapshot: live(k) }, { viewport: { width: 360, height: 480 }, dpr, colorScheme: theme });
-      await shot(`details-${k}-${theme}-${dpr}x`, 'details', { snapshot: live(k) }, { viewport: { width: 440, height: 560 }, dpr, colorScheme: theme, full: true });
+      await shot(`popover-${k}-${theme}-${dpr}x`, 'popover', { snapshot: live(k), runouts: k === 'three' ? DEMO_RUNOUTS : [] }, { viewport: { width: 360, height: 480 }, dpr, colorScheme: theme });
+      await shot(`details-${k}-${theme}-${dpr}x`, 'details', { snapshot: live(k), runouts: k === 'three' ? DEMO_RUNOUTS : [] }, { viewport: { width: 440, height: 560 }, dpr, colorScheme: theme, full: true });
     }
     await shot(`settings-${theme}-${dpr}x`, 'settings', { snapshot: live('three') }, { viewport: { width: 560, height: 640 }, dpr, colorScheme: theme });
     await shot(`onboarding-welcome-${theme}-${dpr}x`, 'onboarding', { snapshot: live('none'), onboarded: false, connect: CONNECT }, { viewport: { width: 560, height: 640 }, dpr, colorScheme: theme });

@@ -102,6 +102,9 @@ impl Collector for RealCollector {
             let r = sidecar::run_with_origins(self.data_dir.clone(), self.seed, &roots, clock, bus, Some(origins), |o| {
                 let ok = match o {
                     CollectorOutput::Snapshot(s) => out.send(Feed::Snapshot(s)),
+                    CollectorOutput::Runouts(runouts) => out.send(Feed::Runouts(runouts.into_iter().map(|r| crate::hub::UsageRunout {
+                        provider: r.provider, window: r.window, account_id: r.account_id, root_id: r.root_id, runout_at: r.runout_at,
+                    }).collect())),
                     CollectorOutput::Moment(m) => out.send(Feed::Moment(m)),
                     CollectorOutput::Ledger(l) => out.send(Feed::Ledger(l)),
                 };

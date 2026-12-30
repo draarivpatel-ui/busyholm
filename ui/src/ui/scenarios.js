@@ -12,6 +12,10 @@ export const DEMO_T = 1791826800000;
 const MIN = 60000;
 const HOUR = 3600000;
 
+export const DEMO_RUNOUTS = [
+  { provider: "claude", window: "5h", account_id: ACCOUNT_A, root_id: ROOT_CLAUDE, runout_at: DEMO_T + 82 * MIN },
+];
+
 function id(n) {
   return "d" + n.toString(16).padStart(31, "0");
 }

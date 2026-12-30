@@ -8,6 +8,7 @@
     snapshot: init.snapshot ?? null,
     settings: init.settings,
     worldInputs: init.worldInputs ?? null,
+    runouts: init.runouts ?? [],
     connect: init.connect,
     onboarded: init.onboarded ?? true,
     rejectNext: null,
@@ -41,6 +42,7 @@
         return clone(state.settings);
       }
       case 'bh_get_world_inputs': return clone(state.worldInputs);
+      case 'bh_get_runouts': return clone(state.runouts);
       case 'bh_history': return clone(init.history ?? { state: 'off' });
       case 'bh_agent_apps': return clone(init.apps ?? {});
       case 'bh_go_to_agent': return (init.apps ?? {})[args.agent] !== undefined;

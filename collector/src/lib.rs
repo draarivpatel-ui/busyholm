@@ -22,6 +22,6 @@ pub use core::{Collector, CoreError};
 pub use coverage::{CoverageEntry, CoverageFile};
 pub use origin::{Origin, OriginSink};
 pub use receiver::{AdapterRouter, HookMapper, NormalizedMapper, Receiver, ReceiverCredentials, RuntimeInfo};
-pub use usage::UsageStore;
+pub use usage::{UsageRunout, UsageStore};
 pub use waits::{Call, Waits};
 pub use service::{adapter_context, run_service, ServiceConfig};

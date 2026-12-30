@@ -6,7 +6,7 @@
 // commands answer locally, so the pages can be opened and screenshotted on their own. Tests
 // replace window.__TAURI__ with a fake core and so exercise the same code path as the app.
 
-import { SCENARIOS, DEMO_SETTINGS, DEMO_CONNECT_STATUS, DEMO_WORLD_INPUTS } from "./scenarios.js";
+import { SCENARIOS, DEMO_SETTINGS, DEMO_CONNECT_STATUS, DEMO_WORLD_INPUTS, DEMO_RUNOUTS } from "./scenarios.js";
 
 const SURFACES = ["strip", "ambient", "popover", "settings", "details"];
 const OPEN_SURFACES = ["details", "settings", "popover", "ambient"];
@@ -44,6 +44,11 @@ function params() {
 function demoScenario() {
   const key = params().get("scenario") || "afternoon";
   return SCENARIOS[key] || SCENARIOS.afternoon;
+}
+
+function demoRunouts() {
+  const key = params().get("scenario") || "afternoon";
+  return key === "none" || key === "quiet" ? [] : clone(DEMO_RUNOUTS);
 }
 
 let bootCache = null;
@@ -138,6 +143,7 @@ function emitLocal(name, payload) {
 // ---------------------------------------------------------------------------------------------
 
 export const onSnapshot = (cb) => listen("bh:snapshot", cb);
+export const onRunouts = (cb) => listen("bh:runouts", cb);
 export const onMoment = (cb) => listen("bh:moment", cb);
 export const onSettings = (cb) => listen("bh:settings", cb);
 export const onWorldInputs = (cb) => listen("bh:world-inputs", cb);
@@ -155,6 +161,12 @@ export async function getSnapshot() {
 }
 
 let localSettings = null;
+
+export async function getRunouts() {
+  const r = await call("bh_get_runouts");
+  if (r.noCore) return demoRunouts();
+  return r.ok && Array.isArray(r.value) ? r.value : [];
+}
 
 export async function getSettings() {
   const r = await call("bh_get_settings");

@@ -21,6 +21,7 @@ let worldInputs = core.boot().world_inputs || null;
 let progress = undefined; // undefined: not computed yet; null: no ledger yet
 let progressSeq = 0;
 let progressDay = null;
+let runouts = [];
 
 applyAppearance(settings, core.boot().os);
 
@@ -82,7 +83,7 @@ function render() {
   hydratePortraits(list, 40);
 
   // Limits
-  const items = M.limitItems(snapshot, now);
+  const items = M.limitItems(snapshot, now, runouts);
   $("limits-section").hidden = items.length === 0;
   fill($("limit-grid"), items.map(limitItem));
 
@@ -157,6 +158,10 @@ async function refreshProgress() {
   render();
 }
 
+core.onRunouts((r) => {
+  runouts = Array.isArray(r) ? r : [];
+  render();
+});
 core.onSnapshot(applySnapshot);
 core.onSettings((s) => {
   if (s && typeof s === "object") {
@@ -187,6 +192,10 @@ document.addEventListener("keydown", (e) => {
 // First paint from boot data, then the live snapshot; portraits and progress fill in after.
 render();
 core.getSnapshot().then(applySnapshot);
+core.getRunouts().then((r) => {
+  runouts = Array.isArray(r) ? r : [];
+  render();
+});
 core.getSettings().then((s) => {
   if (s) {
     settings = s;

@@ -299,8 +299,13 @@ export function severity(pct) {
  * Limits as display items, provider then window, one per account (never merged, SPEC Rev 1
  * item 3). When a provider has more than one account they are told apart as "account 1, 2".
  */
-export function limitItems(snapshot, now) {
+function identityKey(x) {
+  return [x.provider, x.window, x.account_id || "", x.root_id].join("|");
+}
+
+export function limitItems(snapshot, now, runouts) {
   const list = snapshot && Array.isArray(snapshot.limits) ? snapshot.limits.slice() : [];
+  const runoutBy = new Map((Array.isArray(runouts) ? runouts : []).map((r) => [identityKey(r), r.runout_at]));
   const accounts = {};
   for (const l of list) {
     const key = l.account_id || "root:" + l.root_id;
@@ -316,6 +321,9 @@ export function limitItems(snapshot, now) {
     const provider = (PROVIDER_NAME[l.provider] || l.provider) + (many ? " " + (accounts[l.provider].indexOf(key) + 1) : "");
     const pct = Math.max(0, Math.min(100, Number(l.used_pct) || 0));
     const shown = Math.round(pct);
+    const runoutAt = runoutBy.get(identityKey(l));
+    const rounded = Number.isFinite(runoutAt) ? Math.round(runoutAt / 300000) * 300000 : null;
+    const canRunOut = !l.stale && rounded !== null && runoutAt > now && rounded < l.resets_at;
     return {
       provider,
       window: WINDOW_NAME[l.window] || l.window,
@@ -325,6 +333,7 @@ export function limitItems(snapshot, now) {
       severity: severity(pct),
       resetsIn: countdown(l.resets_at - now),
       resetsAt: l.resets_at,
+      runoutText: canRunOut ? "Runs out about " + clockTime(rounded) : null,
       stale: !!l.stale,
       staleText: l.stale ? "Last seen " + shortDuration(now - l.observed_at) + " ago" : null,
     };

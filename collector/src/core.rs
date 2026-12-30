@@ -751,7 +751,11 @@ impl Collector {
         let mut latest=BTreeMap::new();
         let mut ordered:Vec<_>=events.into_iter().map(|e|{
             let mut at=e.et.unwrap_or(e.t);
-            if e.agent==Tool::Codex&&e.source==EventSource::Log {let last=latest.entry(e.instance.clone()).or_insert(at);at=at.max(*last);*last=at;}
+            if e.agent==Tool::Codex&&e.source==EventSource::Log {
+                // A time that is still to come is wrong. It must not pull the lines after it along.
+                let last=latest.entry(e.instance.clone()).or_insert(0);
+                at=if at>wall {*last}else{at.max(*last)};*last=at;
+            }
             ((at,rank(&e)),e)
         }).collect();
         ordered.sort_by_key(|(key,_)|*key);

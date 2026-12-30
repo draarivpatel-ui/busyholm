@@ -63,3 +63,14 @@ fn a_clock_set_back_does_not_reorder_the_log() {
     ];
     assert_eq!(restart(back + 1_000, &lines).1, AgentState::Working, "the second turn runs");
 }
+
+/// One line from a moment when the clock was years ahead says nothing about the lines after it.
+#[test]
+fn a_line_from_the_future_does_not_reorder_the_log() {
+    let mut lines = vec![session(NOW), started(NOW + 1_000, "one")];
+    lines.push((NOW + 900 * 24 * 60 * MINUTE, "event_msg", json!({"type": "task_complete", "turn_id": "one"})));
+    lines.push(started(NOW + 3_000, "two"));
+    assert_eq!(restart(NOW + 4_000, &lines).1, AgentState::Working, "the turn after it runs");
+    lines.push((NOW + 5_000, "event_msg", json!({"type": "task_complete", "turn_id": "two"})));
+    assert_eq!(restart(NOW + 6_000, &lines).1, AgentState::YourTurn, "the turn after it is over");
+}

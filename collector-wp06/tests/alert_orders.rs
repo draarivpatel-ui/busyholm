@@ -62,6 +62,22 @@ fn answering_the_newer_request_leaves_the_first_one_open() {
     assert_eq!(run.state(), AgentState::Working);
 }
 
+// The start of the turn can land after the first request of that turn. A start after the request is a new prompt.
+#[test]
+fn a_delayed_start_does_not_answer_the_request() {
+    let mut run = Run::new();
+    let start = |run: &mut Run, et: u64| {
+        let body = json!({"v":1, "agent":"opencode", "sid":sha256_hex("session"), "type":"session.busy", "et":et});
+        for event in run.adapter.map_hook(&serde_json::to_vec(&body).unwrap(), &run.ctx).unwrap() { run.core.ingest(event).unwrap(); }
+    };
+    let asked = run.ctx.now_ms();
+    run.post("permission.asked", Some("a"));
+    start(&mut run, asked - 500);
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    start(&mut run, asked + 500);
+    assert_eq!(run.state(), AgentState::Working);
+}
+
 #[test]
 fn random_plugin_orders_match_open_requests() {
     // The agent asks once per id. It may receive a reply before the plugin's first

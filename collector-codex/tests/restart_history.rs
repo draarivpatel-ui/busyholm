@@ -47,10 +47,9 @@ fn a_limit_survives_a_restart_until_its_reset() {
     lines.push(started(NOW + 5 * MINUTE, "two"));
     assert_eq!(restart(NOW + 90 * MINUTE, &lines).1, AgentState::Limited, "after another prompt");
 
-    // Work after it is proof that the limit is over.
-    lines.push((NOW + 6 * MINUTE, "response_item", json!({"type": "function_call", "name": "shell", "call_id": "a", "arguments": "{}"})));
-    lines.push((NOW + 6 * MINUTE, "response_item", json!({"type": "function_call_output", "call_id": "a", "output": "ok"})));
-    assert_ne!(restart(NOW + 90 * MINUTE, &lines).1, AgentState::Limited, "after the agent worked again");
+    // A turn that ends normally is proof that the limit is over.
+    lines.push((NOW + 6 * MINUTE, "event_msg", json!({"type": "task_complete", "turn_id": "two"})));
+    assert_ne!(restart(NOW + 90 * MINUTE, &lines).1, AgentState::Limited, "after a finished turn");
 }
 
 #[test]

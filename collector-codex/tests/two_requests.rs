@@ -413,3 +413,28 @@ fn an_answer_does_not_open_a_turn_whose_start_was_missed() {
     run.core.tick();
     assert_eq!(run.state("main"), AgentState::YourTurn, "a finished agent still looks busy");
 }
+
+/// A helper can be stopped, go on with a new turn and ask, all before its rollout is read again. The hooks of the new
+/// turn come first then, and the end of the old turn must not hide the new request.
+#[test]
+fn the_late_stop_of_one_turn_does_not_hide_a_request_of_the_next() {
+    let mut run = Run::new();
+    let mut child = RolloutStream::default();
+    std::mem::swap(&mut run.stream, &mut child);
+    run.log("session_meta", json!({"id": "child-1", "source": {"subagent": {"thread_spawn": {"parent_thread_id": "main"}}}}));
+    run.log("event_msg", json!({"type": "task_started", "turn_id": "turn-c", "started_at": NOW / 1000}));
+    run.clock.advance(3_000);
+    run.core.tick();
+    let ask = json!({"agent_id": "child-1", "turn_id": "turn-d", "tool_name": "Bash"});
+    let mut call = ask.clone();
+    call["tool_use_id"] = json!("a");
+    run.hook("PreToolUse", call);
+    run.hook("PermissionRequest", ask);
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou);
+    run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-c", "reason": "interrupted"}));
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou, "the end of the old turn hid the request");
+    run.log("event_msg", json!({"type": "task_started", "turn_id": "turn-d", "started_at": NOW / 1000}));
+    run.clock.advance(100_000);
+    run.core.tick();
+    assert_eq!(run.state("child-1"), AgentState::NeedsYou, "the start of the new turn hid the request");
+}

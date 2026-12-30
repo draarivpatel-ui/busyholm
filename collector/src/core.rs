@@ -26,7 +26,8 @@ const MAX_RESUMED_SESSIONS:usize=256;
 pub enum CoreError {InvalidEvent,Capacity,IdentityConflict}
 struct Instance {
     view:SnapshotAgent, state_at:u64, last_signal:u64, last_activity:u64,
-    authority:(u8,u64), reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
+    /// The newest evidence: its rank, when it came and the turn it named.
+    authority:(u8,u64), authority_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
@@ -182,7 +183,7 @@ impl Collector {
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
             opencode_pending:Vec::new(),
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
             // A new turn or session starts afresh.
@@ -551,7 +552,8 @@ impl Collector {
         // The hook that tells of a new Codex helper says nothing about its turn, which begins in the same moment.
         let first_turn=e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::Starting;
         // No hook says that the turn of a Codex helper was stopped. The rollout says it once, maybe right after a hook.
-        let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn;
+        // A hook of the next turn can be there before that line is read. It is newer, so the line must not undo it.
+        let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn&&i.authority_turn==e.turn_id;
         if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped {
             self.rejected+=1;return Ok(self.emit(moments));
         }
@@ -569,7 +571,7 @@ impl Collector {
             if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
-        i.authority=(rank(&e),mono);i.view.host=e.host;
+        i.authority=(rank(&e),mono);i.authority_turn=e.turn_id.clone();i.view.host=e.host;
         if e.account_id.is_some(){i.view.account_id=e.account_id.clone();}
         if e.session_id.is_some(){i.view.session_id=e.session_id.clone();}
         let main=i.view.parent.is_none();

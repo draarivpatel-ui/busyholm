@@ -559,7 +559,8 @@ impl Collector {
         }
         // A log Answered for an exact call id is remembered even before any question opens, so a later
         // opening hook for the same id is dropped (review: the failed output can arrive before the hook).
-        if e.source==EventSource::Log&&e.kind==E::Answered {
+        // OpenCode posts concurrently and retries an ask independently of its reply.
+        if e.kind==E::Answered&&(e.source==EventSource::Log||e.agent==Tool::Opencode&&e.source==EventSource::Plugin) {
             if let Some(k)=&request_key {self.answered.insert(k.clone(),mono);}
         }
         if !matches!(e.source,EventSource::Process) {i.last_activity=mono;}
@@ -686,11 +687,12 @@ impl Collector {
         }
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
-        while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
         Ok(self.emit(moments))
     }
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {
+        // A keyed reply may have taken an early return while another request was visible.
+        while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         let mut output:Vec<_>=moments.into_iter().map(CollectorOutput::Moment).collect();let mono=self.clock.monotonic_ms();
         if self.dirty&&self.last_snapshot.map_or(true,|last|mono.saturating_sub(last)>=250) {
             output.push(CollectorOutput::Snapshot(self.snapshot()));self.last_snapshot=Some(mono);self.dirty=false;

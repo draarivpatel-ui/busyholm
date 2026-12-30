@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use busyholm_app::hub::*;
 use busyholm_contracts::{Moment, Snapshot};
+use busyholm_contracts::common::{Provider, Window};
 
 #[derive(Default)]
-struct Rec { feed: Mutex<Vec<u64>>, snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, notes: Mutex<Vec<String>> }
+struct Rec { feed: Mutex<Vec<u64>>, snaps: Mutex<Vec<(Instant, u64)>>, moments: Mutex<Vec<(Instant, u64)>>, runouts: Mutex<Vec<UsageRunout>>, notes: Mutex<Vec<String>> }
 impl Outlet for Rec {
     fn observe_snapshot(&self, s: &Snapshot) { self.feed.lock().unwrap().push(s.t); }
     fn snapshot(&self, s: &Snapshot) { self.snaps.lock().unwrap().push((Instant::now(), s.t)); }
+    fn runouts(&self, runouts: &[UsageRunout]) { *self.runouts.lock().unwrap() = runouts.to_vec(); }
     fn moment(&self, m: &Moment) { self.feed.lock().unwrap().push(m.t); self.moments.lock().unwrap().push((Instant::now(), m.t)); }
     fn note(&self, e: &str, _d: serde_json::Value) { self.notes.lock().unwrap().push(e.to_string()); }
 }
@@ -98,6 +100,23 @@ fn invalid_contract_values_are_dropped_not_forwarded() {
     assert!(rec.moments.lock().unwrap().is_empty());
     assert!(rec.notes.lock().unwrap().iter().filter(|n| n.as_str() == "hub_rejected").count() >= 2);
     assert!(hub.latest().is_none());
+}
+
+#[test]
+fn runouts_are_relayed_and_kept() {
+    let runout = UsageRunout {
+        provider: Provider::Claude,
+        window: Window::FiveHour,
+        account_id: Some("a".repeat(32)),
+        root_id: "b".repeat(32),
+        runout_at: T0 + 3600000,
+    };
+    let items = vec![(Duration::ZERO, Feed::Runouts(vec![runout.clone()]))];
+    let (hub, rec, _) = start(items);
+    std::thread::sleep(Duration::from_millis(300));
+    hub.shutdown();
+    assert_eq!(rec.runouts.lock().unwrap().as_slice(), &[runout.clone()]);
+    assert_eq!(hub.runouts(), vec![runout]);
 }
 
 struct Flaky { runs: Arc<AtomicU32> }

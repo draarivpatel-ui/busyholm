@@ -20,6 +20,7 @@ let worldInputs = core.boot().world_inputs || null;
 let progress = undefined;
 let progressSeq = 0;
 let progressDay = null;
+let runouts = [];
 let focusedAgent = null;
 const log = [];
 
@@ -109,13 +110,17 @@ function render() {
     hydratePortraits(list, 44);
   }
 
-  const items = M.limitItems(snapshot, now);
+  const items = M.limitItems(snapshot, now, runouts);
   $("limits-section").hidden = items.length === 0;
   fill(
     $("limit-grid"),
     items.map((it) => {
       const el = limitItem(it);
-      if (!it.stale) el.querySelector(".limit-reset span").textContent = "Resets " + M.clockTime(it.resetsAt) + " (in " + it.resetsIn + ")";
+      if (!it.stale) {
+        el.querySelector(".limit-reset span").textContent = it.runoutText
+          ? it.runoutText + ", resets " + M.clockTime(it.resetsAt)
+          : "Resets " + M.clockTime(it.resetsAt) + " (in " + it.resetsIn + ")";
+      }
       return el;
     }),
   );
@@ -261,6 +266,10 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+core.onRunouts((r) => {
+  runouts = Array.isArray(r) ? r : [];
+  render();
+});
 core.onSnapshot(applySnapshot);
 core.onMoment(onMoment);
 core.onSettings((s) => {
@@ -277,6 +286,10 @@ core.onWorldInputs((w) => {
 
 render();
 core.getSnapshot().then(applySnapshot);
+core.getRunouts().then((r) => {
+  runouts = Array.isArray(r) ? r : [];
+  render();
+});
 core.getSettings().then((s) => {
   if (s) {
     settings = s;

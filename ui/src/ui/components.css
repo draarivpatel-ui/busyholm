@@ -50,8 +50,9 @@
 [data-severity="warning"] .limit-pct { color: var(--warning); }
 [data-severity="critical"] .limit-pct { color: var(--critical); }
 .limit-item .bar { margin-top: 6px; }
-.limit-reset { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 11px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.limit-reset .icon { width: 11px; height: 11px; }
+.limit-reset { display: flex; align-items: flex-start; gap: 4px; margin-top: 4px; font-size: 11px; line-height: 1.25; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.limit-reset .icon { width: 11px; height: 11px; flex: none; margin-top: 1px; }
+.limit-reset span { min-width: 0; overflow-wrap: break-word; }
 .limit-item[data-stale="true"] .bar-fill { opacity: .5; }
 
 /* Island progress */

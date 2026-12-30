@@ -72,6 +72,20 @@ test('limits stay per account and warn at 80 and 95 percent', () => {
   assert.ok(items[1].staleText);
 });
 
+test('a runout time is rounded, matched by identity, and hidden when unsafe', () => {
+  const now = 1791806400000;
+  const root = '3'.repeat(32);
+  const account = '4'.repeat(32);
+  const limit = { provider: 'claude', window: '5h', account_id: account, root_id: root, used_pct: 64, resets_at: now + 3600000, observed_at: now - 60000, stale: false };
+  const runout = { provider: 'claude', window: '5h', account_id: account, root_id: root, runout_at: now + 19.6 * 60000 };
+  const [item] = M.limitItems({ limits: [limit] }, now, [runout]);
+  assert.equal(item.runoutText, 'Runs out about ' + M.clockTime(now + 20 * 60000));
+  assert.equal(M.limitItems({ limits: [{ ...limit, stale: true }] }, now, [runout])[0].runoutText, null);
+  assert.equal(M.limitItems({ limits: [limit] }, now, [{ ...runout, runout_at: limit.resets_at + 1 }])[0].runoutText, null);
+  assert.equal(M.limitItems({ limits: [limit] }, now, [{ ...runout, provider: 'codex' }])[0].runoutText, null);
+  assert.equal(M.limitItems({ limits: [{ ...limit, window: 'weekly' }] }, now, [runout])[0].runoutText, null);
+});
+
 test('coverage names: verified, degraded with the reason, unsupported', () => {
   const items = M.coverageItems({ tools: [
     { tool: 'claude', root_id: 'x', presence: 'present', hooks: 'installed', coverage: 'verified', coverage_reason: null },

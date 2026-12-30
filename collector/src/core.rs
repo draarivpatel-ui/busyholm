@@ -4,7 +4,7 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
-use crate::{Clock,CollectorOutput,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
+use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
 use jiff::ToSpan;
 // A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
 fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
@@ -149,7 +149,7 @@ pub struct Collector {
     silent:BTreeMap<String,(u64,u64,Option<String>)>,
     resumed_sessions:VecDeque<CodexRelationship>,
     last_accounted:u64,last_wall:u64,last_snapshot:Option<u64>,dirty:bool,quick:u32,invalid:u64,rejected:u64,
-    usage_stale:Vec<bool>,
+    usage_stale:Vec<bool>,usage_runouts:Vec<UsageRunout>,
     /// What the installer last reported for each tool (`set_hooks`), also before the connector exists.
     told:BTreeMap<Tool,HooksStatus>,
     evidence:BTreeMap<(Tool,String),Evidence>,
@@ -162,7 +162,7 @@ impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),usage_runouts:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -420,6 +420,8 @@ impl Collector {
         self.expire_candidates(now);
         let stale:Vec<_>=self.usage.snapshot(wall).iter().map(|u|u.stale).collect();
         if stale!=self.usage_stale {self.usage_stale=stale;self.dirty=true;}
+        let runouts=self.usage.runouts_at(wall,now);
+        if runouts!=self.usage_runouts {self.usage_runouts=runouts;self.dirty=true;}
         for i in self.instances.values_mut() {if i.reveal_at.is_some_and(|t|t<=now){i.reveal_at=None;self.dirty=true;}}
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
@@ -436,7 +438,7 @@ impl Collector {
             let sample=e.usage.clone().unwrap();
             let previous=self.usage.snapshot(wall).into_iter().find(|u|u.provider==sample.provider&&u.window==sample.window&&u.account_id==e.account_id&&u.root_id==e.root_id);
             let mut moments=Vec::new();
-            if self.usage.insert_scoped(sample.clone(),e.account_id.clone(),e.root_id.clone(),wall) {
+            if self.usage.insert_scoped_clock(sample.clone(),e.account_id.clone(),e.root_id.clone(),wall,mono) {
                 self.dirty=true;
                 let mut reset=false;
                 if sample.used_pct<100.0&&wall.saturating_sub(sample.observed_at)<=FRESH {
@@ -734,7 +736,9 @@ impl Collector {
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
         let mut output:Vec<_>=moments.into_iter().map(CollectorOutput::Moment).collect();let mono=self.clock.monotonic_ms();
         if self.dirty&&self.last_snapshot.map_or(true,|last|mono.saturating_sub(last)>=250) {
-            output.push(CollectorOutput::Snapshot(self.snapshot()));self.last_snapshot=Some(mono);self.dirty=false;
+            output.push(CollectorOutput::Snapshot(self.snapshot()));
+            output.push(CollectorOutput::Runouts(self.usage.runouts_at(self.clock.now_ms(),mono)));
+            self.last_snapshot=Some(mono);self.dirty=false;
         }
         output
     }
@@ -768,7 +772,7 @@ impl Collector {
         ordered.sort_by_key(|(key,_)|*key);
         let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();
         for (_,mut e) in ordered {
-            if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
+            if e.kind==E::UsageSample {self.usage.insert_scoped_clock(e.usage.unwrap(),e.account_id,e.root_id,wall,mono);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
             self.reconcile_resume(&mut e,wall,false);
@@ -934,7 +938,7 @@ impl Collector {
         if self.dirty {due.push(self.last_snapshot.map_or(mono,|last|last+250));}
         for (id,i) in self.instances.iter(){if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
         for ev in self.evidence.values() {for c in &ev.candidates {due.push(c+HOOK_GRACE_MS+1);}}
-        if let Some(at)=self.usage.next_stale_at(wall){due.push(mono+at.saturating_sub(wall));}
+        if let Some(at)=self.usage.next_change_at(wall,mono){due.push(mono+at.saturating_sub(wall));}
         due.into_iter().min().map_or(30000,|at|at.saturating_sub(mono).min(30000))
     }
 }

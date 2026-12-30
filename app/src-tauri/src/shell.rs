@@ -1110,6 +1110,9 @@ struct TauriOutlet {
 }
 
 impl Outlet for TauriOutlet {
+    fn runouts(&self, runouts: &[crate::hub::UsageRunout]) {
+        let _ = self.app.emit("bh:runouts", runouts);
+    }
     fn snapshot(&self, s: &Snapshot) {
         let _ = self.app.emit("bh:snapshot", s);
         log("snapshot", json!({ "agents": s.agents.len(), "needs_you": s.attention.needs_you }));
@@ -1209,6 +1212,11 @@ fn bh_get_world_inputs(core: CoreState<'_>) -> Option<crate::world_inputs::World
 #[tauri::command]
 fn bh_get_snapshot(core: CoreState<'_>) -> Option<Snapshot> {
     core.hub.lock().unwrap().as_ref().and_then(|h| h.latest())
+}
+
+#[tauri::command]
+fn bh_get_runouts(core: CoreState<'_>) -> Vec<crate::hub::UsageRunout> {
+    core.hub.lock().unwrap().as_ref().map_or(Vec::new(), |h| h.runouts())
 }
 
 #[tauri::command]
@@ -1385,7 +1393,7 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
+            bh_get_snapshot, bh_get_runouts, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
             wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {

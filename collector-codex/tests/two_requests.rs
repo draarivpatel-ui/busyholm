@@ -352,3 +352,35 @@ fn a_helper_stopped_right_after_the_answer_does_not_look_busy() {
     run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-c", "reason": "interrupted"}));
     assert_eq!(run.state("child-1"), AgentState::YourTurn);
 }
+
+/// Codex runs its hooks in the background, so the last hook of a stopped turn can come late. After a restart
+/// nothing tells it from the answer to the open request. The end of the turn that runs must still count.
+#[test]
+fn a_late_result_of_an_older_turn_does_not_hide_the_end_of_this_one() {
+    let mut run = Run::new();
+    let old = json!({"turn_id": "turn-1", "tool_name": "Bash", "tool_use_id": "a"});
+    run.hook("PreToolUse", old.clone());
+    run.log("event_msg", json!({"type": "turn_aborted", "turn_id": "turn-1", "reason": "interrupted"}));
+    run.hook("UserPromptSubmit", json!({"turn_id": "turn-2"}));
+    assert_eq!(run.hook("PermissionRequest", json!({"turn_id": "turn-2", "tool_name": "Bash"})), AgentState::NeedsYou);
+
+    let mut core = Collector::new(run.clock.clone(), 1);
+    core.restore_pending(run.core.pending_alerts()).unwrap();
+    run.adapter = CodexAdapter::new();
+    run.stream = RolloutStream::default();
+    let mut history = Vec::new();
+    for (kind, payload) in [
+        ("session_meta", json!({"id": "main", "source": "cli"})),
+        ("event_msg", json!({"type": "task_started", "turn_id": "turn-2", "started_at": NOW / 1000})),
+    ] {
+        let line = serde_json::to_vec(&json!({"timestamp": NOW, "type": kind, "payload": payload})).unwrap();
+        history.extend(run.adapter.decode_record(&mut run.stream, &line, &run.ctx).unwrap());
+    }
+    core.rebuild(history).unwrap();
+    run.core = core;
+    assert_eq!(run.state("main"), AgentState::NeedsYou);
+
+    run.hook("PostToolUse", old);
+    run.clock.advance(6_000);
+    assert_eq!(run.hook("Stop", json!({"turn_id": "turn-2"})), AgentState::YourTurn);
+}

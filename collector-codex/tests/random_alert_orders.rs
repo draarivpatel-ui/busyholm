@@ -212,6 +212,13 @@ fn random_orders_follow_the_callers() {
             }
             continue;
         }
+        if pick(3) == 0 {
+            // Hooks run in the background, so one of an earlier turn can come late.
+            let mut old = call("old");
+            old["turn_id"] = json!("before");
+            run.hook("PostToolUse", old);
+            run.check(Working, helper, &bells);
+        }
         if pick(2) == 0 {
             // The model can think for minutes without a hook. Its turn is open all the time.
             run.clock.advance(100_000);

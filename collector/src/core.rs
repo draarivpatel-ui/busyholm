@@ -598,9 +598,9 @@ impl Collector {
             i.state(S::Working,wall,mono,e.confidence);moments.push(m);
             // The turn that asked goes on. Nothing else may say so: a helper of Codex has no prompt hook, and a
             // restart forgets the turn of a saved alert. It must not look finished when it is quiet after the answer.
-            // Only for a turn that is known: the answer can be a late result of an older one, and without an id
-            // nothing would tell the end of this turn from the end of that one.
-            if e.agent==Tool::Codex&&e.kind!=E::TurnStart&&i.view.turn_id.is_some() {i.codex_open=true;i.turn_started.get_or_insert(mono);}
+            // Only when the answer names the turn that is known. It can be a late result of an older turn, and the
+            // known turn can be an older one whose end was missed. Then the silence of 90 s still ends this one.
+            if e.agent==Tool::Codex&&e.kind!=E::TurnStart&&same_turn {i.codex_open=true;i.turn_started.get_or_insert(mono);}
         }else if answering&&!matched_request {self.rejected+=1;return Ok(self.emit(moments));}
         // Review r1 M1: a prompt after a limit hit is an attempt (the same limit may still apply), so it keeps the
         // agent limited. The limit ends on the first sign the model answered that attempt: tool activity, a

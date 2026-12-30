@@ -396,3 +396,20 @@ fn a_late_result_of_an_older_turn_does_not_hide_the_end_of_this_one() {
         }
     }
 }
+
+/// The end of one turn and the start of the next can both be missed. The id that is known is then the old one, and
+/// the end of the turn that runs does not match it. The answer must not keep that turn open for ever.
+#[test]
+fn an_answer_does_not_open_a_turn_whose_start_was_missed() {
+    let mut run = Run::new();
+    run.clock.advance(21 * 60_000);
+    run.core.tick();
+    assert_eq!(run.state("main"), AgentState::Unknown);
+    let call = json!({"turn_id": "turn-2", "tool_name": "Bash", "tool_use_id": "b"});
+    assert_eq!(run.hook("PermissionRequest", json!({"turn_id": "turn-2", "tool_name": "Bash"})), AgentState::NeedsYou);
+    assert_eq!(run.hook("PostToolUse", call), AgentState::Working);
+    run.hook("Stop", json!({"turn_id": "turn-2"}));
+    run.clock.advance(100_000);
+    run.core.tick();
+    assert_eq!(run.state("main"), AgentState::YourTurn, "a finished agent still looks busy");
+}

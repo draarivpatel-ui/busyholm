@@ -159,6 +159,14 @@ impl SettingsStore {
         s.validate().map_err(|e| e.to_string())?;
         write_atomic(&self.path, &encode(&s)?)?;
         self.current = s;
+        if self.current.sound.bell {
+            if let Some(dir) = self.path.parent() {
+                let marker = dir.join(SOUND_BELL_MIGRATION);
+                if !marker.exists() {
+                    let _ = write_atomic(&marker, b"sound bell migration 1\n");
+                }
+            }
+        }
         Ok(())
     }
 

@@ -45,6 +45,26 @@ fn existing_settings_are_migrated_to_silent_once() {
     assert!(again.get().sound.bell, "a bell turned on after the migration stays on");
 }
 
+
+#[test]
+fn turning_the_bell_on_recreates_the_migration_marker() {
+    let dir = common::temp_dir("settings-sound-marker-choice");
+    let before = defaults();
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&before).unwrap()).unwrap();
+    let (mut store, _) = SettingsStore::load(&dir).unwrap();
+    assert!(!store.get().sound.bell);
+    let marker = dir.join(".sound-bell-migrated-v1");
+    assert!(marker.exists());
+    std::fs::remove_file(&marker).unwrap();
+
+    let mut on = store.get().clone();
+    on.sound.bell = true;
+    store.set(on).unwrap();
+    assert!(marker.exists(), "switching the bell on also preserves that explicit choice");
+    let (again, _) = SettingsStore::load(&dir).unwrap();
+    assert!(again.get().sound.bell, "the explicit on survives the next start even after the first marker was lost");
+}
+
 #[test]
 fn set_round_trips_atomically() {
     let dir = common::temp_dir("settings-rt");

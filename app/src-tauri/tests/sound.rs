@@ -41,6 +41,34 @@ fn volumes(played: &Arc<Mutex<Vec<f64>>>) -> Vec<f64> {
     played.lock().unwrap().clone()
 }
 
+fn wait_for_volumes(played: &Arc<Mutex<Vec<f64>>>, len: usize) -> Vec<f64> {
+    for _ in 0..100 {
+        let got = volumes(played);
+        if got.len() >= len {
+            return got;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    volumes(played)
+}
+
+fn ring_when_free(
+    bell: &mut Bell,
+    settings: &SoundSettings,
+    minute: u16,
+    now: u64,
+) -> RingOutcome {
+    let mut outcome = bell.ring(1, settings, minute, now).unwrap();
+    for _ in 0..100 {
+        if outcome != RingOutcome::Busy {
+            return outcome;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        outcome = bell.ring(1, settings, minute, now).unwrap();
+    }
+    outcome
+}
+
 #[test]
 fn quiet_hours_include_start_exclude_end_and_cross_midnight() {
     let night = quiet("22:00", "07:00");
@@ -70,17 +98,17 @@ fn one_batch_one_sound_and_a_second_batch_inside_two_seconds_is_grouped() {
         bell.ring(3, &on, minute("12:00"), 10_000).unwrap(),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played), vec![0.7]);
+    assert_eq!(wait_for_volumes(&played, 1), vec![0.7]);
     assert_eq!(
         bell.ring(1, &on, minute("12:00"), 11_999).unwrap(),
         RingOutcome::Grouped
     );
     assert_eq!(volumes(&played).len(), 1, "still only the first sound");
     assert_eq!(
-        bell.ring(1, &on, minute("12:00"), 12_000).unwrap(),
+        ring_when_free(&mut bell, &on, minute("12:00"), 12_000),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played), vec![0.7, 0.7]);
+    assert_eq!(wait_for_volumes(&played, 2), vec![0.7, 0.7]);
 }
 
 #[test]
@@ -92,11 +120,10 @@ fn off_zero_volume_and_quiet_hours_are_silent_and_do_not_open_a_grouping_window(
         RingOutcome::Off
     );
     assert_eq!(
-        bell.ring(1, &settings(true, 0.7, None), minute("12:00"), 1_000)
-            .unwrap(),
+        ring_when_free(&mut bell, &settings(true, 0.7, None), minute("12:00"), 1_000),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played).len(), 1);
+    assert_eq!(wait_for_volumes(&played, 1).len(), 1);
 
     let (mut bell, played) = fake_bell();
     assert_eq!(
@@ -105,11 +132,10 @@ fn off_zero_volume_and_quiet_hours_are_silent_and_do_not_open_a_grouping_window(
         RingOutcome::VolumeZero
     );
     assert_eq!(
-        bell.ring(1, &settings(true, 0.7, None), minute("12:00"), 1_000)
-            .unwrap(),
+        ring_when_free(&mut bell, &settings(true, 0.7, None), minute("12:00"), 1_000),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played).len(), 1);
+    assert_eq!(wait_for_volumes(&played, 1).len(), 1);
 
     let night = Some(quiet("22:00", "07:00"));
     let (mut bell, played) = fake_bell();
@@ -119,11 +145,10 @@ fn off_zero_volume_and_quiet_hours_are_silent_and_do_not_open_a_grouping_window(
         RingOutcome::QuietHours
     );
     assert_eq!(
-        bell.ring(1, &settings(true, 0.7, night), minute("07:00"), 1_000)
-            .unwrap(),
+        ring_when_free(&mut bell, &settings(true, 0.7, night), minute("07:00"), 1_000),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played).len(), 1);
+    assert_eq!(wait_for_volumes(&played, 1).len(), 1);
 }
 
 #[test]
@@ -135,6 +160,7 @@ fn grouping_uses_monotonic_time_while_quiet_hours_use_the_fresh_wall_clock() {
         bell.ring(1, &on, minute("12:00"), 1_000).unwrap(),
         RingOutcome::Played
     );
+    assert_eq!(wait_for_volumes(&played, 1).len(), 1);
     // The wall clock being moved does not reopen the two-second window.
     assert_eq!(
         bell.ring(1, &on, minute("18:00"), 1_500).unwrap(),
@@ -146,32 +172,74 @@ fn grouping_uses_monotonic_time_while_quiet_hours_use_the_fresh_wall_clock() {
         RingOutcome::QuietHours
     );
     assert_eq!(
-        bell.ring(1, &on, minute("08:00"), 5_000).unwrap(),
+        ring_when_free(&mut bell, &on, minute("08:00"), 5_000),
         RingOutcome::Played
     );
-    assert_eq!(volumes(&played).len(), 2);
+    assert_eq!(wait_for_volumes(&played, 2).len(), 2);
+}
+
+
+#[test]
+fn a_blocking_player_does_not_block_ring() {
+    let mut bell = Bell::new(Box::new(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        Ok(())
+    }));
+    let on = settings(true, 0.7, None);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        bell.ring(1, &on, minute("12:00"), 0).unwrap(),
+        RingOutcome::Played
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(250),
+        "ring waited for the player: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        bell.ring(1, &on, minute("12:00"), 2_500).unwrap(),
+        RingOutcome::Busy,
+        "a still-busy player drops the next ring instead of piling up threads"
+    );
 }
 
 #[test]
-fn a_failing_player_returns_the_error_and_a_later_ring_can_try_again() {
+fn a_failing_player_does_not_block_or_disable_a_later_ring() {
     let attempts = Arc::new(Mutex::new(0usize));
     let in_player = attempts.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
     let mut bell = Bell::new(Box::new(move |volume| {
         assert_eq!(volume, 0.7);
         let mut n = in_player.lock().unwrap();
         *n += 1;
-        if *n == 1 {
+        let result = if *n == 1 {
             Err("no output device".into())
         } else {
             Ok(())
-        }
+        };
+        drop(n);
+        let _ = done_tx.send(());
+        result
     }));
     let on = settings(true, 0.7, None);
-    assert!(bell.ring(1, &on, minute("12:00"), 0).is_err());
     assert_eq!(
-        bell.ring(1, &on, minute("12:00"), 1_000).unwrap(),
-        RingOutcome::Played
+        bell.ring(1, &on, minute("12:00"), 0).unwrap(),
+        RingOutcome::Played,
+        "an asynchronous player error is logged in its worker, not returned into the feed"
     );
+    done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+
+    let mut retry = None;
+    for _ in 0..20 {
+        let outcome = bell.ring(1, &on, minute("12:00"), 2_100).unwrap();
+        if outcome != RingOutcome::Busy {
+            retry = Some(outcome);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(retry, Some(RingOutcome::Played));
+    done_rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
     assert_eq!(*attempts.lock().unwrap(), 2);
 }
 
@@ -192,6 +260,40 @@ fn the_sound_file_is_written_once_and_rewritten_if_damaged() {
     std::fs::write(&path, b"damaged").unwrap();
     ensure_bell_file(&path).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), BELL_WAV);
+    let mut same_len_damage = BELL_WAV.to_vec();
+    let last = same_len_damage.len() - 1;
+    same_len_damage[last] ^= 1;
+    std::fs::write(&path, same_len_damage).unwrap();
+    ensure_bell_file(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), BELL_WAV, "same-length damage is rewritten too");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[cfg(unix)]
+#[test]
+fn a_bell_file_symlink_is_replaced_not_followed() {
+    let dir = std::env::temp_dir().join(format!(
+        "busyholm-bell-link-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("elsewhere.wav");
+    let mut same_len_damage = BELL_WAV.to_vec();
+    let last = same_len_damage.len() - 1;
+    same_len_damage[last] ^= 1;
+    std::fs::write(&target, &same_len_damage).unwrap();
+    let path = dir.join("bell.wav");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    ensure_bell_file(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), BELL_WAV);
+    assert_eq!(std::fs::read(&target).unwrap(), same_len_damage, "the symlink target was not written");
+    assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_file(), "the symlink itself was replaced by a real file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

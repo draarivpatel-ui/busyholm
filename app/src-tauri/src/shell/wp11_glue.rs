@@ -86,9 +86,9 @@ pub fn on_moment(app: &AppHandle, m: &Moment) {
     deliver(app, out.notices);
 }
 
-/// The sound decision uses the fresh settings and the local wall clock at this moment. The bell
-/// player itself returns after spawning afplay; its waiting and timeout happen on a small reaper
-/// thread, never in the collector or window path.
+/// The sound decision uses the fresh settings and the local wall clock at this moment. Writing
+/// the bell file, starting afplay and watching it happen on one small worker thread, never in the
+/// collector or window path; while that thread is busy a later ring is dropped.
 fn ring(st: tauri::State<'_, Wp11>, settings: &busyholm_contracts::Settings, rings: usize) {
     if rings == 0 {
         return;

@@ -1,8 +1,11 @@
 //! The audible bell. The pure decisions are small and injectable: the shell supplies a monotonic
 //! millisecond clock and the local minute of day, and tests use a fake player. The real player is
-//! `/usr/bin/afplay`, a macOS system tool, so no playback dependency is added. Spawning it never
-//! waits for the sound; a small reaper thread stops it if it ever outlives its timeout.
+//! `/usr/bin/afplay`, a macOS system tool, so no playback dependency is added. A player call runs
+//! on one small worker thread: writing the file, starting `afplay` and watching it never wait in
+//! the collector or window feed, and a busy bell drops the next call instead of piling up threads.
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::Instant;
@@ -15,6 +18,8 @@ pub const GROUP_MS: u64 = 2_000;
 pub const PLAYER_TIMEOUT: Duration = Duration::from_millis(2_500);
 pub const BELL_WAV: &[u8] = include_bytes!("../assets/bell.wav");
 
+type SharedPlayer = Arc<dyn Fn(f64) -> Result<(), String> + Send + Sync>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingOutcome {
     NoRings,
@@ -22,19 +27,37 @@ pub enum RingOutcome {
     VolumeZero,
     QuietHours,
     Grouped,
+    Busy,
     Played,
+}
+
+struct BusyGuard(Arc<AtomicBool>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 pub struct Bell {
     last_played: Option<u64>,
-    player: Box<dyn FnMut(f64) -> Result<(), String> + Send>,
+    player: SharedPlayer,
+    busy: Arc<AtomicBool>,
 }
 
 impl Bell {
     pub fn new(player: Box<dyn FnMut(f64) -> Result<(), String> + Send>) -> Self {
+        let player = Arc::new(Mutex::new(player));
+        let shared: SharedPlayer = Arc::new(move |volume| -> Result<(), String> {
+            let mut player = player
+                .lock()
+                .map_err(|_| "bell player lock poisoned".to_owned())?;
+            (*player)(volume)
+        });
         Bell {
             last_played: None,
-            player,
+            player: shared,
+            busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -70,10 +93,57 @@ impl Bell {
         {
             return Ok(RingOutcome::Grouped);
         }
-        (self.player)(settings.volume.min(1.0))?;
-        self.last_played = Some(now);
-        Ok(RingOutcome::Played)
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Ok(RingOutcome::Busy);
+        }
+
+        let volume = settings.volume.min(1.0);
+        let player = Arc::clone(&self.player);
+        let busy = Arc::clone(&self.busy);
+        let spawned = std::thread::Builder::new()
+            .name("bh-bell-player".into())
+            .spawn(move || {
+                let _busy = BusyGuard(busy);
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| player(volume))) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => log_player_error(&e),
+                    Err(_) => log_player_error("bell player panicked"),
+                }
+            });
+        match spawned {
+            Ok(_) => {
+                self.last_played = Some(now);
+                Ok(RingOutcome::Played)
+            }
+            Err(e) => {
+                self.busy.store(false, Ordering::Release);
+                Err(format!("start bell player: {e}"))
+            }
+        }
     }
+}
+
+fn log_player_error(error: &str) {
+    crate::testlog::log(
+        "bell_sound_error",
+        serde_json::json!({ "error": error_without_home(error) }),
+    );
+}
+
+fn error_without_home(error: &str) -> String {
+    let mut clean = error.to_owned();
+    for key in ["HOME", "USERPROFILE"] {
+        let Some(home) = std::env::var_os(key).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let home = home.to_string_lossy();
+        clean = clean.replace(home.as_ref(), "~");
+    }
+    clean
 }
 
 pub fn minute_of_hhmm(s: &str) -> Option<u16> {
@@ -133,13 +203,30 @@ pub fn system_bell(data_dir: &Path) -> Bell {
 }
 
 pub fn ensure_bell_file(path: &Path) -> Result<(), String> {
-    let current = std::fs::metadata(path)
+    let correct = std::fs::symlink_metadata(path)
         .ok()
-        .filter(|m| m.is_file() && m.len() == BELL_WAV.len() as u64);
-    if current.is_some() {
+        .filter(|m| m.file_type().is_file())
+        .and_then(|_| std::fs::read(path).ok())
+        .is_some_and(|bytes| bytes.as_slice() == BELL_WAV);
+    if correct {
         return Ok(());
     }
-    write_atomic(path, BELL_WAV)
+    write_atomic(path, BELL_WAV).map_err(|e| error_without_path(&e, path))
+}
+
+fn error_without_path(error: &str, path: &Path) -> String {
+    let mut clean = error.to_owned();
+    if let Some(dir) = path.parent() {
+        let dir = dir.as_os_str().to_string_lossy();
+        if !dir.is_empty() {
+            clean = clean.replace(dir.as_ref(), "<app-data>");
+        }
+    }
+    let file = path.as_os_str().to_string_lossy();
+    if !file.is_empty() {
+        clean = clean.replace(file.as_ref(), "<bell-file>");
+    }
+    clean
 }
 
 #[cfg(target_os = "macos")]
@@ -156,23 +243,21 @@ fn play_with_afplay(path: &Path, volume: f64) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("start afplay: {e}"))?;
-    std::thread::Builder::new()
-        .name("bh-bell-reaper".into())
-        .spawn(move || reap_afplay(child))
-        .map_err(|e| format!("watch afplay: {e}"))?;
-    Ok(())
+    reap_afplay(child)
 }
 
 #[cfg(target_os = "macos")]
-fn reap_afplay(mut child: std::process::Child) {
+fn reap_afplay(mut child: std::process::Child) -> Result<(), String> {
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("afplay exited with {status}")),
+            Err(e) => return Err(format!("watch afplay: {e}")),
             Ok(None) if started.elapsed() >= PLAYER_TIMEOUT => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return;
+                return Err("afplay did not finish in time".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(15)),
         }

@@ -745,9 +745,16 @@ impl Collector {
         for e in &events {self.validate(e)?;}
         let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
-        let mut ordered=events;ordered.sort_by_key(|e|(e.et.unwrap_or(e.t),rank(e)));
+        // The lines of a Codex log are in the order they happened, also when the clock was set back between them.
+        let mut latest=BTreeMap::new();
+        let mut ordered:Vec<_>=events.into_iter().map(|e|{
+            let mut at=e.et.unwrap_or(e.t);
+            if e.agent==Tool::Codex&&e.source==EventSource::Log {let last=latest.entry(e.instance.clone()).or_insert(at);at=at.max(*last);*last=at;}
+            ((at,rank(&e)),e)
+        }).collect();
+        ordered.sort_by_key(|(key,_)|*key);
         let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();
-        for mut e in ordered {
+        for (_,mut e) in ordered {
             if e.kind==E::UsageSample {self.usage.insert_scoped(e.usage.unwrap(),e.account_id,e.root_id,wall);continue;}
             if e.kind==E::ProcessUp&&self.instances.contains_key(&e.instance) {self.instances.get_mut(&e.instance).unwrap().alive=Some(true);continue;}
             if e.kind==E::SessionEnd&&!self.instances.contains_key(&e.instance) {self.remove(&e.instance);continue;}
@@ -780,7 +787,10 @@ impl Collector {
                     &&(e.kind==E::ToolEnd||(e.kind==E::Answered&&e.request_id.is_some()));
                 if at<=i.alert_at||other_request {continue;}
             }
-            let stale=wall.saturating_sub(at)>600000;
+            // A limit holds until its reset, however old its line is. A prompt before then does not end it (r1 M1).
+            let holds=|limit:Option<&EventLimit>|limit.and_then(|l|l.resets_at).is_some_and(|reset|reset>wall);
+            let limited=e.kind==E::LimitHit&&holds(e.limit.as_ref())||e.kind==E::TurnStart&&i.view.state==S::Limited&&holds(i.limit.as_ref());
+            let stale=wall.saturating_sub(at)>600000&&!limited;
             i.alive=alive.contains(&e.instance).then_some(true);i.reveal_at=None;
             // The registry says what is true now, however long ago it changed, and Codex writes down every end of a turn.
             // So the later lines of the same turn leave it open, and a long command after the restart is not its end.

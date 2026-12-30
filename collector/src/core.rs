@@ -597,7 +597,9 @@ impl Collector {
             let started=i.silent_turn.unwrap_or(mono);
             i.state(S::Working,wall,mono,e.confidence);i.turn_started=Some(started);
             // Its real end comes with the same turn id as the stop that was blocked. When the hook of the prompt was
-            // missing, only the request knows that id.
+            // missing, only the request knows that id. The request is synchronous evidence of that turn, so it is
+            // also how a background wake whose prompt hook was missed gets its own id here.
+            if e.turn_id.is_some() {i.view.turn_id=e.turn_id.clone();}
             for t in [&i.view.turn_id,&e.turn_id].into_iter().flatten() {self.completed.remove(&(e.root_id.clone(),e.instance.clone(),t.clone()));}
         }
         // A tool that starts after the end of the turn: a Stop that another hook blocked. The state stays until there

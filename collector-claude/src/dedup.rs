@@ -47,6 +47,12 @@ struct Req {
     inferred: bool,
 }
 
+#[derive(Clone)]
+struct Reopen {
+    at: u64,
+    turn: Option<String>,
+}
+
 #[derive(Default)]
 struct Inst {
     open_turn: bool,
@@ -57,7 +63,7 @@ struct Inst {
     last_end: Option<(Option<String>, EventSource, u64, u64)>,
     last_terminal: Option<(EventKind, EventSource, u64, u64)>,
     /// When a hook asked after the end of this turn: the stop was blocked, and the next Stop hook is the real one.
-    reopened: Option<u64>,
+    reopened: Option<Reopen>,
     reqs: Vec<Req>,
     answered_requests: VecDeque<String>,
 }
@@ -122,6 +128,11 @@ impl Dedup {
 
     /// The adapter supplies the collector's monotonic clock; tests can advance it explicitly.
     pub fn admit_at(&mut self, ev: &PendingEvent, mono_ms: u64) -> bool {
+        self.admit_at_with(ev, mono_ms, None)
+    }
+
+    /// `stop_hook_active` is hook evidence kept outside the wire event. Non-hook sources pass `None`.
+    pub fn admit_at_with(&mut self, ev: &PendingEvent, mono_ms: u64, stop_hook_active: Option<bool>) -> bool {
         if self.insts.len() > MAX_INSTANCES {
             self.insts.retain(|_, i| !i.ended);
         }
@@ -157,13 +168,29 @@ impl Dedup {
             }
             EventKind::TurnEnd => {
                 let id = ev.turn_id.clone();
-                // Only a hook: the transcript can still bring a late copy of the blocked stop.
-                if ev.source == EventSource::Hook && st.reopened.take().is_some() {
-                    st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
+                // Only a hook: the transcript can still bring a late copy of the blocked stop. Claude marks
+                // the blocked attempt `stop_hook_active: false` and the real end of the continuation true.
+                // A false copy is dropped only when both turn ids name the reopened turn: a background wake
+                // is a new prompt, so its real end is false too.
+                if ev.source == EventSource::Hook {
+                    let (same, unkeyed) = st.reopened.as_ref().map(|reopen| {
+                        (
+                            matches!((&reopen.turn, id.as_ref()), (Some(a), Some(b)) if a == b),
+                            reopen.turn.is_none() || id.is_none(),
+                        )
+                    }).unwrap_or((false, false));
+                    if same && stop_hook_active == Some(false) {
+                        self.stats.turn_dupes += 1;
+                        return false;
+                    }
+                    if same || unkeyed {
+                        st.reopened = None;
+                        st.seen_end_turns.retain(|seen| Some(seen) != id.as_ref());
+                    }
                 }
                 // Without a turn id only its own time tells such a copy from the real end. A hook can come in a moment
                 // after what it tells about, so a time shortly before the request proves nothing.
-                let after_request = match (st.reopened, ev.et) {
+                let after_request = match (st.reopened.as_ref().map(|r| r.at), ev.et) {
                     (Some(at), Some(et)) if ev.source == EventSource::Log && et >= at => Some(true),
                     (Some(at), Some(et)) if ev.source == EventSource::Log && et + HOOK_DELAY_MS < at => Some(false),
                     _ => None,
@@ -257,8 +284,24 @@ impl Dedup {
                     }
                     None => st.reqs.push(Req { kind, id: ev.request_id.clone(), answered_at: None, inferred }),
                 }
-                if ev.source == EventSource::Hook && st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation) {
-                    st.reopened = Some(now);
+                let after_end = st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation);
+                let last_end_turn = if after_end {
+                    st.last_end.as_ref().and_then(|end| end.0.clone())
+                } else {
+                    None
+                };
+                if ev.source == EventSource::Hook && after_end {
+                    let different_turn = matches!((&last_end_turn, &ev.turn_id), (Some(a), Some(b)) if a != b);
+                    if different_turn {
+                        // A permission request is synchronous evidence of the turn it names. When that is not
+                        // the ended turn, this is a new turn whose prompt hook was missed, not a blocked stop
+                        // that went on.
+                        st.reopened = None;
+                        st.turn_generation = st.turn_generation.wrapping_add(1);
+                        st.current_turn = ev.turn_id.clone();
+                    } else {
+                        st.reopened = Some(Reopen { at: now, turn: ev.turn_id.clone().or(last_end_turn) });
+                    }
                 }
                 st.open_turn = true;
             }

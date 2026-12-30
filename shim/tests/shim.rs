@@ -622,6 +622,10 @@ fn allowlist_is_a_whitelist_of_fresh_keys() {
     assert!(filter_hook(b"{}").is_none());
     let out = filter_hook(br#"{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"BHCANARY"}"#).unwrap();
     assert_eq!(String::from_utf8(out).unwrap(), r#"{"hook_event_name":"Stop","session_id":"s"}"#);
+    let out = filter_hook(br#"{"hook_event_name":"Stop","session_id":"s","stop_hook_active":false}"#).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"hook_event_name":"Stop","session_id":"s","stop_hook_active":false}"#);
+    let out = filter_hook(br#"{"hook_event_name":"PermissionRequest","session_id":"s","stop_hook_active":false}"#).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), r#"{"hook_event_name":"PermissionRequest","session_id":"s"}"#);
     // P3: path-shaped session_id containing '/' must not pass through id_ok unhashed.
     let path_id = filter_hook(br#"{"hook_event_name":"Stop","session_id":"/Users/alice/secret/project"}"#).unwrap();
     assert_eq!(String::from_utf8(path_id).unwrap(), r#"{"hook_event_name":"Stop"}"#);

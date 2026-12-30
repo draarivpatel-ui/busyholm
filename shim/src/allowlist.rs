@@ -79,7 +79,7 @@ fn put(out: &mut Map<String, Value>, key: &str, value: &str) {
 }
 
 /// The top-level fields this file reads.
-const FIELDS: [&str; 16] = [
+const FIELDS: [&str; 17] = [
     "hook_event_name",
     "session_id",
     "agent_id",
@@ -95,6 +95,7 @@ const FIELDS: [&str; 16] = [
     "notification_type",
     "error",
     "is_interrupt",
+    "stop_hook_active",
     "rate_limits",
 ];
 
@@ -162,6 +163,11 @@ pub fn filter_hook(input: &[u8]) -> Option<Vec<u8>> {
         "PostToolUseFailure" => {
             if let Some(b) = obj.get("is_interrupt").and_then(Value::as_bool) {
                 out.insert("is_interrupt".to_string(), Value::Bool(b));
+            }
+        }
+        "Stop" => {
+            if let Some(b) = obj.get("stop_hook_active").and_then(Value::as_bool) {
+                out.insert("stop_hook_active".to_string(), Value::Bool(b));
             }
         }
         _ => {}

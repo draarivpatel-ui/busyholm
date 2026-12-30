@@ -19,7 +19,7 @@ pub struct Call<'a> {pub name:Option<&'a str>,pub id:Option<String>}
 struct Tool {id:String,name:Option<u64>,started:u64,ended:bool}
 struct Ask {kind:E,id:Option<String>,name:Option<u64>,at:u64,turn:Option<String>}
 #[derive(Default)]
-struct Agent {tools:Vec<Tool>,asks:Vec<Ask>,several:bool}
+struct Agent {tools:Vec<Tool>,asks:Vec<Ask>,several:bool,ended_before_start:Vec<String>}
 #[derive(Default)]
 pub struct Waits {
     agents:HashMap<String,Agent>,
@@ -32,7 +32,7 @@ pub struct Waits {
 fn hash(name:Option<&str>)->Option<u64> {name.map(|n|{let mut h=DefaultHasher::new();n.hash(&mut h);h.finish()})}
 impl Agent {
     fn start(&mut self,id:String,name:Option<u64>,mono:u64) {
-        if self.tools.iter().any(|t|t.id==id) {return;}
+        if self.tools.iter().any(|t|t.id==id)||self.ended_before_start.iter().any(|done|done==&id) {return;}
         if self.tools.len()>=MAX_TOOLS {let old=self.tools.iter().position(|t|t.ended).unwrap_or(0);self.tools.remove(old);}
         self.tools.push(Tool{id,name,started:mono,ended:false});
     }
@@ -52,6 +52,11 @@ impl Agent {
                 // Later work can imply a refused permission, but a parallel tool cannot
                 // answer a question whose call id we know.
                 self.asks.retain(|a|a.kind==E::NeedsAnswer&&a.id.is_some());
+            }
+        } else if let Some(id)=id {
+            if !self.ended_before_start.contains(id) {
+                if self.ended_before_start.len()>=MAX_TOOLS {self.ended_before_start.remove(0);}
+                self.ended_before_start.push(id.clone());
             }
         }
         // A request is open only while a call it can belong to is. One whose call was never seen ends with any call.
@@ -101,11 +106,12 @@ impl Waits {
                         while self.answered_ids.len()>64 {self.answered_ids.remove(0);}
                     }
                 }
-                let Some(agent)=self.agents.get_mut(&e.instance) else {return};
+                let went_on_ms=self.went_on_ms;
+                let agent=self.agent(&e.instance);
                 if e.kind==E::Answered&&e.request_id.is_none()&&name.is_none() {
                     // The answer to a dialog that only a notification told about (an MCP server's form).
                     agent.asks.retain(|a|a.kind!=E::NeedsAnswer||a.id.is_some()||a.name.is_some());
-                } else {agent.end(e.request_id.as_ref(),self.went_on_ms);}
+                } else {agent.end(e.request_id.as_ref(),went_on_ms);}
                 if !agent.asks.is_empty() {
                     e.kind=E::Heartbeat;e.request_id=None;
                 } else if agent.several {

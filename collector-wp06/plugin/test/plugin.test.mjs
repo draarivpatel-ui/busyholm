@@ -772,3 +772,141 @@ test("a subagent session keeps its parent link on every later event; session.upd
   assert.equal(posts[4].body.psid, sha(SID));
   assert.equal(posts[5].body.psid, undefined);
 });
+
+test("OpenCode 2 a malformed list answer is failed evidence, never proof that nothing is open", async () => {
+  // Instance one: an ask event opens a wait, then the plugin unloads and hands the memory over.
+  const first = recorder();
+  const stream = eventStream();
+  const directory = "/invented/malformed-project";
+  const ctxOne = emptyScanCtx(first.options, {
+    location: { directory },
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+    permission: { async list() { return []; } },
+  });
+  const cleanupOne = await mod.default.setup(ctxOne);
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_malformed_proof", action: "proof", resources: ["proof"] } });
+  await waitForPosts(first.posts, 1);
+  assert.equal(first.posts[0].body.type, "permission.asked");
+  await cleanupOne?.();
+
+  // Instance two: the list answers are garbage a server error page could produce. The wait is
+  // still open in memory, so a scan that read them as empty complete lists would post a close.
+  const second = recorder();
+  second.options.scanTiming = { roundMs: 15, retryMinMs: 5, retryMaxMs: 40, orphanMs: 300 };
+  let permissionCalls = 0;
+  const ctxTwo = emptyScanCtx(second.options, {
+    location: { directory },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return null; } },
+    },
+    permission: {
+      async list() { permissionCalls += 1; return "<html>401</html>"; },
+    },
+  });
+  const cleanupTwo = await mod.default.setup(ctxTwo);
+  await new Promise((r) => setTimeout(r, 350));
+  const closes = second.posts.filter((post) => post.body.type === "permission.replied");
+  assert.deepEqual(closes, [], "malformed list answers must never read as 'no open requests'");
+  assert.ok(permissionCalls >= 2, `a malformed answer counts as a failed scan and is retried, saw ${permissionCalls}`);
+  await cleanupTwo?.();
+
+  // The session list itself being garbage fails the round whole and closes nothing either.
+  const third = recorder();
+  third.options.scanTiming = { roundMs: 15, retryMinMs: 5, retryMaxMs: 40, orphanMs: 300 };
+  let sessionCalls = 0;
+  const ctxThree = emptyScanCtx(third.options, {
+    location: { directory },
+    session: {
+      async list() { sessionCalls += 1; return { data: null }; },
+      form: { async list() { return []; } },
+    },
+    permission: { async list() { return []; } },
+  });
+  const cleanupThree = await mod.default.setup(ctxThree);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.deepEqual(third.posts.filter((post) => post.body.type === "permission.replied"), [], "a malformed session list changes nothing");
+  assert.ok(sessionCalls >= 2, "a malformed session list counts as a failed scan and is retried");
+  await cleanupThree?.();
+});
+
+test("OpenCode 2 scan retries back off while Busyholm can be reached: 500 sessions, ten minutes of failures", async () => {
+  const { posts, options } = recorder();
+  // One object compresses the scan timing a thousandfold, so ten minutes of failures run in
+  // well under a second of wall time with the retry arithmetic unchanged.
+  options.scanTiming = { roundMs: 20, retryMinMs: 5, retryMaxMs: 300, orphanMs: 600 };
+  const sessions = Array.from({ length: 500 }, (_, index) => ({ id: `ses_backoff_${index}` }));
+  const count = { sessionList: 0, permission: 0, form: 0 };
+  const sessionListAt = [];
+  const ctx = emptyScanCtx(options, {
+    session: {
+      async list() {
+        count.sessionList += 1;
+        sessionListAt.push(Number(process.hrtime.bigint() / 1000000n));
+        return { data: sessions, cursor: {} };
+      },
+      form: { async list() { count.form += 1; throw new Error("401"); } },
+    },
+    permission: { async list() { count.permission += 1; throw new Error("401"); } },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await new Promise((r) => setTimeout(r, 700));
+  const attempts = count.sessionList;
+  const totalCalls = count.sessionList + count.permission + count.form;
+  // Without a backoff the retry fired every 5 s: ten minutes is about 120 attempts, each of
+  // them 1 + 2 x 500 calls, about 120,000 calls in all. With the backoff the retry count in
+  // the same time is the handful the doubling allows, and every attempt is the same cost.
+  assert.ok(attempts >= 2, `the scan keeps being retried while it fails, saw ${attempts}`);
+  assert.ok(attempts <= 12, `the retries back off instead of firing every 5 s, saw ${attempts} attempts`);
+  const gaps = sessionListAt.slice(1).map((at, index) => at - sessionListAt[index]);
+  assert.ok(gaps[gaps.length - 1] > gaps[0] + 10, `the pauses grow: first ${gaps[0]} ms, last ${gaps[gaps.length - 1]} ms`);
+  console.log(`scan backoff count: ${attempts} attempts, ${totalCalls} OpenCode calls in the compressed ten minutes with 500 sessions`);
+  assert.ok(posts.length >= 0);
+  await cleanup?.();
+});
+
+test("OpenCode 2 a scan round that never settles is given up after ten minutes, never two at once", async () => {
+  const { posts, options } = recorder();
+  options.scanTiming = { roundMs: 10, retryMinMs: 5, retryMaxMs: 40, orphanMs: 200 };
+  const count = { sessionList: 0, permission: 0 };
+  let firstListRelease;
+  const firstListGate = new Promise((resolve) => { firstListRelease = resolve; });
+  const ctx = emptyScanCtx(options, {
+    session: {
+      async list() {
+        count.sessionList += 1;
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: { async list() { return []; } },
+    },
+    permission: {
+      async list() {
+        count.permission += 1;
+        if (count.permission === 1) {
+          await firstListGate;
+          return [{ id: "per_orphan_late", sessionID: SID, action: "proof", resources: ["proof"] }];
+        }
+        return [];
+      },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  // The first round hangs past its 10 ms limit. Inside the orphan window no second scan runs.
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(count.sessionList, 1, "while the first round is within its ten minutes no new scan starts");
+  // After the compressed ten minutes the round is given up and exactly one new scan may run.
+  await new Promise((r) => setTimeout(r, 250));
+  assert.ok(count.sessionList >= 2, `after the orphan window one new scan runs, saw ${count.sessionList}`);
+  assert.equal(count.permission >= 2, true, "the new scan reaches the per-session calls");
+  // The late answer of the orphaned round is ignored: no ask for its request is ever posted.
+  firstListRelease();
+  await new Promise((r) => setTimeout(r, 150));
+  const lateAsks = posts.filter((post) => post.body.rid === sha("per_orphan_late"));
+  assert.deepEqual(lateAsks, [], "the late result of a round given up as lost is ignored");
+  await cleanup?.();
+});
+

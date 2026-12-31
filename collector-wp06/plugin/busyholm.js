@@ -309,7 +309,9 @@ function fromEvent(event, state) {
     case "question.rejected":
     case "question.v2.rejected": {
       const id = str(props.sessionID);
-      const req = str(props.requestID) ?? str(props.permissionID);
+      // A wait with exactly this fingerprint proves the field names the request and nothing else.
+      let req = str(props.requestID) ?? str(props.permissionID);
+      if (!req && str(props.id) && state.waits.has(digest(str(props.id)))) req = str(props.id);
       if (!id) return null;
       const type = event.type.startsWith("question") ? "question.replied" : "permission.replied";
       const closedRow = closeRequest(state, type === "permission.replied" ? "permission" : "question", id, req);

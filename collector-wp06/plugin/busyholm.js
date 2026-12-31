@@ -713,8 +713,7 @@ async function setup(ctx) {
   let closed = false, runtime = null, scanInFlight = false, scanDue = false;
   let lightTimer = null, lightFailures = 0;
   let scanFailures = 0, scanRetryAt = 0, scanGeneration = 0, scanOrphanedAt = 0;
-  // A scan that fails or keeps losing its race waits longer each time: 5 s doubling to
-  // 5 minutes, back to 5 s after one good scan. One object so a test can compress it.
+  // A scan that keeps failing or being raced waits longer each time: 5 s doubling to 5 minutes, reset by one good scan.
   const scanTiming = { roundMs: SCAN_ROUND_TIMEOUT_MS, retryMinMs: 5000, retryMaxMs: 300000, orphanMs: 600000, ...(isObj(ctx?.options?.scanTiming) ? ctx.options.scanTiming : {}) };
   function scanFailed() {
     scanFailures += 1;
@@ -738,9 +737,8 @@ async function setup(ctx) {
     for (const row of rows) closePost(row);
   }
 
-  // One light timer, unref'd, 5 s growing to 60 s. While Busyholm is away it only re-reads the
-  // runtime file; it never calls OpenCode. When no wait is open, no close is undelivered and no
-  // scan retry is due, there is no timer at all.
+  // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
+  // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {
     let need = !closed && scanDue;
     if (!need && !closed && !runtime.available()) {
@@ -751,7 +749,13 @@ async function setup(ctx) {
       if (lightTimer) { clearTimeout(lightTimer); lightTimer = null; }
       return;
     }
-    if (lightTimer) return;
+    if (lightTimer) clearTimeout(lightTimer);
+    const pokeDelay = Math.min(LIGHT_MAX_MS, LIGHT_MIN_MS * 2 ** Math.min(lightFailures, 4));
+    let delay = pokeDelay;
+    if (scanDue) {
+      delay = Math.max(0, scanRetryAt - mono(), scanInFlight && scanOrphanedAt ? scanOrphanedAt + scanTiming.orphanMs - mono() : 0);
+      if (!runtime.available()) delay = Math.min(delay, pokeDelay);
+    }
     lightTimer = setTimeout(() => {
       lightTimer = null;
       if (closed) return;
@@ -761,9 +765,7 @@ async function setup(ctx) {
       }
       if (scanDue && mono() >= scanRetryAt) void scanOpenRequests();
       updateLight();
-    }, scanDue && runtime.available()
-      ? Math.max(0, scanRetryAt - mono(), scanInFlight && scanOrphanedAt ? scanOrphanedAt + scanTiming.orphanMs - mono() : 0)
-      : Math.min(LIGHT_MAX_MS, LIGHT_MIN_MS * 2 ** Math.min(lightFailures, 4)));
+    }, delay);
     if (typeof lightTimer?.unref === "function") lightTimer.unref();
   }
 

@@ -130,8 +130,159 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   await assert.doesNotReject(done);
   assert.equal(disposed, 1);
   assert.equal(subscribed.signal.aborted, true);
-  await waitForPosts(posts, 4);
-  assert.equal(posts[3].body.type, "session.deleted", "normal unload ends the sessions it reported");
+  await tick();
+  assert.equal(posts.length, 3, "plugin reload is not session end: unload must not close live OpenCode sessions");
+});
+
+
+test("OpenCode 2 setup rediscovers permission and form waits that are already open", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_scan_proof";
+  const formID = "frm_busyholm_scan_proof";
+  const seen = { sessionList: null, permissionList: null, formList: null };
+  const ctx = {
+    options,
+    location: { directory: "/invented/project" },
+    session: {
+      async list(input) {
+        seen.sessionList = input;
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list(input) {
+          seen.formList = input;
+          return [{ id: formID, sessionID: SID, fields: [] }];
+        },
+      },
+    },
+    permission: {
+      async list(input) {
+        seen.permissionList = input;
+        return [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }];
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 2);
+  assert.deepEqual(posts.map((p) => p.body.type), ["permission.asked", "question.asked"]);
+  assert.equal(posts[0].body.sid, sha(SID));
+  assert.equal(posts[0].body.rid, sha(permissionID));
+  assert.equal(posts[1].body.sid, sha(SID));
+  assert.equal(posts[1].body.rid, sha(formID));
+  assert.equal(seen.sessionList?.directory, undefined);
+  assert.deepEqual(seen.permissionList, { sessionID: SID });
+  assert.deepEqual(seen.formList, { sessionID: SID });
+  await cleanup?.();
+});
+
+
+test("OpenCode 2 scan closes a wait that disappeared while its reply had no request id", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_scan_close";
+  let open = true;
+  const values = [];
+  const waiters = [];
+  const stream = {
+    push(value) {
+      if (waiters.length) waiters.shift()({ value, done: false });
+      else values.push(value);
+    },
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (values.length) return Promise.resolve({ value: values.shift(), done: false });
+            return new Promise((resolve) => waiters.push(resolve));
+          },
+          return() {
+            for (const resolve of waiters.splice(0)) resolve({ done: true, value: undefined });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  };
+  const ctx = {
+    options,
+    location: { directory: "/invented/project" },
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() {
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list() {
+          return [];
+        },
+      },
+    },
+    permission: {
+      async list() {
+        return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  open = false;
+  stream.push({ type: "permission.replied", data: { sessionID: SID } });
+  await waitForPosts(posts, 3);
+  assert.deepEqual(posts.map((p) => p.body.type), ["permission.asked", "permission.replied", "permission.replied"]);
+  assert.equal(posts[1].body.rid, undefined, "the malformed reply itself has no id");
+  assert.equal(posts[2].body.rid, sha(permissionID), "the scan supplies the missing id");
+  await cleanup?.();
+});
+
+
+test("OpenCode 2 restart memory stores only digests and closes requests missing after reload", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_restart_memory";
+  let open = true;
+  const stored = new Map();
+  const storage = {
+    async get(key) { return stored.get(key); },
+    async set(key, value) { stored.set(key, value); },
+    async remove(key) { stored.delete(key); },
+  };
+  const ctx = () => ({
+    options,
+    storage,
+    location: { directory: "/invented/project" },
+    session: {
+      async list() {
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list() {
+          return [];
+        },
+      },
+    },
+    permission: {
+      async list() {
+        return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+      },
+    },
+  });
+  const first = await mod.default.setup(ctx());
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  for (let n = 0; n < 100 && !stored.has(`open-requests:${sha("/invented/project")}`); n += 1) await new Promise((r) => setTimeout(r, 5));
+  const saved = stored.get(`open-requests:${sha("/invented/project")}`);
+  assert.ok(Array.isArray(saved), "the open request is stored before the reload");
+  assert.deepEqual(saved, [{ t: "p", s: sha(SID), r: sha(permissionID) }]);
+  assert.equal(JSON.stringify(saved).includes(SID), false);
+  assert.equal(JSON.stringify(saved).includes(permissionID), false);
+  await first?.();
+
+  open = false;
+  const second = await mod.default.setup(ctx());
+  await waitForPosts(posts, 2);
+  assert.equal(posts[1].body.type, "permission.replied");
+  assert.equal(posts[1].body.rid, sha(permissionID));
+  assert.equal(posts[1].body.sid, sha(SID));
+  await second?.();
 });
 
 test("every posted body has only allowlisted keys with closed, well-typed values", async () => {

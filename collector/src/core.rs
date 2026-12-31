@@ -589,7 +589,7 @@ impl Collector {
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it.
-        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd&&!(e.kind==E::Answered&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin));
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
                 i.opencode_pending.retain(|(other,_)|other!=id);

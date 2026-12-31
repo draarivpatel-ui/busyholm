@@ -41,6 +41,9 @@ const MIN_RETRY_MS = 250;
 const MAX_RETRY_MS = 5000;
 const PENDING_CAP = 16;
 const PENDING_MAX_AGE_MS = 30000;
+const SCAN_INTERVAL_MS = 5000;
+const SCAN_SESSION_LIMIT = 100;
+const SCAN_PAGE_LIMIT = 5;
 // Volume events are not worth a retry; everything else (alerts above all) is retried once.
 const NO_RETRY = new Set(["tool.after", "tokens"]);
 const SEEN_CAP = 256;
@@ -129,17 +132,31 @@ function learnParent(state, id, parent) {
   if (state.parents.size > SEEN_CAP * 2) state.parents.delete(state.parents.keys().next().value);
 }
 
-// Raw ids stay inside this process and only for the lifetime of the live session set. They are
-// needed once, if OpenCode unloads the plugin normally, to say which sessions are over.
-function rememberSession(state, id) {
-  if (!id) return;
-  state.sessions.delete(id);
-  state.sessions.add(id);
-  if (state.sessions.size > SEEN_CAP * 2) state.sessions.delete(state.sessions.values().next().value);
+function requestRow(state, type, session, id) {
+  const rid = digest(id);
+  return { type, session, id, rid, ...ids(state, session) };
 }
 
-function forgetSession(state, id) {
-  if (id) state.sessions.delete(id);
+function rememberRequest(state, type, session, id) {
+  if (!session || !id) return;
+  const row = requestRow(state, type, session, id);
+  state.closedRequests.delete(row.rid);
+  state.waits.delete(row.rid);
+  state.waits.set(row.rid, row);
+  if (state.waits.size > SEEN_CAP) state.waits.delete(state.waits.keys().next().value);
+}
+
+function closeRow(state, key, row) {
+  state.waits.delete(key);
+  state.closedRequests.delete(key);
+  state.closedRequests.set(key, row);
+  if (state.closedRequests.size > SEEN_CAP) state.closedRequests.delete(state.closedRequests.keys().next().value);
+}
+
+function closeRequest(state, type, session, id) {
+  if (!session || !id) return;
+  const key = digest(id);
+  closeRow(state, key, state.waits.get(key) ?? requestRow(state, type, session, id));
 }
 
 // Reduce an OpenCode error object to the closed receiver classes. Only its type/name and
@@ -164,8 +181,6 @@ function errorClassOf(error) {
 function fromEvent(event, state) {
   if (!isObj(event) || typeof event.type !== "string") return null;
   const props = isObj(event.data) ? event.data : isObj(event.properties) ? event.properties : {};
-  const touched = sessionIdOf(props) ?? (isObj(props.form) ? str(props.form.sessionID) : null);
-  if (touched) rememberSession(state, touched);
   switch (event.type) {
     case "session.created": {
       const info = isObj(props.info) ? props.info : null;
@@ -181,7 +196,6 @@ function fromEvent(event, state) {
     }
     case "session.deleted": {
       const id = str(props.sessionID) ?? (isObj(props.info) ? str(props.info.id) : null);
-      forgetSession(state, id);
       return id ? wire("session.deleted", ids(state, id)) : null;
     }
     case "session.execution.started":
@@ -227,6 +241,7 @@ function fromEvent(event, state) {
         if (state.seenRequests.size > SEEN_CAP) state.seenRequests.delete(state.seenRequests.values().next().value);
       }
       const type = event.type.startsWith("question") ? "question.asked" : "permission.asked";
+      rememberRequest(state, type === "permission.asked" ? "permission" : "question", id, req);
       return wire(type, { ...ids(state, id), rid });
     }
     case "form.created":
@@ -246,8 +261,10 @@ function fromEvent(event, state) {
           state.seenRequests.add(rid);
           if (state.seenRequests.size > SEEN_CAP) state.seenRequests.delete(state.seenRequests.values().next().value);
         }
+        rememberRequest(state, "question", id, req);
         return wire("question.asked", { ...ids(state, id), rid });
       }
+      closeRequest(state, "question", id, req);
       return wire("question.replied", { ...ids(state, id), rid });
     }
     case "permission.replied":
@@ -260,6 +277,7 @@ function fromEvent(event, state) {
       const req = str(props.requestID) ?? str(props.permissionID);
       if (!id) return null;
       const type = event.type.startsWith("question") ? "question.replied" : "permission.replied";
+      closeRequest(state, type === "permission.replied" ? "permission" : "question", id, req);
       return wire(type, { ...ids(state, id), rid: req ? digest(req) : null });
     }
     case "session.usage.updated": {
@@ -333,7 +351,7 @@ async function readRuntimeFile(file) {
   }
 }
 
-function startRuntime(options) {
+function startRuntime(options, onRecovery) {
   const opts = isObj(options) ? options : {};
   const runtimeFile = typeof opts.runtimeFile === "string" ? opts.runtimeFile : defaultRuntimeFile();
   const transport = typeof opts.transport === "function" ? opts.transport : (url, init) => fetch(url, init);
@@ -343,8 +361,9 @@ function startRuntime(options) {
     tokensByMessage: new Map(),
     tokensBySession: new Map(),
     parents: new Map(),
-    sessions: new Set(),
     busyBySession: new Map(),
+    waits: new Map(),
+    closedRequests: new Map(),
   };
   const turnMarks = new WeakMap();
   const tasks = new Set();
@@ -365,12 +384,15 @@ function startRuntime(options) {
     if (refreshing) return refreshing;
     refreshing = readRuntimeFile(runtimeFile)
       .then((rt) => {
+        const had = runtime !== null;
         generation += 1;
         runtime = rt;
         runtimeAt = mono();
         if (!rt) {
           failures += 1;
           nextAttemptAt = mono() + backoff();
+        } else if (!had && typeof onRecovery === "function") {
+          try { onRecovery(); } catch { /* recovery is best effort */ }
         }
       })
       .catch(() => { runtime = null; })
@@ -483,6 +505,14 @@ function startRuntime(options) {
     void task.finally(() => tasks.delete(task));
   }
 
+  function poke() {
+    if (!runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
+  }
+
+  function available() {
+    return runtime !== null;
+  }
+
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
   function post(body) {
     try {
@@ -529,7 +559,56 @@ function startRuntime(options) {
   // in the small pending queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state, settle };
+  return { post, state, settle, poke, available };
+}
+
+
+function dataRows(value) {
+  return Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : [];
+}
+
+async function sessionRows(ctx) {
+  const rows = [];
+  let cursor = null;
+  let truncated = false;
+  for (let pageNumber = 0; pageNumber < SCAN_PAGE_LIMIT; pageNumber += 1) {
+    const input = cursor ? { cursor, limit: SCAN_SESSION_LIMIT } : { limit: SCAN_SESSION_LIMIT };
+    const page = await ctx.session.list(input);
+    rows.push(...dataRows(page));
+    cursor = isObj(page?.cursor) ? page.cursor.next : null;
+    if (!cursor) return { rows, truncated };
+    truncated = pageNumber === SCAN_PAGE_LIMIT - 1;
+  }
+  return { rows, truncated };
+}
+
+async function scanOneKind(kind, session, call, open, complete) {
+  try {
+    for (const row of dataRows(await call())) {
+      const id = str(row?.id);
+      if (id) open.set(digest(id), { type: kind, session, id });
+    }
+  } catch {
+    complete[kind] = false;
+  }
+}
+
+async function listOpenRequests(ctx) {
+  if (!isObj(ctx?.session) || typeof ctx.session.list !== "function") throw new Error("session list unavailable");
+  const listed = await sessionRows(ctx);
+  const open = new Map();
+  const complete = { permission: !listed.truncated, question: !listed.truncated };
+  for (const row of listed.rows) {
+    const session = str(row?.id);
+    if (!session) continue;
+    if (isObj(ctx.permission) && typeof ctx.permission.list === "function") {
+      await scanOneKind("permission", session, () => ctx.permission.list({ sessionID: session }), open, complete);
+    } else complete.permission = false;
+    if (isObj(ctx.session.form) && typeof ctx.session.form.list === "function") {
+      await scanOneKind("question", session, () => ctx.session.form.list({ sessionID: session }), open, complete);
+    } else complete.question = false;
+  }
+  return { open, complete, sessions: listed.rows };
 }
 
 // OpenCode 2.6.7 event names this plugin uses. This list is deliberately exact: names that
@@ -578,10 +657,105 @@ async function server(_input, options) {
 // OpenCode 2 entry point. The event loop is fire-and-forget and the tool callback never throws:
 // a Busyholm problem must not fail plugin activation, a model turn or a tool call.
 async function setup(ctx) {
-  const runtime = startRuntime(isObj(ctx) ? ctx.options : null);
-  let closed = false;
+  let closed = false, runtime = null, scanTimer = null, scanInFlight = false, scanForce = true, scanFailures = 0;
+  let storedRequests = null, requestWrites = Promise.resolve();
   const registrations = [];
   const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const hex64 = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  const storageKey = `open-requests:${digest(str(ctx?.location?.directory) ?? "")}`;
+
+  const rowsForStorage = () => [...runtime.state.waits.values()].map((row) => ({
+    t: row.type === "permission" ? "p" : "q", s: row.sid, ...(row.psid ? { p: row.psid } : {}), r: row.rid,
+  }));
+  async function loadRequests() {
+    if (!isObj(ctx?.storage) || typeof ctx.storage.get !== "function") return;
+    try {
+      const saved = await ctx.storage.get(storageKey);
+      if (!Array.isArray(saved)) return;
+      for (const item of saved.slice(-SEEN_CAP)) {
+        const type = item?.t === "p" ? "permission" : item?.t === "q" ? "question" : null;
+        if (!type || !hex64(item?.s) || !hex64(item?.r) || (item?.p !== undefined && !hex64(item?.p))) continue;
+        runtime.state.waits.set(item.r, { type, sid: item.s, psid: item.p, rid: item.r });
+      }
+    } catch {
+      // Without durable memory the live scan still applies.
+    }
+  }
+  function persistRequests() {
+    if (!runtime.available() || !isObj(ctx?.storage) || typeof ctx.storage.set !== "function") return requestWrites;
+    const rows = rowsForStorage();
+    const text = JSON.stringify(rows);
+    if (text !== storedRequests) {
+      storedRequests = text;
+      requestWrites = requestWrites.then(async () => {
+        if (rows.length) await ctx.storage.set(storageKey, rows);
+        else if (typeof ctx.storage.remove === "function") await ctx.storage.remove(storageKey);
+      }).catch(() => {
+        if (storedRequests === text) storedRequests = null;
+      });
+    }
+    return requestWrites;
+  }
+
+  function scheduleScan(delay) {
+    if (closed || scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      void scanOpenRequests();
+    }, delay);
+    if (typeof scanTimer?.unref === "function") scanTimer.unref();
+  }
+  function requestScan(force = false) {
+    scanForce = scanForce || force;
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = null;
+    scheduleScan(0);
+  }
+  const askWire = (row) => wire(row.type === "permission" ? "permission.asked" : "question.asked", { sid: row.sid, psid: row.psid, rid: row.rid });
+  const replyWire = (row) => wire(row.type === "permission" ? "permission.replied" : "question.replied", { sid: row.sid, psid: row.psid, rid: row.rid });
+
+  async function scanOpenRequests() {
+    if (closed || scanInFlight || !runtime) return;
+    scanInFlight = true;
+    const force = scanForce;
+    scanForce = false;
+    try {
+      runtime.poke();
+      const listed = await listOpenRequests(ctx);
+      scanFailures = 0;
+      for (const session of listed.sessions) learnParent(runtime.state, str(session?.id), str(session?.parentID));
+      for (const [key, raw] of listed.open) {
+        const prior = runtime.state.waits.get(key);
+        const row = requestRow(runtime.state, raw.type, raw.session, raw.id);
+        runtime.state.closedRequests.delete(key);
+        runtime.state.waits.delete(key);
+        runtime.state.waits.set(key, row);
+        if ((force || !prior) && runtime.available()) runtime.post(askWire(row));
+      }
+      for (const [key, row] of [...runtime.state.waits]) {
+        if (!listed.open.has(key) && listed.complete[row.type] === true) closeRow(runtime.state, key, row);
+      }
+      await persistRequests();
+      for (const [key, row] of [...runtime.state.closedRequests]) {
+        if (!runtime.available()) break;
+        runtime.post(replyWire(row));
+        runtime.state.closedRequests.delete(key);
+      }
+    } catch {
+      scanFailures += 1;
+    } finally {
+      scanInFlight = false;
+      if (!closed) {
+        if (scanForce) scheduleScan(0);
+        else if (runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0 || scanFailures > 0) {
+          scheduleScan(scanFailures ? Math.min(60000, SCAN_INTERVAL_MS * 2 ** Math.min(scanFailures, 4)) : SCAN_INTERVAL_MS);
+        }
+      }
+    }
+  }
+
+  runtime = startRuntime(isObj(ctx) ? ctx.options : null, () => requestScan(true));
+  await loadRequests();
 
   if (isObj(ctx) && isObj(ctx.tool) && typeof ctx.tool.hook === "function") {
     try {
@@ -591,7 +765,6 @@ async function setup(ctx) {
       // A missing or failed hook registration must never disable the rest of OpenCode.
     }
   }
-
   if (isObj(ctx) && isObj(ctx.event) && typeof ctx.event.subscribe === "function") {
     try {
       const options = { types: OPENCODE2_EVENTS };
@@ -602,7 +775,14 @@ async function setup(ctx) {
           try {
             for await (const event of stream) {
               if (closed) break;
-              runtime.post(fromEvent(event, runtime.state));
+              const body = fromEvent(event, runtime.state);
+              if (typeof event?.type === "string" && /^(permission|form)\./.test(event.type)) {
+                await persistRequests();
+                runtime.post(body);
+                requestScan(false);
+              } else {
+                runtime.post(body);
+              }
             }
           } catch {
             // The plugin stays silent when the host event stream ends or fails.
@@ -614,8 +794,14 @@ async function setup(ctx) {
     }
   }
 
+  // The OpenCode 2 API lists the requests that are already open. Events alone cannot
+  // recover them: OpenCode does not replay an old ask to a subscriber that starts later.
+  requestScan(true);
+
   return async () => {
     closed = true;
+    if (scanTimer) clearTimeout(scanTimer);
+    scanTimer = null;
     try { controller?.abort(); } catch { /* already stopped */ }
     for (const registration of registrations) {
       try {
@@ -626,13 +812,8 @@ async function setup(ctx) {
       }
     }
     try {
-      // OpenCode 2 awaits this cleanup when the plugin is unloaded. Sessions are long-lived in
-      // OpenCode, so shutdown itself produces no session.deleted bus event. Say it here; the
-      // POSTs are fire-and-forget except for a bounded 100 ms settle, and a kill remains covered
-      // by the sidecar's process evidence.
-      const ending = [...runtime.state.sessions].map((id) => wire("session.deleted", ids(runtime.state, id)));
-      runtime.state.sessions.clear();
-      for (const body of ending) runtime.post(body);
+      // A plugin unload is not the end of the OpenCode sessions. A real process end is
+      // conservative sidecar evidence, so no synthetic session.deleted is posted here.
       await runtime.settle(100);
     } catch {
       // swallow

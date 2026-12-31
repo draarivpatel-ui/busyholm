@@ -62,6 +62,17 @@ fn answering_the_newer_request_leaves_the_first_one_open() {
     assert_eq!(run.state(), AgentState::Working);
 }
 
+
+#[test]
+fn an_idless_opencode_reply_does_not_close_a_keyed_request() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    run.post("permission.replied", Some("a"));
+    assert_eq!(run.state(), AgentState::Working);
+}
+
 // The start of the turn can land after the first request of that turn. A start after the request is a new prompt.
 #[test]
 fn a_delayed_start_does_not_answer_the_request() {

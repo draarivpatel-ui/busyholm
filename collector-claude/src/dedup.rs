@@ -58,6 +58,8 @@ struct Inst {
     open_turn: bool,
     turn_generation: u64,
     current_turn: Option<String>,
+    /// When the current turn began, in the clock of the person's computer: the transcript's own time, or when its hook came.
+    turn_began: Option<u64>,
     ended: bool,
     seen_end_turns: VecDeque<String>,
     last_end: Option<(Option<String>, EventSource, u64, u64)>,
@@ -159,15 +161,28 @@ impl Dedup {
                     st.reopened = None;
                     st.turn_generation = st.turn_generation.wrapping_add(1);
                     st.current_turn = ev.turn_id.clone();
+                    st.turn_began = None;
                 } else if st.current_turn.is_none() {
                     st.current_turn = ev.turn_id.clone();
                 }
+                let began = ev.et.unwrap_or(now);
+                st.turn_began = Some(st.turn_began.map_or(began, |known| known.min(began)));
                 st.open_turn = true;
                 // A new prompt answers whatever was pending.
                 st.answer_requests(mono_ms, None);
             }
             EventKind::TurnEnd => {
                 let id = ev.turn_id.clone();
+                // A transcript is found up to a few seconds after the first hook. An end in it from before the current
+                // turn began belongs to the turn before, whose Stop hook has told it already. Taken for an end of this
+                // turn, it would make the next request look like a blocked stop that goes on, and the real Stop hook
+                // would be dropped.
+                if ev.source == EventSource::Log && st.open_turn && (id.is_none() || id != st.current_turn)
+                    && st.last_end.as_ref().is_some_and(|end| end.1 == EventSource::Hook)
+                    && matches!((ev.et, st.turn_began), (Some(et), Some(began)) if et < began) {
+                    self.stats.turn_dupes += 1;
+                    return false;
+                }
                 // Only a hook: the transcript can still bring a late copy of the blocked stop. Claude marks
                 // the blocked attempt `stop_hook_active: false` and the real end of the continuation true.
                 // A false copy is dropped only when both turn ids name the reopened turn: a background wake
@@ -299,6 +314,7 @@ impl Dedup {
                         st.reopened = None;
                         st.turn_generation = st.turn_generation.wrapping_add(1);
                         st.current_turn = ev.turn_id.clone();
+                        st.turn_began = Some(now);
                     } else {
                         st.reopened = Some(Reopen { at: now, turn: ev.turn_id.clone().or(last_end_turn) });
                     }

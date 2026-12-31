@@ -55,7 +55,7 @@ This file lists every place where the contracts fill a gap in SPEC.md or depart 
 4. **`project_label`**: 1 to 128 characters, no `/`, no `\`, no control characters (a last folder segment can never be a path). It appears only when the user opted in (5.7 rule 5). The privacy canary suite runs with the opt-in off; with it on, the canary planted in a fixture's working folder name is expected to appear in snapshots, and only there.
 5. **Uniqueness**: agent `id`, the pair (`tool`, `ordinal`), (`tool`, `root_id`) in `tools`, and (`provider`, `window`, `account_id`, `root_id`) in `limits` are each unique (`x-unique-by`; null account ids compare equal).
 6. **Limits**: `provider` is `claude` or `codex` (Relay v1 also allowed gemini and opencode, which have no limit data in v0.1). `attention.oldest_since` is `null` exactly when `needs_you` is 0.
-7. **Size caps**: at most 64 agents, 8 tools, 4 limits.
+7. **Size caps**: at most 64 agents, 16 tools, 16 limits.
 8. **States**: `ended` from the 5.5 state machine is not a snapshot state; an ended agent leaves the `agents` list and the renderer plays the walk home on its disappearance. `offline` is per tool (`tools[].presence`), as in the spec.
 
 ## Moment v1 (5.4)

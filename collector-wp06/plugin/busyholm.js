@@ -47,8 +47,6 @@ const MAX_RETRY_MS = 5000;
 const PENDING_CAP = 16;
 const PENDING_MAX_AGE_MS = 30000;
 const SCAN_ROUND_TIMEOUT_MS = 10000;
-const SCAN_SESSION_LIMIT = 1000;
-const SCAN_PARALLELISM = 8;
 // While Busyholm is away and something still needs it, one unref'd timer only re-reads the
 // runtime file: 5 s at first, doubling up to 60 s. No OpenCode call is ever made by it.
 const LIGHT_MIN_MS = 5000;
@@ -424,6 +422,7 @@ function startRuntime(options, onRecovery) {
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
+  let lostRuntime = false; // a missing file or dropped runtime makes the next good read a recovery
   let generation = 0; // bumps when the cached runtime is replaced or dropped
   let failures = 0; // consecutive failed generations; reset by a 2xx
   let nextAttemptAt = 0; // monotonic ms before which no new file read starts
@@ -438,14 +437,17 @@ function startRuntime(options, onRecovery) {
     if (refreshing) return refreshing;
     refreshing = readRuntimeFile(runtimeFile)
       .then((rt) => {
-        const had = runtime !== null;
         generation += 1;
         runtime = rt;
         runtimeAt = mono();
         if (!rt) {
           failures += 1;
+          lostRuntime = true;
           nextAttemptAt = mono() + backoff();
-        } else if (!had && typeof onRecovery === "function") {
+        } else if (lostRuntime && typeof onRecovery === "function") {
+          // A first successful read at startup is not a recovery: nothing was ever lost.
+          // Only a return after a missing file or a failed runtime is one.
+          lostRuntime = false;
           try { onRecovery(); } catch { /* recovery is best effort */ }
         }
       })
@@ -465,6 +467,7 @@ function startRuntime(options, onRecovery) {
     generation += 1;
     runtime = null;
     failures += 1;
+    lostRuntime = true;
     nextAttemptAt = mono() + backoff();
   }
 
@@ -621,37 +624,30 @@ function dataRows(value) {
   return Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : [];
 }
 
-// One big page of sessions, then both request kinds of each session. A server with more
-// sessions than one page, or any failing kind, makes the round incomplete: it can rediscover
-// asks but it closes nothing, because missing rows are not evidence then.
+// Both request kinds of the whole server in one call each. OpenCode answers these without a
+// session id too; the rows carry their session id themselves. A failing kind makes the round
+// incomplete: it can rediscover asks but it closes nothing, because missing rows are not evidence.
 async function listOpenRequests(ctx) {
-  if (!isObj(ctx?.session) || typeof ctx.session.list !== "function") throw new Error("session list unavailable");
-  const page = await ctx.session.list({ limit: SCAN_SESSION_LIMIT });
-  const rows = dataRows(page);
-  const truncated = rows.length >= SCAN_SESSION_LIMIT && Boolean(page?.cursor?.next);
   const open = new Map();
-  const complete = { permission: !truncated, question: !truncated };
-  const scanSession = async (session) => {
-    for (const [kind, call] of [
-      ["permission", isObj(ctx.permission) && typeof ctx.permission.list === "function" ? () => ctx.permission.list({ sessionID: session }) : null],
-      ["question", isObj(ctx.session.form) && typeof ctx.session.form.list === "function" ? () => ctx.session.form.list({ sessionID: session }) : null],
-    ]) {
-      if (!call) { complete[kind] = false; continue; }
-      try {
-        for (const row of dataRows(await call())) {
-          const id = str(row?.id);
-          if (id) open.set(digest(id), { type: kind, session, id });
-        }
-      } catch {
-        complete[kind] = false;
+  const complete = { permission: false, question: false };
+  const kinds = [
+    ["permission", isObj(ctx?.permission) && typeof ctx.permission.list === "function" ? () => ctx.permission.list() : null],
+    ["question", isObj(ctx?.session?.form) && typeof ctx.session.form.list === "function" ? () => ctx.session.form.list() : null],
+  ];
+  for (const [kind, call] of kinds) {
+    if (!call) continue;
+    try {
+      for (const row of dataRows(await call())) {
+        const id = str(row?.id);
+        const session = str(row?.sessionID);
+        if (id && session) open.set(digest(id), { type: kind, session, id });
       }
+      complete[kind] = true;
+    } catch {
+      // incomplete evidence closes nothing
     }
-  };
-  const sessionsToScan = rows.map((row) => str(row?.id)).filter(Boolean);
-  for (let at = 0; at < sessionsToScan.length; at += SCAN_PARALLELISM) {
-    await Promise.all(sessionsToScan.slice(at, at + SCAN_PARALLELISM).map((session) => scanSession(session)));
   }
-  return { open, complete, sessions: rows, sessionKeys: new Set(sessionsToScan.map(digest)) };
+  return { open, complete };
 }
 
 // OpenCode 2.6.7 event names this plugin uses. This list is deliberately exact: names that
@@ -741,7 +737,7 @@ async function setup(ctx) {
         runtime.poke();
       }
       if (scanDue) void scanOpenRequests();
-      else updateLight();
+      updateLight();
     }, Math.min(LIGHT_MAX_MS, LIGHT_MIN_MS * 2 ** Math.min(lightFailures, 4)));
     if (typeof lightTimer?.unref === "function") lightTimer.unref();
   }
@@ -752,21 +748,34 @@ async function setup(ctx) {
     if (closed || scanInFlight || !runtime) return;
     scanInFlight = true;
     scanDue = false;
+    let holdScanForRound = false;
     try {
       for (let attempt = 0; attempt < 3 && !closed; attempt += 1) {
         // Every ask, answer, form end and session deletion raises the counter. If it moved
         // while the round was in flight, the result is thrown away whole and tried again.
         const eventsBefore = runtime.state.requestEvents;
         const waitsBefore = new Map(runtime.state.waits);
+        const round = listOpenRequests(ctx);
+        let roundSettled = false;
+        void Promise.resolve(round).then(() => { roundSettled = true; }, () => { roundSettled = true; });
         let listed = null;
         try {
-          listed = await withTimeout(listOpenRequests(ctx), SCAN_ROUND_TIMEOUT_MS);
+          listed = await withTimeout(round, SCAN_ROUND_TIMEOUT_MS);
         } catch {
-          break; // a hanging or failing round applies nothing; the light timer retries later
+          // A round that hangs past its limit applies nothing, and no new scan may start while
+          // its promise is still open, so calls never pile up. The retry waits for the light timer.
+          if (!roundSettled) {
+            void Promise.resolve(round).catch(() => {}).finally(() => {
+              scanInFlight = false;
+              scanDue = true;
+              updateLight();
+            });
+            holdScanForRound = true;
+          }
+          break;
         }
         if (closed) return;
         if (runtime.state.requestEvents !== eventsBefore) continue;
-        for (const session of listed.sessions) learnParent(runtime.state, str(session?.id), str(session?.parentID));
         for (const [key, raw] of listed.open) {
           if (runtime.state.closedRequests.has(key)) continue;
           const row = requestRow(runtime.state, raw.type, raw.session, raw.id);
@@ -774,8 +783,9 @@ async function setup(ctx) {
           if (runtime.state.waits.size > SEEN_CAP) runtime.state.waits.delete(runtime.state.waits.keys().next().value);
           post(askWire(row));
         }
+        // A wait that the server no longer lists is over. Asking again for it would hide an
+        // answer; leaving it open would hold an alert forever. Only complete evidence closes.
         for (const [key, row] of waitsBefore) {
-          if (!row.sid || !listed.sessionKeys.has(row.sid)) continue;
           if (!listed.open.has(key) && listed.complete[row.type] === true) {
             closeRow(runtime.state, key, row);
             closePost(row);
@@ -791,7 +801,7 @@ async function setup(ctx) {
         updateLight();
       }
     } finally {
-      scanInFlight = false;
+      if (!holdScanForRound) scanInFlight = false;
     }
   }
 

@@ -628,6 +628,24 @@ function meteredPluginText() {
   if (!source.includes(needle)) throw new Error("meter patch point not found");
   return source.replace(needle, replacement);
 }
+// A copy of the real plugin whose setup waits before it subscribes. This stretches the
+// reload window so the harness can answer inside it on purpose. Everything else is identical.
+function delayedSetupPluginText(ms = 2500) {
+  const source = readFileSync(pluginPath, "utf8");
+  const needle = "async function setup(ctx) {\n";
+  if (!source.includes(needle)) throw new Error("delay patch point not found");
+  return source.replace(needle, `async function setup(ctx) {\n  await new Promise((resolve) => setTimeout(resolve, ${ms}));\n`);
+}
+
+// A copy of the real plugin whose scan pauses inside the round, so answers and deletions can
+// be timed into the scan window on purpose. The scan logic itself is unchanged.
+function slowScanPluginText(ms = 3000) {
+  const source = readFileSync(pluginPath, "utf8");
+  const needle = "const sessionsToScan = rows.map((row) => str(row?.id)).filter(Boolean);";
+  if (!source.includes(needle)) throw new Error("slow scan patch point not found");
+  return source.replace(needle, `await new Promise((resolve) => setTimeout(resolve, ${ms}));\n  ${needle}`);
+}
+
 function readMeterCounts() {
   const counts = { total: 0 };
   for (const post of meterPosts) {
@@ -722,9 +740,24 @@ function checkEvidence() {
   if (rows["scan-cost-200-sessions"]?.sessionsCreated !== 200 || !meter) {
     harnessErrors.push("the 200-session scan-cost proof did not run");
   } else {
-    if ((meter["session.list"] ?? 0) !== 0) harnessErrors.push("targeted scans enumerated all sessions again");
-    if ((meter.total ?? 0) > 100) harnessErrors.push(`targeted scan cost stayed high: ${meter.total} calls in three minutes`);
+    if ((meter.total ?? 0) !== 0) harnessErrors.push(`the OpenCode API was called while nothing scanned: ${meter.total} calls in three minutes`);
     if ((rows["scan-cost-200-sessions"]?.scanCostClosePosts ?? []).length !== 0) harnessErrors.push("the one open scan-cost wait was closed during the measurement");
+    if (rows["scan-cost-200-sessions"]?.awayProof?.awayCloseAfterReturn !== true) harnessErrors.push("the close made during the three minutes away was not delivered after return");
+  }
+  if (rows["plugin-reload-answer-in-window"]?.winCloseSeen !== true) {
+    harnessErrors.push("the answer made inside the plugin reload window was never closed");
+  }
+  if ((rows["plugin-reload-answer-in-window"]?.winCloseCount ?? 0) !== 1) {
+    harnessErrors.push("the reload-window close was not posted exactly once");
+  }
+  if (rows["answer-during-scan"]?.raceCloseSeen !== true) {
+    harnessErrors.push("the answer made during a scan was never closed");
+  }
+  if (rows["answer-during-scan"]?.raceLastAskAfterClose === true) {
+    harnessErrors.push("a request was asked again after its close: a raced scan round was applied");
+  }
+  if (rows["session-deleted-during-scan"]?.deleteResult?.status && rows["session-deleted-during-scan"]?.delCloseSeen !== true) {
+    harnessErrors.push("the open wait of a session deleted during a scan was never closed");
   }
 }
 
@@ -781,16 +814,36 @@ async function main() {
   await sleep(31000);
   await startReceiver();
   const restartIndex = posts.length;
-  await sleep(8000);
+  const receiverBackAt = Date.now();
+  // The light timer only re-reads the runtime file, backing off from 5 s to 60 s, so recovery
+  // can take up to about a minute after the receiver is back. Poll for it honestly.
+  const closeRecoveredAt = await (async () => {
+    const deadline = Date.now() + 95000;
+    while (Date.now() < deadline) {
+      if (posts.slice(restartIndex).some((post) => post.type === "permission.replied" && post.body?.rid === sha(closedPermission))) return Date.now();
+      await sleep(500);
+    }
+    return null;
+  })();
+  const scanRediscoveredAt = await (async () => {
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (posts.slice(restartIndex).some((post) => post.type === "permission.asked" && post.body?.rid === sha(firstPermission))) return Date.now();
+      await sleep(500);
+    }
+    return null;
+  })();
   const recoveredBeforeActivity = posts.slice(restartIndex).map((post) => ({ type: post.type, rid: post.rid }));
   await prompt(firstSession, "BH_FIRST_START_ACTIVITY");
-  await sleep(8000);
+  await sleep(6000);
   const afterActivity = posts.slice(restartIndex).map((post) => ({ type: post.type, rid: post.rid }));
   end("busyholm-offline-and-first-start", {
     askedBeforeClose: { permission: askedClosedPermission, form: askedClosedForm },
     offlineQueuedPosts: posts.slice(offlineStart, restartIndex).length,
     recoveredBeforeActivity,
     afterActivity,
+    closeRecoveryMs: closeRecoveredAt ? closeRecoveredAt - receiverBackAt : null,
+    scanRediscoveryMs: scanRediscoveredAt ? scanRediscoveredAt - receiverBackAt : null,
     note: "receiver was absent for 31 seconds, longer than the plugin pending-post age limit",
   });
 
@@ -890,6 +943,34 @@ async function main() {
   await settle(1500);
   evidence.scenarios["plugin-file-hot-reload"].answerPosts = posts.slice(hotAnswerIndex).map((post) => ({ type: post.type, sid: post.sid, rid: post.rid }));
 
+  begin("plugin-reload-answer-in-window");
+  // The plugin copy is the real file with a delayed setup, so the reload window is wide
+  // enough to answer inside it on purpose. Nothing else about the plugin changes.
+  const winSession = await createSession("reload-window-session");
+  const winPermission = await createPermission(winSession, "reload-window-permission");
+  const winAskSeen = await waitForPost("permission.asked", winPermission, 8000);
+  await settle(1500);
+  const winIndex = posts.length;
+  writeFileSync(join(config, "plugins", "busyholm.js"), delayedSetupPluginText(2500));
+  await sleep(600);
+  const winAnsweredAt = Date.now();
+  await replyPermission(winSession, winPermission);
+  const winCloseSeen = await waitForPost("permission.replied", winPermission, 15000);
+  const winReasked = posts.slice(winIndex).some((post) => post.type === "permission.asked" && post.body?.rid === sha(winPermission) && post.at > winAnsweredAt);
+  const winCloseCount = posts.slice(winIndex).filter((post) => post.type === "permission.replied" && post.body?.rid === sha(winPermission)).length;
+  await pendingFact("after-reload-window", [winSession]);
+  end("plugin-reload-answer-in-window", {
+    winAskSeen,
+    winCloseSeen,
+    winReasked,
+    winCloseCount,
+    windowPosts: posts.slice(winIndex).map((post) => ({ type: post.type, sid: post.sid, rid: post.rid })),
+    note: "the answer was made about half a second after the plugin file was replaced, inside the delayed setup of the next instance; the close must come from the memory the instance before handed over",
+  });
+  // Back to the unmodified plugin for the scenarios after this one.
+  copyFileSync(pluginPath, join(config, "plugins", "busyholm.js"));
+  await sleep(2500);
+
   begin("two-servers-one-folder");
   const sharedSession = await createSession("shared-folder-session");
   const sharedPermission = await createPermission(sharedSession, "shared-folder-permission");
@@ -952,6 +1033,69 @@ async function main() {
     note: "the first server was killed with SIGKILL, not shut down gracefully; OpenCode activates its project lazily after a hard kill, so the harness polls the plugin API before timing the plugin",
   });
 
+  begin("answer-during-scan");
+  // The plugin copy is the real file with a pause inside the scan round, so the answer can be
+  // timed into the scan window on purpose. The scan logic itself is unchanged.
+  const raceSession = await createSession("scan-race-session");
+  const racePermission = await createPermission(raceSession, "scan-race-permission");
+  const raceAskSeen = await waitForPost("permission.asked", racePermission, 8000);
+  await settle(1500);
+  const raceIndex = posts.length;
+  writeFileSync(join(config, "plugins", "busyholm.js"), slowScanPluginText(3000));
+  await sleep(1000);
+  await replyPermission(raceSession, racePermission);
+  const raceCloseSeen = await waitForPost("permission.replied", racePermission, 15000);
+  await sleep(4500);
+  const racePosts = posts.slice(raceIndex).map((post) => ({ type: post.type, sid: post.sid, rid: post.rid }));
+  const raceCloseCount = posts.slice(raceIndex).filter((post) => post.type === "permission.replied" && post.body?.rid === sha(racePermission)).length;
+  const raceLastAskAfterClose = (() => {
+    const closes = posts.slice(raceIndex).filter((post) => post.type === "permission.replied" && post.body?.rid === sha(racePermission));
+    if (!closes.length) return null;
+    const firstCloseAt = closes[0].at;
+    return posts.slice(raceIndex).some((post) => post.type === "permission.asked" && post.body?.rid === sha(racePermission) && post.at > firstCloseAt);
+  })();
+  end("answer-during-scan", {
+    raceAskSeen,
+    raceCloseSeen,
+    raceCloseCount,
+    raceLastAskAfterClose,
+    racePosts,
+    note: "the answer was sent about one second after the plugin file was replaced, inside the slowed scan round of the next instance",
+  });
+
+  begin("session-deleted-during-scan");
+  const delSession = await createSession("scan-delete-session");
+  const delPermission = await createPermission(delSession, "scan-delete-permission");
+  const delAskSeen = await waitForPost("permission.asked", delPermission, 8000);
+  await settle(1500);
+  const delIndex = posts.length;
+  writeFileSync(join(config, "plugins", "busyholm.js"), slowScanPluginText(3000));
+  await sleep(1000);
+  let deleteResult = null;
+  try {
+    const res = await apiRaw("DELETE", `/api/session/${delSession}`);
+    deleteResult = { status: res.status };
+  } catch (error) {
+    deleteResult = { error: String(error).slice(0, 160) };
+  }
+  const delCloseSeen = await waitForPost("permission.replied", delPermission, 15000);
+  const delSessionEndSeen = await waitForEventType("session.deleted", 8000, delIndex);
+  await sleep(4500);
+  const delPosts = posts.slice(delIndex).map((post) => ({ type: post.type, sid: post.sid, rid: post.rid }));
+  const delReasked = posts.slice(delIndex).some((post) => post.type === "permission.asked" && post.body?.rid === sha(delPermission));
+  end("session-deleted-during-scan", {
+    delAskSeen,
+    deleteResult,
+    delCloseSeen,
+    delSessionEndSeen,
+    delReasked,
+    delPosts,
+    note: "the session was deleted about one second after the plugin file was replaced, inside the slowed scan round of the next instance",
+  });
+  // Back to the unmodified plugin for the measurement.
+  copyFileSync(pluginPath, join(config, "plugins", "busyholm.js"));
+  await sleep(2500);
+
   begin("scan-cost-200-sessions");
   const scanSessions = [];
   for (let batch = 0; batch < 20; batch += 1) {
@@ -967,14 +1111,41 @@ async function main() {
   let initialMeter = null;
   let baselineMeter = null;
   let meterError = null;
+  const awayProof = { receiverDownAt: null, receiverBackAt: null, awayPermission: null, awayCloseAfterReturn: null, awayAskAfterReturn: null, closeRecoveryMs: null, scanRediscoveryMs: null };
   try {
-    initialMeter = await waitMeterQuiet(1500, 60000);
+    initialMeter = await waitMeterQuiet(1500, 90000);
     baselineMeter = readMeterCounts();
-    await sleep(180000);
+    // The ask is delivered before Busyholm goes away; the answer happens while it is away.
+    // The three measurement minutes are the three minutes away: the meter proves the OpenCode
+    // API is not called at all meanwhile, even though waits stay open the whole time.
+    const awaySession = scanSessions[1];
+    const awayPermission = await createPermission(awaySession, "scan-cost-away-permission");
+    awayProof.awayPermission = awayPermission;
+    awayProof.askDeliveredBeforeAway = awayPermission ? await waitForPost("permission.asked", awayPermission, 8000) : false;
+    await stopReceiver();
+    awayProof.receiverDownAt = Date.now();
+    await sleep(90000);
+    if (awayPermission) await replyPermission(awaySession, awayPermission);
+    await sleep(90000);
   } catch (error) {
     meterError = String(error).slice(0, 300);
   }
   const rawMeter = readMeterCounts();
+  await startReceiver();
+  awayProof.receiverBackAt = Date.now();
+  // Recovery: the undelivered close comes first, then the scan's asks, inside the light
+  // timer's backoff. Poll for both, up to about a minute and a half.
+  {
+    const deadline = Date.now() + 95000;
+    while (Date.now() < deadline && !awayProof.awayCloseAfterReturn) {
+      const sinceReturn = posts.slice(scanCostPostIndex);
+      if (awayProof.awayPermission && sinceReturn.some((post) => post.type === "permission.replied" && post.body?.rid === sha(awayProof.awayPermission) && post.at >= awayProof.receiverBackAt)) {
+        awayProof.awayCloseAfterReturn = true;
+        awayProof.closeRecoveryMs = Date.now() - awayProof.receiverBackAt;
+      }
+      await sleep(500);
+    }
+  }
   await pendingFact("after-scan-cost-measurement", [scanSessions[0]]);
   const measuredMeter = { total: 0 };
   for (const kind of new Set([...Object.keys(rawMeter), ...Object.keys(baselineMeter ?? { total: 0 })])) {
@@ -998,7 +1169,29 @@ async function main() {
     scanFormResults: meterResultsFor("form.list", scanSessions[0]),
     meterLocations: meterLocations(),
     meterError,
-    note: "the meter is an additive wrapper in the invented plugin copy; it posts additive scan.* meter events for ctx.session.list, ctx.permission.list and ctx.session.form.list calls",
+    awayProof,
+    note: "the meter is an additive wrapper in the invented plugin copy; it posts additive scan.* meter events for ctx.session.list, ctx.permission.list and ctx.session.form.list calls. The receiver was down for the whole three minutes of measurement.",
+  });
+
+  begin("normal-quit-with-open-request");
+  const quitSession = await createSession("normal-quit-session");
+  const quitPermission = await createPermission(quitSession, "normal-quit-permission");
+  const quitAskSeen = await waitForPost("permission.asked", quitPermission, 8000);
+  await settle(1500);
+  const quitIndex = posts.length;
+  const quitEventIndex = events.length;
+  const quitAt = Date.now();
+  const quitStopped = await stopOpenCode();
+  await sleep(6000);
+  const quitPosts = posts.slice(quitIndex).map((post) => ({ type: post.type, sid: post.sid, rid: post.rid }));
+  const quitEvents = events.slice(quitEventIndex).map((event) => ({ type: event.type }));
+  end("normal-quit-with-open-request", {
+    quitAskSeen,
+    stopped: quitStopped,
+    quitPosts,
+    quitEvents,
+    note: "a graceful quit is recorded exactly as it is: whatever the app shows afterwards is decided by the collector, which sees the process end. No synthetic close is posted by the plugin.",
+    quitMs: Date.now() - quitAt,
   });
 
   checkEvidence();

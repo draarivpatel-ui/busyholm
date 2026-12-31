@@ -91,7 +91,7 @@ function emptyScanCtx(options, extra = {}) {
     options,
     location: { directory: `/invented/project/${scanCtxCount}` },
     session: {
-      async list() { return { data: [], cursor: {} }; },
+      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
       form: { async list() { return []; } },
     },
     permission: { async list() { return []; } },
@@ -179,25 +179,24 @@ test("OpenCode 2 setup rediscovers permission and form waits that are already op
   const { posts, options } = recorder();
   const permissionID = "per_busyholm_scan_proof";
   const formID = "frm_busyholm_scan_proof";
-  const seen = { sessionList: null, permissionList: null, formList: null };
+  const seen = { permissionList: [], formList: [] };
   const ctx = {
     options,
     location: { directory: "/invented/project" },
     session: {
-      async list(input) {
-        seen.sessionList = input;
-        return { data: [{ id: SID }], cursor: {} };
+      async list() {
+        throw new Error("the scan must not enumerate sessions one by one");
       },
       form: {
         async list(input) {
-          seen.formList = input;
+          seen.formList.push(input ?? null);
           return [{ id: formID, sessionID: SID, fields: [] }];
         },
       },
     },
     permission: {
       async list(input) {
-        seen.permissionList = input;
+        seen.permissionList.push(input ?? null);
         return [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }];
       },
     },
@@ -209,9 +208,8 @@ test("OpenCode 2 setup rediscovers permission and form waits that are already op
   assert.equal(posts[0].body.rid, sha(permissionID));
   assert.equal(posts[1].body.sid, sha(SID));
   assert.equal(posts[1].body.rid, sha(formID));
-  assert.equal(seen.sessionList?.directory, undefined);
-  assert.deepEqual(seen.permissionList, { sessionID: SID });
-  assert.deepEqual(seen.formList, { sessionID: SID });
+  assert.deepEqual(seen.permissionList, [null], "one global permission call, not one per session");
+  assert.deepEqual(seen.formList, [null], "one global form call, not one per session");
   await cleanup?.();
 });
 
@@ -341,9 +339,9 @@ test("OpenCode 2 nothing scans on a timer: after the start scan the OpenCode API
       },
     },
     permission: {
-      async list(input) {
+      async list() {
         permissionCalls += 1;
-        return input.sessionID === SID ? [{ id: "per_scan_target_proof", sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+        return [{ id: "per_scan_target_proof", sessionID: SID, action: "proof", resources: ["proof"] }];
       },
     },
   });
@@ -463,12 +461,15 @@ test("OpenCode 2 a hanging scan round times out instead of stopping later scans"
   const ctx = emptyScanCtx(options, {
     event: { subscribe: () => stream.iterable },
     session: {
+      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
+      form: { async list() { return []; } },
+    },
+    permission: {
       async list() {
         listCalls += 1;
         if (hang) return new Promise(() => {});
-        return { data: [], cursor: {} };
+        return [];
       },
-      form: { async list() { return []; } },
     },
   });
   const cleanup = await mod.default.setup(ctx);

@@ -46,6 +46,8 @@ const MIN_RETRY_MS = 250;
 const MAX_RETRY_MS = 5000;
 const PENDING_CAP = 16;
 const PENDING_MAX_AGE_MS = 30000;
+const SCAN_SESSION_LIMIT = 1000;
+const SCAN_PARALLELISM = 8;
 const SCAN_ROUND_TIMEOUT_MS = 10000;
 // While Busyholm is away and something still needs it, one unref'd timer only re-reads the
 // runtime file: 5 s at first, doubling up to 60 s. No OpenCode call is ever made by it.
@@ -142,8 +144,8 @@ function requestRow(state, type, session, id) {
   return { type, rid: digest(id), ...ids(state, session) };
 }
 
-// True when the ask is new or changed. The race counter moves only then: a repeat of the
-// same ask is no new fact for a scan. A re-asked id is new again once it was closed.
+// True when the ask is new or changed. The race counter moves only then: a repeat of the same
+// ask is no new fact for a scan.
 function rememberRequest(state, type, session, id) {
   if (!session || !id) return false;
   const row = requestRow(state, type, session, id);
@@ -621,30 +623,38 @@ function dataRows(value) {
   return Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : [];
 }
 
-// Both request kinds of the whole server in one call each. OpenCode answers these without a
-// session id too; the rows carry their session id themselves. A failing kind makes the round
-// incomplete: it can rediscover asks but it closes nothing, because missing rows are not evidence.
+// The scan asks the server for its sessions once, then each of them for its open requests:
+// OpenCode 2.6.7 answers the bare HTTP endpoints without a session id, but its plugin SDK
+// methods do not, which the live proof of the one-call shape showed. A kind whose calls fail
+// is incomplete evidence: it can rediscover asks but it closes nothing.
 async function listOpenRequests(ctx) {
+  if (!isObj(ctx?.session) || typeof ctx.session.list !== "function") throw new Error("session list unavailable");
+  const page = await ctx.session.list({ limit: SCAN_SESSION_LIMIT });
+  const rows = dataRows(page);
+  const truncated = rows.length >= SCAN_SESSION_LIMIT && Boolean(page?.cursor?.next);
   const open = new Map();
-  const complete = { permission: false, question: false };
-  const kinds = [
-    ["permission", isObj(ctx?.permission) && typeof ctx.permission.list === "function" ? () => ctx.permission.list() : null],
-    ["question", isObj(ctx?.session?.form) && typeof ctx.session.form.list === "function" ? () => ctx.session.form.list() : null],
-  ];
-  for (const [kind, call] of kinds) {
-    if (!call) continue;
-    try {
-      for (const row of dataRows(await call())) {
-        const id = str(row?.id);
-        const session = str(row?.sessionID);
-        if (id && session) open.set(digest(id), { type: kind, session, id });
+  const complete = { permission: !truncated, question: !truncated };
+  const scanSession = async (session) => {
+    for (const [kind, call] of [
+      ["permission", isObj(ctx.permission) && typeof ctx.permission.list === "function" ? () => ctx.permission.list({ sessionID: session }) : null],
+      ["question", isObj(ctx.session.form) && typeof ctx.session.form.list === "function" ? () => ctx.session.form.list({ sessionID: session }) : null],
+    ]) {
+      if (!call) { complete[kind] = false; continue; }
+      try {
+        for (const row of dataRows(await call())) {
+          const id = str(row?.id);
+          if (id) open.set(digest(id), { type: kind, session, id });
+        }
+      } catch {
+        complete[kind] = false;
       }
-      complete[kind] = true;
-    } catch {
-      // incomplete evidence closes nothing
     }
+  };
+  const sessionsToScan = rows.map((row) => str(row?.id)).filter(Boolean);
+  for (let at = 0; at < sessionsToScan.length; at += SCAN_PARALLELISM) {
+    await Promise.all(sessionsToScan.slice(at, at + SCAN_PARALLELISM).map((session) => scanSession(session)));
   }
-  return { open, complete };
+  return { open, complete, sessions: rows, sessionKeys: new Set(sessionsToScan.map(digest)) };
 }
 
 // OpenCode 2.6.7 event names this plugin uses. This list is deliberately exact: names that
@@ -740,39 +750,40 @@ async function setup(ctx) {
   }
 
   // The scan is rare: once when the plugin starts and once each time Busyholm comes back.
-  // Events themselves carry everything that happens while the plugin is alive.
   async function scanOpenRequests() {
     if (closed || scanInFlight || !runtime) return;
     scanInFlight = true;
     scanDue = false;
-    let holdScanForRound = false;
+    let holdForRound = false;
     try {
       for (let attempt = 0; attempt < 3 && !closed; attempt += 1) {
-        // Every ask, answer, form end and session deletion raises the counter. If it moved
-        // while the round was in flight, the result is thrown away whole and tried again.
+        // Every ask, answer, form end and session deletion raises the counter. If it moved while
+        // the round was in flight, the result is thrown away whole and tried again.
         const eventsBefore = runtime.state.requestEvents;
         const waitsBefore = new Map(runtime.state.waits);
         const round = listOpenRequests(ctx);
-        let roundSettled = false;
-        void Promise.resolve(round).then(() => { roundSettled = true; }, () => { roundSettled = true; });
+        let settled = false;
+        void Promise.resolve(round).then(() => { settled = true; }, () => { settled = true; });
         let listed = null;
         try {
           listed = await withTimeout(round, SCAN_ROUND_TIMEOUT_MS);
         } catch {
-          // A round that hangs past its limit applies nothing, and no new scan may start while
-          // its promise is still open, so calls never pile up. The retry waits for the light timer.
-          if (!roundSettled) {
+          // A round that hangs past its limit applies nothing. No new scan starts while its
+          // promise is still open, so calls never pile up; when it settles at last, the light
+          // timer's growing pause owns the retry.
+          if (!settled) {
             void Promise.resolve(round).catch(() => {}).finally(() => {
               scanInFlight = false;
               scanDue = true;
               updateLight();
             });
-            holdScanForRound = true;
+            holdForRound = true;
           }
           break;
         }
         if (closed) return;
         if (runtime.state.requestEvents !== eventsBefore) continue;
+        for (const session of listed.sessions) learnParent(runtime.state, str(session?.id), str(session?.parentID));
         for (const [key, raw] of listed.open) {
           if (runtime.state.closedRequests.has(key)) continue;
           const row = requestRow(runtime.state, raw.type, raw.session, raw.id);
@@ -780,9 +791,10 @@ async function setup(ctx) {
           if (runtime.state.waits.size > SEEN_CAP) runtime.state.waits.delete(runtime.state.waits.keys().next().value);
           post(askWire(row));
         }
-        // A wait that the server no longer lists is over. Asking again for it would hide an
-        // answer; leaving it open would hold an alert forever. Only complete evidence closes.
+        // A wait whose session was scanned and whose kind is complete evidence, but that the
+        // server no longer lists, is over. Everything else stays open: missing rows prove nothing.
         for (const [key, row] of waitsBefore) {
+          if (!row.sid || !listed.sessionKeys.has(row.sid)) continue;
           if (!listed.open.has(key) && listed.complete[row.type] === true) {
             closeRow(runtime.state, key, row);
             closePost(row);
@@ -792,16 +804,14 @@ async function setup(ctx) {
         updateLight();
         return;
       }
-      // Nothing was applied: try again later with the light timer's growing pause.
       if (!closed) {
         scanDue = true;
         updateLight();
       }
     } finally {
-      if (!holdScanForRound) scanInFlight = false;
+      if (!holdForRound) scanInFlight = false;
     }
   }
-
   // Busyholm is back: undelivered closes go first, then the scan's asks.
   function recovered() {
     if (closed) return;

@@ -91,7 +91,7 @@ function emptyScanCtx(options, extra = {}) {
     options,
     location: { directory: `/invented/project/${scanCtxCount}` },
     session: {
-      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
+      async list() { return { data: [], cursor: {} }; },
       form: { async list() { return []; } },
     },
     permission: { async list() { return []; } },
@@ -185,7 +185,7 @@ test("OpenCode 2 setup rediscovers permission and form waits that are already op
     location: { directory: "/invented/project" },
     session: {
       async list() {
-        throw new Error("the scan must not enumerate sessions one by one");
+        return { data: [{ id: SID }], cursor: {} };
       },
       form: {
         async list(input) {
@@ -208,8 +208,8 @@ test("OpenCode 2 setup rediscovers permission and form waits that are already op
   assert.equal(posts[0].body.rid, sha(permissionID));
   assert.equal(posts[1].body.sid, sha(SID));
   assert.equal(posts[1].body.rid, sha(formID));
-  assert.deepEqual(seen.permissionList, [null], "one global permission call, not one per session");
-  assert.deepEqual(seen.formList, [null], "one global form call, not one per session");
+  assert.deepEqual(seen.permissionList, [{ sessionID: SID }], "the scan asks each session the server lists");
+  assert.deepEqual(seen.formList, [{ sessionID: SID }], "the scan asks each session the server lists");
   await cleanup?.();
 });
 
@@ -223,7 +223,7 @@ test("OpenCode 2 an answer without a request id posts as-is and triggers no scan
   const ctx = emptyScanCtx(options, {
     event: { subscribe: () => stream.iterable },
     session: {
-      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
       form: { async list() { return []; } },
     },
     permission: {
@@ -460,7 +460,7 @@ test("OpenCode 2 a hanging scan round times out instead of stopping later scans"
   const ctx = emptyScanCtx(options, {
     event: { subscribe: () => stream.iterable },
     session: {
-      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
       form: { async list() { return []; } },
     },
     permission: {

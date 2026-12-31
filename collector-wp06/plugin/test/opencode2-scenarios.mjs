@@ -641,9 +641,9 @@ function delayedSetupPluginText(ms = 2500) {
 // be timed into the scan window on purpose. The scan logic itself is unchanged.
 function slowScanPluginText(ms = 3000) {
   const source = readFileSync(pluginPath, "utf8");
-  const needle = "const sessionsToScan = rows.map((row) => str(row?.id)).filter(Boolean);";
+  const needle = "async function listOpenRequests(ctx) {\n";
   if (!source.includes(needle)) throw new Error("slow scan patch point not found");
-  return source.replace(needle, `await new Promise((resolve) => setTimeout(resolve, ${ms}));\n  ${needle}`);
+  return source.replace(needle, `async function listOpenRequests(ctx) {\n  await new Promise((resolve) => setTimeout(resolve, ${ms}));\n`);
 }
 
 function readMeterCounts() {

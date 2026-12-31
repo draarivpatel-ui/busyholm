@@ -342,6 +342,50 @@ test("OpenCode 2 a window's own server ends without a signal when the window is 
   }
 });
 
+for (const version of [1, 2]) {
+  test(`OpenCode ${version} names a turn that runs quietly again, not while it asks, and not after its end`, async () => {
+    const { posts, options } = recorder();
+    options.aliveMs = 40;
+    const stream = eventStream();
+    const hooks = version === 1 ? await start(options) : null;
+    const cleanup = version === 2 ? await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } })) : null;
+    const say = async (type, properties) => {
+      if (version === 1) await hooks.event({ event: { type, properties } });
+      else stream.push({ type, data: properties });
+    };
+    const alive = () => posts.filter((p) => p.body.type === "tokens" && p.body.tok === 0);
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    await tick();
+    if (version === 1) await say("session.status", { sessionID: SID, status: { type: "busy" } });
+    else await say("session.execution.started", { sessionID: SID });
+    await pause(200);
+    assert.ok(alive().length >= 2, "a quiet turn is named again");
+    assert.equal(alive()[0].body.sid, sha(SID));
+    await say("permission.asked", { sessionID: SID, id: "per_quiet", action: "proof", resources: ["proof"] });
+    await pause(20);
+    const asked = alive().length;
+    await pause(150);
+    assert.equal(alive().length, asked, "a question is no work");
+    await say("permission.replied", { sessionID: SID, requestID: "per_quiet", reply: "once" });
+    await pause(150);
+    assert.ok(alive().length > asked, "it goes on after the answer");
+    if (version === 1) await say("session.idle", { sessionID: SID });
+    else await say("session.execution.succeeded", { sessionID: SID });
+    await pause(20);
+    const ended = alive().length;
+    await pause(150);
+    assert.equal(alive().length, ended, "nothing after the end");
+    if (version === 2) {
+      await say("session.execution.started", { sessionID: SID });
+      await pause(20);
+      await cleanup();
+      const unloaded = posts.length;
+      await pause(150);
+      assert.equal(posts.length, unloaded, "nothing after the plugin was unloaded");
+    }
+  });
+}
+
 test("OpenCode 2 an end during a scan in flight: nothing is asked or posted after the end", async () => {
   const { posts, options } = recorder();
   options.scanTiming = { roundMs: 60000, retryMinMs: 5, retryMaxMs: 40, orphanMs: 600000 };

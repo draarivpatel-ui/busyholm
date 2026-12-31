@@ -53,6 +53,11 @@ const SCAN_ROUND_TIMEOUT_MS = 10000;
 // runtime file: 5 s at first, doubling up to 60 s. No OpenCode call is ever made by it.
 const LIGHT_MIN_MS = 5000;
 const LIGHT_MAX_MS = 60000;
+// Busyholm takes 90 s without a word for a finished turn. OpenCode says nothing while a tool or the model is quiet,
+// so a running turn is named again every 40 s. After two hours without an event of its own it is not: its end may
+// have been missed.
+const ALIVE_MS = 40000;
+const ALIVE_MAX_MS = 2 * 60 * 60 * 1000;
 // Closes that never reached Busyholm, kept in memory only.
 const CLOSE_CAP = 256;
 // Volume events are not worth a retry; everything else (alerts above all) is retried once.
@@ -421,6 +426,9 @@ function startRuntime(options, onRecovery) {
   };
   const turnMarks = new WeakMap();
   const tasks = new Set();
+  const running = new Map(); // fingerprint of each session in a turn -> { psid, at: its last event }
+  const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
+  let aliveTimer = null;
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
@@ -572,11 +580,44 @@ function startRuntime(options, onRecovery) {
     return runtime !== null;
   }
 
+  function stayAlive() {
+    aliveTimer = null;
+    const now = mono();
+    const waiting = new Set([...state.waits.values()].map((row) => row.sid));
+    for (const [sid, turn] of [...running]) {
+      if (now - turn.at > ALIVE_MAX_MS) running.delete(sid);
+      // A question is no work, and a turn heard of a moment ago needs no second word.
+      else if (runtime && !waiting.has(sid) && now - turn.at >= aliveMs / 2) send({ ...wire("tokens", { sid, psid: turn.psid }), tok: 0 }, false);
+    }
+    watchTurns();
+  }
+
+  // One unref'd timer, and only while a turn runs.
+  function watchTurns() {
+    if (running.size === 0) { clearTimeout(aliveTimer); aliveTimer = null; return; }
+    if (aliveTimer) return;
+    aliveTimer = setTimeout(stayAlive, aliveMs);
+    if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
+  }
+
+  function noteTurn(body) {
+    if (body.type === "session.busy" || running.has(body.sid)) running.set(body.sid, { psid: body.psid, at: mono() });
+    if (body.type === "session.idle" || body.type === "session.error" || body.type === "session.deleted") running.delete(body.sid);
+    if (running.size > SEEN_CAP) running.delete(running.keys().next().value);
+    watchTurns();
+  }
+
+  function stop() {
+    running.clear();
+    watchTurns();
+  }
+
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
   function post(body) {
     try {
       if (!body) return;
       if (typeof body.sid === "string") {
+        noteTurn(body);
         state.sessions.delete(body.sid);
         if (body.type !== "session.deleted") state.sessions.set(body.sid, body.psid);
         if (state.sessions.size > SEEN_CAP) state.sessions.delete(state.sessions.keys().next().value);
@@ -621,7 +662,7 @@ function startRuntime(options, onRecovery) {
   // in the small pending queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state, settle, poke, available };
+  return { post, state, settle, poke, available, stop };
 }
 
 
@@ -943,6 +984,7 @@ async function setup(ctx) {
 
   return async () => {
     closed = true;
+    runtime.stop();
     if (lightTimer) clearTimeout(lightTimer);
     lightTimer = null;
     try { controller?.abort(); } catch { /* already stopped */ }

@@ -790,9 +790,8 @@ async function setup(ctx) {
         try {
           listed = await withTimeout(round, scanTiming.roundMs);
         } catch {
-          // A round that hangs past its limit applies nothing. No new scan starts while its
-          // promise is still open, so calls never pile up; when it settles at last, the light
-          // timer's growing pause owns the retry.
+          // A round that hangs past its limit applies nothing. While its promise is young no new
+          // scan starts, so calls never pile up; past the orphan window one new scan may start.
           if (!settled) {
             scanOrphanedAt = mono();
             void Promise.resolve(round).catch(() => {}).finally(() => {

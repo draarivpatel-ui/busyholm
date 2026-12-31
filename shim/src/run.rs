@@ -12,9 +12,10 @@
 //!
 //! Hook mode never prints, never fails and never outlives `HARD_EXIT`. Status line mode is a
 //! transparent wrapper: the previous command's stdout is copied through byte for byte and its
-//! exit code is returned; only the rate-limit numbers go to the receiver, from a side thread.
+//! exit code is returned; only the rate-limit numbers go to the receiver, from a side thread. With
+//! the opt-in on, one short usage part is added after that untouched output.
 
-use crate::{allowlist, net, origin, runtime};
+use crate::{allowlist, net, origin, runtime, usageline};
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
@@ -79,8 +80,12 @@ fn own_runtime() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.parent()?.join("runtime.json"))
 }
 
+fn runtime_path(args: &Args) -> Option<PathBuf> {
+    args.runtime.clone().or_else(|| own_runtime().filter(|_| cfg!(windows)))
+}
+
 fn send(args: &Args, body: &[u8], agent: &str, origin: &str, start: Instant) {
-    let Some(path) = args.runtime.clone().or_else(|| own_runtime().filter(|_| cfg!(windows))) else { return };
+    let Some(path) = runtime_path(args) else { return };
     let Some(rt) = runtime::load(&path) else { return };
     let _ = net::post(&rt, agent, origin, body, start + NET_BUDGET);
 }
@@ -162,12 +167,12 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-/// Run the previous command with the same stdin and pass its stdout through untouched.
-fn run_previous(command: &str, powershell: bool, input: Vec<u8>) -> i32 {
+/// Run the previous command with the same stdin and return its stdout untouched.
+fn run_previous(command: &str, powershell: bool, input: Vec<u8>) -> (Vec<u8>, i32) {
     let spawned = shells(command, powershell)
         .iter_mut()
         .find_map(|c| c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().ok());
-    let Some(mut child) = spawned else { return 0 };
+    let Some(mut child) = spawned else { return (Vec::new(), 0) };
     if let Some(mut stdin) = child.stdin.take() {
         // Written from a thread so a large input and a large output cannot deadlock.
         thread::spawn(move || {
@@ -179,10 +184,25 @@ fn run_previous(command: &str, powershell: bool, input: Vec<u8>) -> i32 {
         let _ = stdout.read_to_end(&mut out);
     }
     let code = child.wait().map(exit_code).unwrap_or(0);
-    let mut so = std::io::stdout().lock();
-    let _ = so.write_all(&out);
-    let _ = so.flush();
-    code
+    (out, code)
+}
+
+/// Add the usage part at the end of the last line that has text. Every final LF or CRLF after text
+/// stays final. When the output has no text at all, the usage part comes first.
+fn append_usage(out: &mut Vec<u8>, suffix: &[u8]) {
+    let mut insert = out.len();
+    while insert > 0 && matches!(out[insert - 1], b'\r' | b'\n') {
+        insert -= 1;
+    }
+    let space = insert > 0 && !out[insert - 1].is_ascii_whitespace();
+    let mut combined = Vec::with_capacity(out.len() + suffix.len() + if space { 1 } else { 0 });
+    combined.extend_from_slice(&out[..insert]);
+    if space {
+        combined.push(b' ');
+    }
+    combined.extend_from_slice(suffix);
+    combined.extend_from_slice(&out[insert..]);
+    *out = combined;
 }
 
 fn statusline_mode(args: Args, start: Instant) -> i32 {
@@ -206,10 +226,17 @@ fn statusline_mode(args: Args, start: Instant) -> i32 {
         .as_ref()
         .and_then(previous_command)
         .or_else(|| args.prev_cmd.clone().filter(|c| !c.trim().is_empty()));
-    let code = match prev {
+    let usage = runtime_path(&args).and_then(|path| usageline::suffix(&input, &path, usageline::now_ms()));
+    let (mut out, code) = match prev {
         Some(cmd) => run_previous(&cmd, args.powershell, input),
-        None => 0,
+        None => (Vec::new(), 0),
     };
+    if let Some(suffix) = usage {
+        append_usage(&mut out, &suffix);
+    }
+    let mut so = std::io::stdout().lock();
+    let _ = so.write_all(&out);
+    let _ = so.flush();
     // A healthy receiver answers in milliseconds. A slow or hung one must not hold up a status line redraw:
     // wait a short grace for the report, then leave (the process exit ends the side thread).
     let _ = done_rx.recv_timeout(STATUSLINE_GRACE);

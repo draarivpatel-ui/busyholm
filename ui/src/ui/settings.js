@@ -418,6 +418,7 @@ const PARTS = {
 let connect = null; // last good status from the core
 let connectProblem = "";
 const partRows = new Map();
+let usageLineInput = null;
 let previewBusy = false;
 
 function partRow(part) {
@@ -448,6 +449,27 @@ function partRow(part) {
   return r;
 }
 
+function statuslineUsageRow() {
+  const id = "statusline-usage";
+  const input = h("input.switch", { type: "checkbox", role: "switch", id, "data-statusline-usage": "1" });
+  const row = rowShell(id, "Usage in the status line", null, input);
+  input.addEventListener("change", async () => {
+    const next = input.checked;
+    input.disabled = true;
+    clearRowError(row);
+    const r = await core.setStatuslineUsage(next);
+    input.disabled = false;
+    if (r && r.ok) {
+      input.checked = r.enabled;
+    } else {
+      input.checked = !next;
+      setError(row, (r && r.error) || "Busyholm could not save this setting.");
+    }
+  });
+  usageLineInput = input;
+  return row;
+}
+
 function renderConnect() {
   const list = $("hook-list");
   const placeholder = list.querySelector(".hook-wait");
@@ -466,6 +488,7 @@ function renderConnect() {
   }
   if (placeholder || list.querySelector(".field-error")) fill(list);
   const shimOk = connect.shim_available !== false;
+  if (usageLineInput) usageLineInput.checked = connect.statusline_usage === true;
   for (const p of connect.parts) {
     const info = PARTS[p.part];
     if (!info) continue;
@@ -622,6 +645,7 @@ function buildAgents() {
     );
   });
 
+  const usageRow = statuslineUsageRow();
   const again = h("button.btn.quiet", { type: "button", id: "run-setup" }, icon("history"), h("span", { text: "Run setup again" }));
   again.addEventListener("click", () => location.assign("onboarding.html?again=1"));
 
@@ -629,6 +653,7 @@ function buildAgents() {
     h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings, counts and which app the agent runs in ever leave the agent process over loopback." }),
     caption("Connections", "cap-connections"),
     hookList,
+    usageRow,
     h("p.note.warn", { id: "shim-note", hidden: true }, icon("warning"), h("span", { text: "The hook helper is missing from this build." })),
     h("div.actions", null, h("div.actions-error", { id: "disconnect-error" }), disconnectAll),
     caption("Residents", "cap-residents"),

@@ -213,6 +213,19 @@ pub fn bh_connect_status(window: WebviewWindow) -> Result<connect::Status, Strin
 }
 
 #[tauri::command]
+pub fn bh_set_statusline_usage(window: WebviewWindow, enabled: bool) -> Result<bool, String> {
+    allow(&window, &["settings"])?;
+    let app = window.app_handle().clone();
+    let st = state(&app).ok_or("not ready")?;
+    crate::statusline::set_enabled(&st.data_dir, enabled)?;
+    log("statusline_usage", json!({ "enabled": enabled }));
+    if let Ok(s) = st.connector.lock().unwrap().status() {
+        let _ = app.emit("bh:connect-status", &s);
+    }
+    Ok(enabled)
+}
+
+#[tauri::command]
 pub fn bh_connect_preview(window: WebviewWindow, parts: Vec<Part>) -> Result<connect::Preview, String> {
     allow(&window, &["settings"])?;
     let st = state(window.app_handle()).ok_or("not ready")?;

@@ -150,6 +150,7 @@ export const DEMO_CONNECT_STATUS = {
   ],
   any_connected: true,
   shim_available: true,
+  statusline_usage: false,
 };
 
 function dayKey(offsetDays) {

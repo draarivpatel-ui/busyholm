@@ -43,6 +43,28 @@ fn save<T:serde::Serialize>(path:&Path,value:&T,failing:&mut bool)->bool {
     *failing=!ok;ok
 }
 
+
+/// Write the status-line runout handoff when a snapshot and the matching runouts change. At most once
+/// a minute otherwise: the shim treats anything a few minutes old as absent, and this clock field only
+/// proves freshness. A write failure is not a collector failure.
+fn update_usage_runout(data_dir:&Path,outputs:&[CollectorOutput],wall:u64,content:&mut Option<serde_json::Value>,written:&mut u64) {
+    let limits=outputs.iter().find_map(|o|match o {CollectorOutput::Snapshot(s)=>Some(&s.limits),_=>None});
+    let runouts=outputs.iter().find_map(|o|match o {CollectorOutput::Runouts(r)=>Some(r.as_slice()),_=>None});
+    let (Some(limits),Some(runouts))=(limits,runouts) else {return};
+    if !crate::usage_runout::enabled(data_dir) {
+        // The app removes the file when the switch goes off; this takes away one written in that moment.
+        if content.take().is_some() {let _=std::fs::remove_file(data_dir.join(crate::usage_runout::FILE_NAME));}
+        return;
+    }
+    let compare=crate::usage_runout::comparison_value(limits,runouts);
+    if compare.get("claude").and_then(|c|c.as_object()).map_or(true,|m|m.is_empty()) {return;}
+    if content.as_ref()==Some(&compare)&&wall.saturating_sub(*written)<60000 {return;}
+    let value=crate::usage_runout::value(limits,runouts,wall);
+    let _=private_io::atomic_json(&data_dir.join(crate::usage_runout::FILE_NAME),&value);
+    *content=Some(compare);
+    *written=wall;
+}
+
 /// Woken polls are at least this far apart, so a burst of file notices (a busy rollout) cannot poll per line.
 pub const WAKE_MIN_MS:u64=25;
 
@@ -145,6 +167,8 @@ pub fn run_service(
     // A wake that arrived less than WAKE_MIN_MS after the last poll waits for that gap, then polls.
     let mut woken=false;
     let mut flush_on_exit=true;
+    let mut usage_runout_content=None;
+    let mut usage_runout_written=0u64;
     loop {
         let now=clock.monotonic_ms();
         let mut wait=core.next_wake_ms().min(30000u64.saturating_sub(now.saturating_sub(flushed)));
@@ -165,6 +189,7 @@ pub fn run_service(
             Ok(CollectorInput::Shutdown)|Err(std::sync::mpsc::RecvTimeoutError::Disconnected)=>break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>core.tick(),
         };
+        update_usage_runout(&config.data_dir,&outputs,clock.now_ms(),&mut usage_runout_content,&mut usage_runout_written);
         let changed=!outputs.is_empty()||history;
         if let Some(router)=&config.router {
             let since=clock.monotonic_ms().saturating_sub(polled);

@@ -270,6 +270,18 @@ export async function connectStatus() {
   return r.ok ? r.value : { error: r.error };
 }
 
+/** Save the independent Claude status-line usage switch. */
+export async function setStatuslineUsage(enabled) {
+  const r = await call("bh_set_statusline_usage", { enabled: !!enabled });
+  if (r.noCore) {
+    const st = demoStatus || (demoStatus = demoInitialStatus());
+    st.statusline_usage = !!enabled;
+    emitLocal("bh:connect-status", st);
+    return { ok: true, enabled: st.statusline_usage };
+  }
+  return r.ok && typeof r.value === "boolean" ? { ok: true, enabled: r.value } : { ok: false, error: r.error || "Busyholm could not save this setting." };
+}
+
 /** { ok: true, preview } or { ok: false, error }. Writes nothing. */
 export async function connectPreview(parts) {
   const r = await call("bh_connect_preview", { parts });

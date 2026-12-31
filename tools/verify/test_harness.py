@@ -163,6 +163,8 @@ class HarnessAcceptance(unittest.TestCase):
     def test_data_inventory_includes_coverage_and_codex_resumes_and_rejects_unknown(self):
         self.file("data/coverage.json", "{}")
         self.file("data/codex-resumed.json", "[]")
+        self.file("data/usage-runout.json", "{}")
+        self.file("data/statusline-setting.json", "{}")
         self.file("data/codex-resumed.json.corrupt", "invalid")
         self.file("data/bell.wav", "sound")
         self.file("data/.sound-bell-migrated-v1", "sound bell migration 1")

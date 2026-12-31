@@ -96,6 +96,7 @@ export const CONNECT = {
   ],
   any_connected: false,
   shim_available: true,
+  statusline_usage: false,
 };
 
 /** Wait until a page rendered the snapshot with time t (pages set html[data-snapshot-t]). */

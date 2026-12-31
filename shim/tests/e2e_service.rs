@@ -24,6 +24,14 @@ fn shim(agent: &str, runtime: &Path, body: &str) -> std::process::Output {
     child.wait_with_output().unwrap()
 }
 
+fn statusline_shim(runtime: &Path, body: &str) -> std::process::Output {
+    let mut child = Command::new(BIN)
+        .args(["statusline", "--runtime"]).arg(runtime)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
 fn opencode_post(runtime: &Path, body: &str) -> u16 {
     let rt: Value = serde_json::from_str(&std::fs::read_to_string(runtime).unwrap()).unwrap();
     let port = rt["port"].as_u64().unwrap() as u16;
@@ -164,6 +172,66 @@ fn real_shim_to_real_service_routes_claude_and_codex_and_keeps_every_canary_out(
         for c in CANARIES { assert!(!bytes.windows(c.len()).any(|w| w == c.as_bytes()), "{c} in {f:?}"); }
     }
     let _ = CollectorInput::Shutdown; // keep the public input type exercised by this crate's imports
+}
+
+/// The real status-line sample that already feeds the collector also produces the tiny numeric handoff
+/// the real shim reads for its optional line. This is end to end, with no hand-crafted collector state.
+#[test]
+fn a_real_statusline_sample_writes_the_numeric_runout_handoff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let claude_root = base.join("claude");
+    std::fs::create_dir_all(&claude_root).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let setting = data.join("statusline-setting.json");
+    std::fs::write(&setting, br#"{"v":1,"enabled":true}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&setting, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let live = Live::start(&data, Roots { claude: Some(claude_root), codex_sessions: None, opencode: None });
+    let runtime = data.join("runtime.json");
+    let end = Instant::now() + Duration::from_secs(5);
+    while !runtime.exists() && Instant::now() < end { std::thread::sleep(Duration::from_millis(20)); }
+    assert!(runtime.exists(), "the service must publish runtime.json");
+
+    let start = shim("claude", &runtime, r#"{"hook_event_name":"UserPromptSubmit","session_id":"usage-sess-1","prompt":"BHCANARY_prompt","cwd":"/BHCANARY_cwd"}"#);
+    assert_eq!(start.status.code(), Some(0));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let five_reset = now + 7200;
+    let week_reset = now + 4 * 86_400;
+    let body = format!(
+        r#"{{"session_id":"usage-sess-1","rate_limits":{{"five_hour":{{"used_percentage":42,"resets_at":{five_reset}}},"seven_day":{{"used_percentage":18,"resets_at":{week_reset}}}}}}}"#
+    );
+    let out = statusline_shim(&runtime, &body);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("5h 42%") && stdout.contains("week 18%"), "the same invocation shows its own numbers: {stdout:?}");
+
+    let handoff = data.join("usage-runout.json");
+    let end = Instant::now() + Duration::from_secs(5);
+    let mut v = Value::Null;
+    while Instant::now() < end {
+        if let Ok(text) = std::fs::read_to_string(&handoff) {
+            if let Ok(read) = serde_json::from_str::<Value>(&text) {
+                v = read;
+                if v["claude"]["five_hour"]["used_pct"].is_number() { break; }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(v["claude"]["five_hour"]["used_pct"].is_number(), "the collector must write the Claude window: {v:?}");
+    assert_eq!(v["v"], 1);
+    assert_eq!(v["claude"]["five_hour"]["used_pct"], 42.0);
+    assert_eq!(v["claude"]["five_hour"]["resets_at"], five_reset * 1000);
+    assert_eq!(v["claude"]["seven_day"]["used_pct"], 18.0);
+    assert_eq!(v["claude"]["seven_day"]["resets_at"], week_reset * 1000);
+    let text = serde_json::to_string(&v).unwrap();
+    for c in CANARIES { assert!(!text.contains(c), "{c} in the handoff"); }
+    let mut seen = Vec::new();
+    seen.extend(live.stop());
 }
 
 fn coverage_of(seen: &[Value], tool: &str) -> Option<(String, Value, String)> {

@@ -141,6 +141,12 @@ later, unrelated tool results go on as activity. For Claude Code the transcript'
 registry's waiting to busy heals it as well (with a transcript both heal, also for a subagent); only when neither is
 there does the alert stay until the turn ends. No redesign: the alert errs on the side of telling you.
 
+# Status-line runout handoff (2026-12-31)
+
+`usage-runout.json` in the data folder is a small internal handoff for the optional Claude Code status-line usage text. It is written only from the collector's already validated snapshot limits and runout answers, with numbers, timestamps and one stale flag only. It never carries paths, prompts, cost, account ids, session ids or text. When more than one Claude account or data root has the same window, that window is left out because the status-line invocation cannot tell them apart.
+
+The file is not a contract and not an input to the state machine. The shim treats it as absent when it is malformed, older than five minutes, or more than half a minute in the future after a clock change, and uses it only when its percentage and reset time match the JSON of the current invocation. WP-14's data folder inventory and Delete everything include it.
+
 # Known limits
 
 - Codex: calls of one step are assumed to start within 2 s of each other (`WENT_ON_MS`). A call that starts more

@@ -620,7 +620,10 @@ function startRuntime(options, onRecovery) {
 
 
 function dataRows(value) {
-  return Array.isArray(value) ? value : Array.isArray(value?.data) ? value.data : [];
+  // A list answer that is not the list shape (HTML, null, an object without data) is no evidence at all.
+  if (Array.isArray(value)) return value;
+  if (Array.isArray(value?.data)) return value.data;
+  return null;
 }
 
 // The scan asks the server for its sessions once, then each of them for its open requests:
@@ -631,6 +634,7 @@ async function listOpenRequests(ctx) {
   if (!isObj(ctx?.session) || typeof ctx.session.list !== "function") throw new Error("session list unavailable");
   const page = await ctx.session.list({ limit: SCAN_SESSION_LIMIT });
   const rows = dataRows(page);
+  if (!rows) throw new Error("session list answer malformed");
   const truncated = rows.length >= SCAN_SESSION_LIMIT && Boolean(page?.cursor?.next);
   const open = new Map();
   const complete = { permission: !truncated, question: !truncated };
@@ -641,7 +645,9 @@ async function listOpenRequests(ctx) {
     ]) {
       if (!call) { complete[kind] = false; continue; }
       try {
-        for (const row of dataRows(await call())) {
+        const rows = dataRows(await call());
+        if (!rows) { complete[kind] = false; continue; }
+        for (const row of rows) {
           const id = str(row?.id);
           if (id) open.set(digest(id), { type: kind, session, id });
         }
@@ -706,6 +712,16 @@ async function server(_input, options) {
 async function setup(ctx) {
   let closed = false, runtime = null, scanInFlight = false, scanDue = false;
   let lightTimer = null, lightFailures = 0;
+  let scanFailures = 0, scanRetryAt = 0, scanGeneration = 0, scanOrphanedAt = 0;
+  // A scan that fails or keeps losing its race waits longer each time: 5 s doubling to
+  // 5 minutes, back to 5 s after one good scan. One object so a test can compress it.
+  const scanTiming = { roundMs: SCAN_ROUND_TIMEOUT_MS, retryMinMs: 5000, retryMaxMs: 300000, orphanMs: 600000, ...(isObj(ctx?.options?.scanTiming) ? ctx.options.scanTiming : {}) };
+  function scanFailed() {
+    scanFailures += 1;
+    scanRetryAt = mono() + Math.min(scanTiming.retryMaxMs, scanTiming.retryMinMs * 2 ** (scanFailures - 1));
+    scanDue = true;
+    updateLight();
+  }
   const registrations = [];
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const hex64 = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
@@ -743,16 +759,22 @@ async function setup(ctx) {
         lightFailures += 1;
         runtime.poke();
       }
-      if (scanDue) void scanOpenRequests();
+      if (scanDue && mono() >= scanRetryAt) void scanOpenRequests();
       updateLight();
-    }, Math.min(LIGHT_MAX_MS, LIGHT_MIN_MS * 2 ** Math.min(lightFailures, 4)));
+    }, scanDue && runtime.available()
+      ? Math.max(0, scanRetryAt - mono(), scanInFlight && scanOrphanedAt ? scanOrphanedAt + scanTiming.orphanMs - mono() : 0)
+      : Math.min(LIGHT_MAX_MS, LIGHT_MIN_MS * 2 ** Math.min(lightFailures, 4)));
     if (typeof lightTimer?.unref === "function") lightTimer.unref();
   }
 
   // The scan is rare: once when the plugin starts and once each time Busyholm comes back.
   async function scanOpenRequests() {
-    if (closed || scanInFlight || !runtime) return;
+    if (closed || !runtime) return;
+    // A round that never settles is given up as lost after 10 minutes; one new scan may start then, never two at once.
+    if (scanInFlight && (!scanOrphanedAt || mono() - scanOrphanedAt < scanTiming.orphanMs)) return;
     scanInFlight = true;
+    scanOrphanedAt = 0;
+    const generation = (scanGeneration += 1);
     scanDue = false;
     let holdForRound = false;
     try {
@@ -766,15 +788,17 @@ async function setup(ctx) {
         void Promise.resolve(round).then(() => { settled = true; }, () => { settled = true; });
         let listed = null;
         try {
-          listed = await withTimeout(round, SCAN_ROUND_TIMEOUT_MS);
+          listed = await withTimeout(round, scanTiming.roundMs);
         } catch {
           // A round that hangs past its limit applies nothing. No new scan starts while its
           // promise is still open, so calls never pile up; when it settles at last, the light
           // timer's growing pause owns the retry.
           if (!settled) {
+            scanOrphanedAt = mono();
             void Promise.resolve(round).catch(() => {}).finally(() => {
+              if (generation !== scanGeneration) return;
               scanInFlight = false;
-              scanDue = true;
+              scanOrphanedAt = 0;
               updateLight();
             });
             holdForRound = true;
@@ -800,14 +824,13 @@ async function setup(ctx) {
             closePost(row);
           }
         }
+        if (listed.complete.permission !== true && listed.complete.question !== true) { scanFailed(); return; }
         lightFailures = 0;
+        scanFailures = 0;
         updateLight();
         return;
       }
-      if (!closed) {
-        scanDue = true;
-        updateLight();
-      }
+      if (!closed) scanFailed();
     } finally {
       if (!holdForRound) scanInFlight = false;
     }

@@ -71,20 +71,27 @@ fn an_idless_opencode_reply_closes_the_only_open_request() {
     assert_eq!(run.state(), AgentState::Working);
 }
 
+// An answer without a request id cannot say which request it closed, but it did close one:
+// the session keeps waiting on the other, and the next such answer ends the wait.
 #[test]
-fn an_idless_opencode_reply_closes_none_when_two_requests_are_open() {
+fn two_idless_opencode_replies_close_two_open_requests_one_at_a_time() {
     let mut run = Run::new();
     run.post("permission.asked", Some("a"));
-    let first = run.core.snapshot().agents[0].request_id.clone();
     run.post("permission.asked", Some("b"));
-    let second = run.core.snapshot().agents[0].request_id.clone();
     run.post("permission.replied", None);
     assert_eq!(run.state(), AgentState::NeedsYou);
-    assert_eq!(run.core.snapshot().agents[0].request_id, second);
-    run.post("permission.replied", Some("b"));
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::Working);
+}
+
+#[test]
+fn two_idless_opencode_replies_close_mixed_kinds_one_at_a_time() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    run.post("question.asked", Some("b"));
+    run.post("question.replied", None);
     assert_eq!(run.state(), AgentState::NeedsYou);
-    assert_eq!(run.core.snapshot().agents[0].request_id, first);
-    run.post("permission.replied", Some("a"));
+    run.post("permission.replied", None);
     assert_eq!(run.state(), AgentState::Working);
 }
 

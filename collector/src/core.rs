@@ -588,20 +588,18 @@ impl Collector {
         let answering=i.view.state==S::NeedsYou&&matches!(e.kind,E::Answered|E::ToolEnd|E::TurnStart);
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
-        // without an id still close it. An old OpenCode plugin cannot name its request: that answer is enough
-        // only when the collector knows exactly one open request in the session (the visible one and no queued one).
-        let idless_opencode_plugin_answer=e.request_id.is_none()&&e.kind==E::Answered&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin;
-        let unkeyed_matches=e.request_id.is_none()&&e.kind!=E::ToolEnd&&(!idless_opencode_plugin_answer||i.opencode_pending.is_empty());
-        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||unkeyed_matches;
+        // without an id still close it. A plugin answer that cannot name its request still takes one open
+        // request off the session: the agent keeps waiting while another stays open, and the last answer ends the wait.
+        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
                 i.opencode_pending.retain(|(other,_)|other!=id);
-                if matched_request {
-                    if let Some((request,reason))=i.opencode_pending.pop() {
-                        // It already rang when it opened. Keep the agent waiting silently.
-                        i.view.request_id=Some(request);i.view.reason=Some(reason);
-                        self.dirty=true;return Ok(self.emit(moments));
-                    }
+            }
+            if matched_request {
+                if let Some((request,reason))=i.opencode_pending.pop() {
+                    // It already rang when it opened. Keep the agent waiting silently.
+                    i.view.request_id=Some(request);i.view.reason=Some(reason);
+                    self.dirty=true;return Ok(self.emit(moments));
                 }
             }
         }

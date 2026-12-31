@@ -101,6 +101,29 @@ fn a_tool_that_needed_no_permission_does_not_answer_for_the_one_that_does() {
     }
 }
 
+/// The transcript of a short helper is read only after the helper has ended. What it tells then must not fill the memory
+/// for open requests, or the request of somebody else is forgotten and the end of a parallel tool closes it.
+#[test]
+fn the_late_transcripts_of_many_short_helpers_leave_an_open_request_alone() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "Bash", "asks");
+    run.tool("PreToolUse", "Read", "parallel");
+    assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+    let helpers = run.scratch.path().join("projects/p/synthetic-session/subagents");
+    std::fs::create_dir_all(&helpers).unwrap();
+    for n in 0..300 {
+        run.hook("SubagentStart", json!({"agent_id":format!("h{n}")}));
+        run.hook("SubagentStop", json!({"agent_id":format!("h{n}")}));
+        let result = json!({"type":"user","sessionId":"synthetic-session","isSidechain":true,
+            "message":{"content":[{"type":"tool_result","tool_use_id":format!("t{n}"),"content":"synthetic"}]}});
+        std::fs::write(helpers.join(format!("agent-h{n}.jsonl")), result.to_string() + "\n").unwrap();
+    }
+    run.clock.advance(6_000);
+    run.poll();
+    assert_eq!(run.tool("PostToolUse", "Read", "parallel"), AgentState::NeedsYou, "only the parallel tool ended");
+    assert_eq!(run.tool("PostToolUse", "Bash", "asks"), AgentState::Working);
+}
+
 #[test]
 fn a_question_and_a_permission_request_both_have_to_be_answered() {
     let mut run = Run::new();

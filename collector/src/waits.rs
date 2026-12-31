@@ -106,6 +106,9 @@ impl Waits {
                         while self.answered_ids.len()>64 {self.answered_ids.remove(0);}
                     }
                 }
+                // The log also brings the last results of a helper that has ended. They must not fill the memory with
+                // agents that are gone: when it is full, the open requests of everybody are forgotten.
+                if !hook&&!self.agents.contains_key(&e.instance) {return;}
                 let went_on_ms=self.went_on_ms;
                 let agent=self.agent(&e.instance);
                 if e.kind==E::Answered&&e.request_id.is_none()&&name.is_none() {

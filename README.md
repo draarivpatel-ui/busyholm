@@ -21,7 +21,7 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds. When recent uninterrupted use clearly reaches a limit before its reset, the usage row gives an approximate time.
 - **Ambient mode.** A fullscreen diorama view you open from the tray or with a shortcut.
 - **Papercut art, drawn in code.** There are no third-party art assets. The one bundled font, Fraunces, is under the SIL Open Font License.
-- **Private by construction.** Busyholm reads the agents' activity to count events and states. It never keeps, shows or sends prompts, replies, code, file paths or credentials. There are no outbound network connections and no telemetry; the only listener is on loopback. The repository includes canary tests and an offline verification harness that enforce this (see "Privacy" below).
+- **Private by construction.** Busyholm reads the agents' activity to count events and states. It never keeps, shows or sends prompts, replies, code, file paths or credentials. For OpenCode restart recovery, its plugin may keep one-way fingerprints of session and request ids, with the OpenCode server process id, in OpenCode's own storage until the wait closes or the server restart is known. There are no outbound network connections and no telemetry; the only listener is on loopback. The repository includes canary tests and an offline verification harness that enforce this (see "Privacy" below).
 
 ## Status
 

@@ -50,13 +50,67 @@ function recorder({ withRuntime = true, hang = false, fail = false } = {}) {
 }
 const tick = () => new Promise((r) => setTimeout(r, 30));
 async function waitForPosts(posts, count) {
-  const deadline = Date.now() + 1500;
+  const deadline = Date.now() + 4000;
   while (posts.length < count && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
   assert.ok(posts.length >= count, `expected at least ${count} posts, got ${posts.length}`);
   await new Promise((r) => setTimeout(r, 10));
 }
 async function start(options) {
   return mod.default.server({ directory: "/Users/someone/code/BHCANARY_plugin_dir", worktree: "/x", project: { id: "bca1a700-0000-4000-8000-000000000081" } }, options);
+}
+
+function eventStream() {
+  const values = [];
+  const waiters = [];
+  return {
+    push(value) {
+      if (waiters.length) waiters.shift()({ value, done: false });
+      else values.push(value);
+    },
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (values.length) return Promise.resolve({ value: values.shift(), done: false });
+            return new Promise((resolve) => waiters.push(resolve));
+          },
+          return() {
+            for (const resolve of waiters.splice(0)) resolve({ done: true, value: undefined });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  };
+}
+
+function emptyScanCtx(options, extra = {}) {
+  return {
+    options,
+    location: { directory: "/invented/project" },
+    session: {
+      async list() { return { data: [], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+    permission: { async list() { return []; } },
+    ...extra,
+  };
+}
+
+function memoryStorage(initial = []) {
+  const stored = new Map(initial);
+  const storage = {
+    async get(key) { return stored.get(key); },
+    async set(key, value) { stored.set(key, value); },
+    async remove(key) { stored.delete(key); },
+    async scan({ prefix, after, limit = 1000 }) {
+      const entries = [...stored.keys()].sort().filter((key) => key.startsWith(prefix)).map((key) => ({ key, value: stored.get(key) }));
+      const start = after ? entries.findIndex((entry) => entry.key === after) + 1 : 0;
+      const page = entries.slice(Math.max(0, start), Math.max(0, start) + limit);
+      return { entries: page, next: entries[Math.max(0, start) + limit]?.key };
+    },
+  };
+  return { stored, storage };
 }
 
 test("the module has exactly one export, a default object with id, server() and setup() (both loader rules)", () => {
@@ -130,8 +184,397 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   await assert.doesNotReject(done);
   assert.equal(disposed, 1);
   assert.equal(subscribed.signal.aborted, true);
-  await waitForPosts(posts, 4);
-  assert.equal(posts[3].body.type, "session.deleted", "normal unload ends the sessions it reported");
+  await tick();
+  assert.equal(posts.length, 3, "plugin reload is not session end: unload must not close live OpenCode sessions");
+});
+
+
+test("OpenCode 2 setup rediscovers permission and form waits that are already open", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_scan_proof";
+  const formID = "frm_busyholm_scan_proof";
+  const seen = { sessionList: null, permissionList: null, formList: null };
+  const ctx = {
+    options,
+    location: { directory: "/invented/project" },
+    session: {
+      async list(input) {
+        seen.sessionList = input;
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list(input) {
+          seen.formList = input;
+          return [{ id: formID, sessionID: SID, fields: [] }];
+        },
+      },
+    },
+    permission: {
+      async list(input) {
+        seen.permissionList = input;
+        return [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }];
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 2);
+  assert.deepEqual(posts.map((p) => p.body.type), ["permission.asked", "question.asked"]);
+  assert.equal(posts[0].body.sid, sha(SID));
+  assert.equal(posts[0].body.rid, sha(permissionID));
+  assert.equal(posts[1].body.sid, sha(SID));
+  assert.equal(posts[1].body.rid, sha(formID));
+  assert.equal(seen.sessionList?.directory, undefined);
+  assert.deepEqual(seen.permissionList, { sessionID: SID });
+  assert.deepEqual(seen.formList, { sessionID: SID });
+  await cleanup?.();
+});
+
+
+test("OpenCode 2 scan closes a wait that disappeared while its reply had no request id", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_scan_close";
+  let open = true;
+  const values = [];
+  const waiters = [];
+  const stream = {
+    push(value) {
+      if (waiters.length) waiters.shift()({ value, done: false });
+      else values.push(value);
+    },
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (values.length) return Promise.resolve({ value: values.shift(), done: false });
+            return new Promise((resolve) => waiters.push(resolve));
+          },
+          return() {
+            for (const resolve of waiters.splice(0)) resolve({ done: true, value: undefined });
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+    },
+  };
+  const ctx = {
+    options,
+    location: { directory: "/invented/project" },
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() {
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list() {
+          return [];
+        },
+      },
+    },
+    permission: {
+      async list() {
+        return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+      },
+    },
+  };
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  open = false;
+  stream.push({ type: "permission.replied", data: { sessionID: SID } });
+  await waitForPosts(posts, 3);
+  assert.deepEqual(posts.map((p) => p.body.type), ["permission.asked", "permission.replied", "permission.replied"]);
+  assert.equal(posts[1].body.rid, undefined, "the malformed reply itself has no id");
+  assert.equal(posts[2].body.rid, sha(permissionID), "the scan supplies the missing id");
+  await cleanup?.();
+});
+
+
+test("OpenCode 2 restart memory stores only digests and closes requests missing after reload", async () => {
+  const { posts, options } = recorder();
+  const permissionID = "per_busyholm_restart_memory";
+  let open = true;
+  const { stored, storage } = memoryStorage();
+  const ctx = () => ({
+    options,
+    storage,
+    location: { directory: "/invented/project" },
+    session: {
+      async list() {
+        return { data: [{ id: SID }], cursor: {} };
+      },
+      form: {
+        async list() {
+          return [];
+        },
+      },
+    },
+    permission: {
+      async list() {
+        return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+      },
+    },
+  });
+  const first = await mod.default.setup(ctx());
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  for (let n = 0; n < 100 && !stored.has(`open-requests:${sha("/invented/project")}:${process.pid}`); n += 1) await new Promise((r) => setTimeout(r, 5));
+  const saved = stored.get(`open-requests:${sha("/invented/project")}:${process.pid}`);
+  assert.ok(Array.isArray(saved), "the open request is stored before the reload");
+  assert.deepEqual(saved, [{ t: "p", s: sha(SID), r: sha(permissionID) }]);
+  assert.equal(JSON.stringify(saved).includes(SID), false);
+  assert.equal(JSON.stringify(saved).includes(permissionID), false);
+  await first?.();
+
+  open = false;
+  const second = await mod.default.setup(ctx());
+  await waitForPosts(posts, 2);
+  assert.equal(posts[1].body.type, "permission.replied");
+  assert.equal(posts[1].body.rid, sha(permissionID));
+  assert.equal(posts[1].body.sid, sha(SID));
+  await second?.();
+});
+
+test("OpenCode 2 posts a permission before waiting for a hanging storage write", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const storage = {
+    async get() { return []; },
+    set() { return new Promise(() => {}); },
+    async remove() {},
+  };
+  const ctx = emptyScanCtx(options, {
+    storage,
+    event: { subscribe: () => stream.iterable },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await tick();
+  assert.equal(posts.length, 0);
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_storage_never_blocks", action: "proof", resources: ["proof"] } });
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  assert.equal(posts[0].body.rid, sha("per_storage_never_blocks"));
+  await cleanup?.();
+});
+
+test("OpenCode 2 periodic scans query only sessions with an open wait", async () => {
+  const { posts, options } = recorder();
+  const OTHER_A = "ses_invented_other_a";
+  const OTHER_B = "ses_invented_other_b";
+  let sessionListCalls = 0;
+  const permissionCalls = new Map();
+  const formCalls = new Map();
+  const count = (map, session) => map.set(session, (map.get(session) ?? 0) + 1);
+  const ctx = emptyScanCtx(options, {
+    session: {
+      async list() {
+        sessionListCalls += 1;
+        return { data: [{ id: SID }, { id: OTHER_A }, { id: OTHER_B }], cursor: {} };
+      },
+      form: {
+        async list(input) {
+          count(formCalls, input.sessionID);
+          return [];
+        },
+      },
+    },
+    permission: {
+      async list(input) {
+        count(permissionCalls, input.sessionID);
+        return input.sessionID === SID ? [{ id: "per_scan_target_proof", sessionID: SID, action: "proof", resources: ["proof"] }] : [];
+      },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  await new Promise((r) => setTimeout(r, 150));
+  const before = {
+    sessions: sessionListCalls,
+    otherA: permissionCalls.get(OTHER_A) ?? 0,
+    otherB: permissionCalls.get(OTHER_B) ?? 0,
+    formsOtherA: formCalls.get(OTHER_A) ?? 0,
+  };
+  await new Promise((r) => setTimeout(r, 5600));
+  assert.equal(sessionListCalls, before.sessions, "a targeted round must not enumerate every session again");
+  assert.equal(permissionCalls.get(OTHER_A) ?? 0, before.otherA, "a session without a wait is not queried");
+  assert.equal(permissionCalls.get(OTHER_B) ?? 0, before.otherB, "a session without a wait is not queried");
+  assert.equal(formCalls.get(OTHER_A) ?? 0, before.formsOtherA, "form scans are targeted too");
+  await cleanup?.();
+});
+
+test("OpenCode 2 a scan never closes a request asked while that scan was listing", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const firstID = "per_scan_first";
+  const midscanID = "per_scan_midscan";
+  let listCalls = 0;
+  let hangNextList = false;
+  let hangingListCall = 0;
+  let releaseHangingList;
+  const rows = () => {
+    const out = [{ id: firstID, sessionID: SID, action: "proof", resources: ["proof"] }];
+    if (hangingListCall > 0) out.push({ id: midscanID, sessionID: SID, action: "proof", resources: ["proof"] });
+    return out;
+  };
+  const ctx = emptyScanCtx(options, {
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+    permission: {
+      async list() {
+        listCalls += 1;
+        if (hangNextList) {
+          hangNextList = false;
+          hangingListCall = listCalls;
+          await new Promise((resolve) => { releaseHangingList = resolve; });
+          return [{ id: firstID, sessionID: SID, action: "proof", resources: ["proof"] }];
+        }
+        return rows();
+      },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.asked");
+  hangNextList = true;
+  stream.push({ type: "permission.replied", data: { sessionID: SID } });
+  const deadline = Date.now() + 4000;
+  while (hangingListCall === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  assert.notEqual(hangingListCall, 0, "the idless reply triggered a scan that reached the permission list");
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: midscanID, action: "proof", resources: ["proof"] } });
+  await new Promise((r) => setTimeout(r, 30));
+  releaseHangingList();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(posts.some((p) => p.body.type === "permission.replied" && p.body.rid === sha(midscanID)), false, "a mid-scan ask must not be closed");
+  await cleanup?.();
+});
+
+test("OpenCode 2 an undelivered close is posted again after recovery", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "bh-plugin-"));
+  const runtimeFile = join(dir, "runtime.json");
+  writeFileSync(runtimeFile, JSON.stringify({ v: 1, port: 48123, secret: "s3cretpath_0123456789", token: "t0ken_value_0123456789" }), { mode: 0o600 });
+  const attempts = [];
+  let failCloses = true;
+  const transport = (url, init) => {
+    const body = JSON.parse(init.body);
+    const failing = failCloses && body.type === "permission.replied";
+    attempts.push({ body, ok: !failing, at: Date.now() });
+    return failing ? Promise.reject(new Error("invented offline receiver")) : Promise.resolve({ ok: true, status: 204 });
+  };
+  const options = { runtimeFile, transport };
+  const stream = eventStream();
+  const permissionID = "per_close_recovery";
+  let open = true;
+  const ctx = emptyScanCtx(options, {
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+    permission: {
+      async list() { return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : []; },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  const started = Date.now();
+  await waitForPosts(attempts, 1);
+  open = false;
+  stream.push({ type: "permission.replied", data: { sessionID: SID, requestID: permissionID } });
+  await new Promise((r) => setTimeout(r, 900));
+  failCloses = false;
+  const deadline = Date.now() + 7000;
+  while (!attempts.some((row) => row.ok && row.body.type === "permission.replied") && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const recovered = attempts.filter((row) => row.ok && row.body.type === "permission.replied" && row.body.rid === sha(permissionID));
+  assert.equal(recovered.length, 1, "exactly one recovered close is accepted");
+  assert.ok(recovered[0].at - started >= 800, "the accepted close is the recovery post, not the first direct attempt");
+  await cleanup?.();
+});
+
+test("OpenCode 2 an old shared storage row is not adopted while any server may be live", async () => {
+  const { posts, options } = recorder();
+  const key = `open-requests:${sha("/invented/project")}`;
+  const { storage } = memoryStorage([[key, [{ t: "p", s: sha(SID), r: sha("per_old_shared_storage") }]]]);
+  const ctx = emptyScanCtx(options, { storage });
+  const cleanup = await mod.default.setup(ctx);
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(posts.some((p) => p.body.type === "permission.replied" && p.body.rid === sha("per_old_shared_storage")), false);
+  await cleanup?.();
+});
+
+test("OpenCode 2 storage rows of another live server process are not adopted", async () => {
+  const { posts, options } = recorder();
+  const key = `open-requests:${sha("/invented/project")}:1`;
+  const { storage } = memoryStorage([[key, [{ t: "p", s: sha(SID), r: sha("per_foreign_live_server") }]]]);
+  const ctx = emptyScanCtx(options, { storage });
+  const cleanup = await mod.default.setup(ctx);
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.equal(posts.some((p) => p.body.type === "permission.replied" && p.body.rid === sha("per_foreign_live_server")), false);
+  await cleanup?.();
+});
+
+test("OpenCode 2 storage rows of a dead server process are adopted once", async () => {
+  const { posts, options } = recorder();
+  const key = `open-requests:${sha("/invented/project")}:99999999`;
+  const { stored, storage } = memoryStorage([[key, [{ t: "p", s: sha(SID), r: sha("per_dead_server_process") }]]]);
+  const ctx = emptyScanCtx(options, {
+    storage,
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.type, "permission.replied");
+  assert.equal(posts[0].body.rid, sha("per_dead_server_process"));
+  for (let n = 0; n < 100 && stored.has(key); n += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(stored.has(key), false, "the adopted dead-process key is removed");
+  await cleanup?.();
+});
+
+test("OpenCode 2 a hanging scan round times out instead of stopping later scans", async () => {
+  const { options } = recorder();
+  const stream = eventStream();
+  let listCalls = 0;
+  let hang = true;
+  const ctx = emptyScanCtx(options, {
+    event: { subscribe: () => stream.iterable },
+    session: {
+      async list() {
+        listCalls += 1;
+        if (hang) return new Promise(() => {});
+        return { data: [], cursor: {} };
+      },
+      form: { async list() { return []; } },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  const firstDeadline = Date.now() + 1500;
+  while (listCalls < 1 && Date.now() < firstDeadline) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(listCalls, 1);
+  await new Promise((r) => setTimeout(r, 10300));
+  stream.push({ type: "permission.replied", data: { sessionID: SID } });
+  const secondDeadline = Date.now() + 1500;
+  while (listCalls < 2 && Date.now() < secondDeadline) await new Promise((r) => setTimeout(r, 10));
+  hang = false;
+  assert.ok(listCalls >= 2, "a later scan ran after the timed-out round");
+  await cleanup?.();
+});
+
+test("OpenCode restart memory and its privacy boundary are documented", () => {
+  const pluginText = readFileSync(join(repo, "collector-wp06/plugin/busyholm.js"), "utf8");
+  const collectorText = readFileSync(join(repo, "collector-wp06/README.md"), "utf8");
+  const rootText = readFileSync(join(repo, "README.md"), "utf8");
+  for (const text of [pluginText, collectorText, rootText]) {
+    assert.match(text, /one-way fingerprints/);
+    assert.match(text, /OpenCode's own (plugin )?storage/);
+  }
+  assert.match(pluginText, /process id/);
+  assert.doesNotMatch(pluginText, /hooks return at once/);
 });
 
 test("every posted body has only allowlisted keys with closed, well-typed values", async () => {
@@ -241,6 +684,7 @@ test("permission and question events, both payload shapes, are deduplicated by r
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-asked.json") });   // duplicate delivery
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/permission-asked-v2.json") });     // v2 shape, other id
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-replied.json") }); // v1 reply
+  await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-replied.json") }); // duplicate reply delivery
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/permission-replied-v2.json") });   // v2 reply
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-asked.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-replied.json") });

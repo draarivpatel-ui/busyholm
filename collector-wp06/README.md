@@ -33,7 +33,7 @@ Installing the OpenCode plugin is one file copy: `plugin/busyholm.js` to `~/.con
 
 `type` is one of `session.created`, `session.deleted`, `session.busy`, `session.idle`, `session.error`, `permission.asked`, `permission.replied`, `question.asked`, `question.replied`, `tool.after`, `tokens`. `sid`, `psid`, `rid` are SHA-256 hex of the session, parent session and request ids: the raw ids never leave OpenCode. `activity` and `error` are classes derived from a tool or error NAME. `tok` is a count. `et` is the machine clock in ms. The mapper refuses any other key, a raw id, a body over 4 KiB, or a key that does not belong to the type.
 
-What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` on every later event once their parent was seen (`session.created`; `session.updated` too in OpenCode 1).
+What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` on every later event once their parent was seen (`session.created`; `session.updated` too in OpenCode 1). While a permission or question is open, the plugin may keep one-way fingerprints of the session and request ids, with the OpenCode server process id, in OpenCode's own storage so a server restart can be told from a plugin reload; raw ids, paths, prompts and answers are not stored.
 
 ## How the OpenCode poll stays out of the big tables
 
@@ -51,6 +51,6 @@ What the plugin never reads into the posted object: prompts, replies, tool argum
 ## Tests
 
 - `cargo test -p busyholm-collector-wp06` (Rust, includes a real-process timing test that takes about 10 s and a Node end-to-end test through the real receiver; skips Node tests if `node` is missing).
-- `npm run test:wp06` (plugin simulated run, 27 tests; also passes under `bun test`, OpenCode's runtime).
+- `npm run test:wp06` (plugin simulated run; also passes under `bun test`, OpenCode's runtime).
 - `node collector-wp06/plugin/test/opencode2-live.mjs --mode capture --plugin collector-wp06/plugin/busyholm.js --opencode /path/to/opencode` is the disposable-environment live proof harness; it needs an OpenCode 2.6.7 binary and writes its evidence under `--out`.
 - Optional smoke runs against real data, printing only counts and timings: `BUSYHOLM_REAL_OPENCODE_DB=... cargo test -p busyholm-collector-wp06 -- --ignored real_database`, `BUSYHOLM_REAL_AGY_ROOT=... ... real_agy`.

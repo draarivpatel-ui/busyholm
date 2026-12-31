@@ -309,6 +309,39 @@ test("OpenCode 2 tells Busyholm that its sessions are over when it ends, also af
   }
 });
 
+test("OpenCode 2 a window's own server ends without a signal when the window is gone, and its sessions are over too", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const stdin = Object.getOwnPropertyDescriptor(process, "stdin");
+  const pipe = { readableEnded: false, destroyed: false };
+  Object.defineProperty(process, "stdin", { value: pipe, configurable: true, enumerable: true });
+  try {
+    const ctx = () => emptyScanCtx(options, { location: { directory: "/invented/window" }, event: { subscribe: () => stream.iterable } });
+    const first = await mod.default.setup(ctx());
+    await tick();
+    stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_window_one", action: "proof", resources: ["proof"] } });
+    stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_window_two", action: "proof", resources: ["proof"] } });
+    await waitForPosts(posts, 2);
+    process.argv.push("--stdio");
+    await first();
+    assert.equal(posts.length, 2, "a reload while the window is there ends no session");
+    const second = await mod.default.setup(ctx());
+    await tick();
+    pipe.readableEnded = true;
+    process.argv.pop();
+    await second();
+    assert.equal(posts.length, 2, "the input of any other server says nothing about its end");
+    process.argv.push("--stdio");
+    const third = await mod.default.setup(ctx());
+    await tick();
+    await third();
+    assert.deepEqual(posts.slice(2).map((p) => [p.body.type, p.body.sid]), [["session.deleted", sha(SID)]]);
+  } finally {
+    if (process.argv.at(-1) === "--stdio") process.argv.pop();
+    Object.defineProperty(process, "stdin", stdin);
+  }
+});
+
 test("OpenCode 2 an end during a scan in flight: nothing is asked or posted after the end", async () => {
   const { posts, options } = recorder();
   options.scanTiming = { roundMs: 60000, retryMinMs: 5, retryMaxMs: 40, orphanMs: 600000 };

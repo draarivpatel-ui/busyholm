@@ -713,7 +713,18 @@ async function server(_input, options) {
   };
 }
 
-// OpenCode cleans up its plugins for a reload and for its own end. Only its end comes with a signal.
+// The server of one window (`--standalone`) reads its input only to learn that the window is gone. When
+// the window crashed or was killed, it ends for that reason and no signal comes.
+function windowGone() {
+  try {
+    return process.argv.includes("--stdio") && (process.stdin.readableEnded === true || process.stdin.destroyed === true);
+  } catch {
+    return false;
+  }
+}
+
+// OpenCode cleans up its plugins for a reload and for its own end. Its end comes with a signal, or its
+// window is gone; a reload has neither.
 // One listener serves all projects of the process, each of which loads its own copy of this file. We
 // listen only where OpenCode does, and once, so what a signal does stays the same.
 function watchEnd() {
@@ -728,7 +739,7 @@ function watchEnd() {
   return () => {
     watch.users -= 1;
     if (watch.users === 0) for (const name of watch.signals) process.off(name, watch.onEnd);
-    return watch.ending;
+    return watch.ending || windowGone();
   };
 }
 

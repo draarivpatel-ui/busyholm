@@ -283,6 +283,32 @@ test("OpenCode 2 a reload adopts the open waits of the instance before and close
   await second?.();
 });
 
+test("OpenCode 2 tells Busyholm that its sessions are over when it ends, also after a reload, and not on a reload", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const host = () => {}; // OpenCode listens for its own end; without that the plugin does not either
+  process.on("SIGTERM", host);
+  try {
+    const ctx = () => emptyScanCtx(options, { location: { directory: "/invented/end" }, event: { subscribe: () => stream.iterable } });
+    const first = await mod.default.setup(ctx());
+    await tick();
+    stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_end_one", action: "proof", resources: ["proof"] } });
+    stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_end_two", action: "proof", resources: ["proof"] } });
+    stream.push({ type: "session.execution.started", data: { sessionID: "ses_invented_working" } });
+    await waitForPosts(posts, 3);
+    await first();
+    assert.equal(posts.length, 3, "a reload ends no session");
+    const second = await mod.default.setup(ctx());
+    await tick();
+    process.emit("SIGTERM", "SIGTERM");
+    await second();
+    assert.deepEqual(posts.slice(3).map((p) => [p.body.type, p.body.sid]), [["session.deleted", sha(SID)], ["session.deleted", sha("ses_invented_working")]]);
+    assert.deepEqual(process.listeners("SIGTERM"), [host], "no listener is left behind");
+  } finally {
+    process.off("SIGTERM", host);
+  }
+});
+
 test("OpenCode 2 a reload without a handoff starts empty, as a server restart does", async () => {
   const { posts, options } = recorder();
   const ctx = emptyScanCtx(options);

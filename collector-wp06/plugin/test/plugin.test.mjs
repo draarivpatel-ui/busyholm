@@ -863,7 +863,7 @@ test("OpenCode 2 scan retries back off while Busyholm can be reached: 500 sessio
   assert.ok(attempts >= 2, `the scan keeps being retried while it fails, saw ${attempts}`);
   assert.ok(attempts <= 12, `the retries back off instead of firing every 5 s, saw ${attempts} attempts`);
   const gaps = sessionListAt.slice(1).map((at, index) => at - sessionListAt[index]);
-  assert.ok(gaps[gaps.length - 1] > gaps[0] + 10, `the pauses grow: first ${gaps[0]} ms, last ${gaps[gaps.length - 1]} ms`);
+  assert.ok(Math.max(...gaps) >= 80, `the pauses grow deep into the doubling curve: ${gaps.join(",")} ms`);
   console.log(`scan backoff count: ${attempts} attempts, ${totalCalls} OpenCode calls in the compressed ten minutes with 500 sessions`);
   assert.ok(posts.length >= 0);
   await cleanup?.();

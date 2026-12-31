@@ -358,13 +358,10 @@ const mono = () => Number(process.hrtime.bigint() / 1000000n);
 async function withTimeout(promise, ms) {
   let timer;
   try {
-    return await Promise.race([
-      promise,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error("timed out")), ms);
-        if (typeof timer?.unref === "function") timer.unref();
-      }),
-    ]);
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timed out")), ms);
+      if (typeof timer?.unref === "function") timer.unref();
+    })]);
   } finally {
     clearTimeout(timer);
   }

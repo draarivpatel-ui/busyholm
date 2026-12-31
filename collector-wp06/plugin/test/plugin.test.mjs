@@ -223,14 +223,12 @@ test("OpenCode 2 an answer without a request id posts as-is and triggers no scan
   const ctx = emptyScanCtx(options, {
     event: { subscribe: () => stream.iterable },
     session: {
-      async list() {
-        listCalls += 1;
-        return { data: [{ id: SID }], cursor: {} };
-      },
+      async list() { throw new Error("the scan must not enumerate sessions one by one"); },
       form: { async list() { return []; } },
     },
     permission: {
       async list() {
+        listCalls += 1;
         return open ? [{ id: permissionID, sessionID: SID, action: "proof", resources: ["proof"] }] : [];
       },
     },
@@ -458,6 +456,7 @@ test("OpenCode 2 a hanging scan round times out instead of stopping later scans"
   const stream = eventStream();
   let listCalls = 0;
   let hang = true;
+  let releaseHang = null;
   const ctx = emptyScanCtx(options, {
     event: { subscribe: () => stream.iterable },
     session: {
@@ -467,7 +466,7 @@ test("OpenCode 2 a hanging scan round times out instead of stopping later scans"
     permission: {
       async list() {
         listCalls += 1;
-        if (hang) return new Promise(() => {});
+        if (hang) return new Promise((resolve) => { releaseHang = resolve; });
         return [];
       },
     },
@@ -477,10 +476,12 @@ test("OpenCode 2 a hanging scan round times out instead of stopping later scans"
   while (listCalls < 1 && Date.now() < firstDeadline) await new Promise((r) => setTimeout(r, 5));
   assert.equal(listCalls, 1);
   // The round hangs for the full 10 s limit. While it is still unsettled no second round may
-  // start; after the limit the scan is due again and the light timer retries it.
+  // start; after the limit the scan is due again. When the promise settles at last (a real hang
+  // ends when the server or the network drops the call), the light timer retries the scan.
   await new Promise((r) => setTimeout(r, 10300));
   assert.equal(listCalls, 1, "the hanging round is still the only one: calls never pile up");
   hang = false;
+  releaseHang?.([]);
   const secondDeadline = Date.now() + 8000;
   while (listCalls < 2 && Date.now() < secondDeadline) await new Promise((r) => setTimeout(r, 10));
   assert.ok(listCalls >= 2, "a later scan ran after the timed-out round");

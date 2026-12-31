@@ -153,7 +153,8 @@ The file is not a contract and not an input to the state machine. The shim treat
   than 2 s after a request and then ends can close an alert whose own call still waits; the other side is that a
   refusal answered within 2 s keeps `needs_you` until a later call ends (review of pro-busyholm-2, finding 8).
   Another call never closes a question of Codex whose call id is known.
-- The open-request counting of `Waits` is in memory only: after an app restart, answering one of two open
-  requests shows the agent as working although the other still waits (review of pro-busyholm-2, restart note).
+- The open-request counting of `Waits` is in memory only. After an app restart, the end of a parallel tool
+  can close a restored alert whose own call still waits; pending alerts do not store how many calls were open.
+- `Waits` remembers 256 agents. When all of them wait and one more comes, one of the waiting is forgotten.
 - One session open in two terminals: a prompt typed in the other terminal still closes the alert (review of
   pro-busyholm-2, two-terminal note).

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(target_os = "macos")]
 use std::time::Instant;
 
@@ -41,6 +41,7 @@ impl Drop for BusyGuard {
 
 pub struct Bell {
     last_played: Option<u64>,
+    last_played_wall: Option<u64>,
     player: SharedPlayer,
     busy: Arc<AtomicBool>,
 }
@@ -56,14 +57,15 @@ impl Bell {
         });
         Bell {
             last_played: None,
+            last_played_wall: None,
             player: shared,
             busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
     /// Decide once for a batch of new waits. `now` is monotonic, while `minute` is the local wall
-    /// clock minute at this moment, so quiet hours follow clock changes without letting them move
-    /// the two-second grouping window.
+    /// clock minute at this moment. Two rings are grouped only when both clocks say less than two seconds: the
+    /// monotonic one stands still while the Mac sleeps, and the wall clock can be set back.
     pub fn ring(
         &mut self,
         rings: usize,
@@ -87,9 +89,11 @@ impl Bell {
         {
             return Ok(RingOutcome::QuietHours);
         }
-        if self
-            .last_played
-            .is_some_and(|at| now.saturating_sub(at) < GROUP_MS)
+        let wall = wall_ms();
+        if self.last_played.is_some_and(|at| now.saturating_sub(at) < GROUP_MS)
+            && self
+                .last_played_wall
+                .is_some_and(|at| wall.saturating_sub(at) < GROUP_MS)
         {
             return Ok(RingOutcome::Grouped);
         }
@@ -117,6 +121,7 @@ impl Bell {
         match spawned {
             Ok(_) => {
                 self.last_played = Some(now);
+                self.last_played_wall = Some(wall);
                 Ok(RingOutcome::Played)
             }
             Err(e) => {
@@ -125,6 +130,13 @@ impl Bell {
             }
         }
     }
+}
+
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|at| at.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn log_player_error(error: &str) {

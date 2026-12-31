@@ -641,9 +641,9 @@ function delayedSetupPluginText(ms = 2500) {
 // be timed into the scan window on purpose. The scan logic itself is unchanged.
 function slowScanPluginText(ms = 3000) {
   const source = readFileSync(pluginPath, "utf8");
-  const needle = "async function listOpenRequests(ctx) {\n";
+  const needle = "if (runtime.state.requestEvents !== eventsBefore) continue;";
   if (!source.includes(needle)) throw new Error("slow scan patch point not found");
-  return source.replace(needle, `async function listOpenRequests(ctx) {\n  await new Promise((resolve) => setTimeout(resolve, ${ms}));\n`);
+  return source.replace(needle, `await new Promise((resolve) => setTimeout(resolve, ${ms}));\n        ${needle}`);
 }
 
 function readMeterCounts() {
@@ -712,12 +712,14 @@ function checkEvidence() {
   const has = (name, type, rid) => (rows[name]?.posts ?? []).some((post) => post.type === type && (!rid || post.rid === rid));
   if (rows["plugin-start-after-open"]?.foundPermission !== true) harnessErrors.push("scan did not rediscover the pre-open permission");
   if (rows["plugin-start-after-open"]?.foundForm !== true) harnessErrors.push("scan did not rediscover the pre-open form");
-  if (!has("server-restart-new-password-and-port", "permission.replied", "restart-permission")) {
-    harnessErrors.push("server restart left the permission wait without a keyed close");
+  const restartRows = rows["server-restart-new-password-and-port"];
+  const reasked = (restartRows?.afterRestartPosts ?? []).some((post) => post.type === "permission.asked" || post.type === "question.asked");
+  if (restartRows?.survivedPermissionCount !== 0 || restartRows?.survivedFormCount !== 0) {
+    harnessErrors.push("the restarted server still listed requests of the generation before");
   }
-  if (!has("server-restart-new-password-and-port", "question.replied", "restart-form")) {
-    harnessErrors.push("server restart left the form wait without a keyed close");
-  }
+  if (reasked) harnessErrors.push("a dead request was asked again after the server restart");
+  // No keyed close is expected here at all: the wait died with the server process, and the app
+  // retires the agent itself when that process ends. Nothing may pretend otherwise.
   const hot = rows["plugin-file-hot-reload"]?.hotPosts ?? [];
   if (hot.some((post) => post.type === "session.deleted")) harnessErrors.push("plugin hot reload posted a synthetic session end");
   if (!hot.some((post) => post.type === "permission.asked" && post.rid === "hot-permission")) {
@@ -730,9 +732,14 @@ function checkEvidence() {
   if (!hotAnswers.some((post) => post.type === "permission.replied" && post.rid === "hot-permission")) {
     harnessErrors.push("answering after the hot reload did not post the keyed permission close");
   }
-  if (rows["server-hard-kill-and-restart"]?.closedPermission !== true) {
-    harnessErrors.push("hard server kill and restart did not produce the keyed permission close");
+  const hardRows = rows["server-hard-kill-and-restart"];
+  if (hardRows?.closedPermission === true) {
+    harnessErrors.push("a close was posted for a request that died with the killed server: impossible memory");
   }
+  if ((hardRows?.hardPosts ?? []).some((post) => post.type === "permission.asked")) {
+    harnessErrors.push("a dead request was asked again after the hard kill and restart");
+  }
+  if (hardRows?.hardPluginActive !== true) harnessErrors.push("the plugin did not activate after the hard kill and restart");
   if (rows["two-servers-one-folder"]?.foreignClose !== false) {
     harnessErrors.push("a second live OpenCode server closed or failed to protect the first server's wait");
   }

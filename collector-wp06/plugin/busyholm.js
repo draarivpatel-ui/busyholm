@@ -411,6 +411,7 @@ function startRuntime(options, onRecovery) {
     tokensBySession: new Map(),
     parents: new Map(),
     busyBySession: new Map(),
+    sessions: new Map(), // fingerprint of each session told to Busyholm -> that of its parent
     waits: new Map(),
     closedRequests: new Map(),
     requestEvents: 0,
@@ -574,6 +575,9 @@ function startRuntime(options, onRecovery) {
     try {
       if (!body) return;
       if (typeof body.sid === "string") {
+        state.sessions.delete(body.sid);
+        if (body.type !== "session.deleted") state.sessions.set(body.sid, body.psid);
+        if (state.sessions.size > SEEN_CAP) state.sessions.delete(state.sessions.keys().next().value);
         if (body.type === "session.busy") {
           const next = (state.busyBySession.get(body.sid) ?? 0) + 1;
           state.busyBySession.delete(body.sid);
@@ -707,6 +711,25 @@ async function server(_input, options) {
   };
 }
 
+// OpenCode cleans up its plugins for a reload and for its own end. Only its end comes with a signal.
+// One listener serves all projects of the process, each of which loads its own copy of this file. We
+// listen only where OpenCode does, and once, so what a signal does stays the same.
+function watchEnd() {
+  const watch = isObj(globalThis.__busyholmEnd) ? globalThis.__busyholmEnd : (globalThis.__busyholmEnd = { users: 0 });
+  if (watch.users === 0) {
+    watch.ending = false;
+    watch.onEnd = () => { watch.ending = true; };
+    watch.signals = ["SIGTERM", "SIGINT", "SIGHUP"].filter((name) => process.listenerCount(name) > 0);
+    for (const name of watch.signals) process.once(name, watch.onEnd);
+  }
+  watch.users += 1;
+  return () => {
+    watch.users -= 1;
+    if (watch.users === 0) for (const name of watch.signals) process.off(name, watch.onEnd);
+    return watch.ending;
+  };
+}
+
 // OpenCode 2 entry point. The event loop is fire-and-forget and the tool callback never throws:
 // a Busyholm problem must not fail plugin activation, a model turn or a tool call.
 async function setup(ctx) {
@@ -722,6 +745,7 @@ async function setup(ctx) {
     updateLight();
   }
   const registrations = [];
+  const unwatchEnd = watchEnd();
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const hex64 = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   const locationKey = digest(str(ctx?.location?.directory) ?? "");
@@ -855,6 +879,9 @@ async function setup(ctx) {
   const handoffRoot = isObj(globalThis.__busyholmHandoff) ? globalThis.__busyholmHandoff : null;
   const handoff = handoffRoot ? handoffRoot[locationKey] : null;
   if (handoffRoot) delete handoffRoot[locationKey];
+  for (const [sid, psid] of Array.isArray(handoff?.sessions) ? handoff.sessions : []) {
+    if (hex64(sid)) runtime.state.sessions.set(sid, hex64(psid) ? psid : undefined);
+  }
   const rowOk = (row) => isObj(row) && (row.type === "permission" || row.type === "question") && hex64(row.rid) && hex64(row.sid) && (row.psid === undefined || hex64(row.psid));
   if (isObj(handoff)) {
     for (const row of Array.isArray(handoff.waits) ? handoff.waits : []) {
@@ -916,16 +943,20 @@ async function setup(ctx) {
     }
     // Hand the memory to the next instance of this plugin in this process. Only fingerprints
     // ever live in it, and a process end takes it away with everything else.
-    if (runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0) {
+    const ending = unwatchEnd();
+    if (!ending && (runtime.state.sessions.size > 0 || runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0)) {
       const root = isObj(globalThis.__busyholmHandoff) ? globalThis.__busyholmHandoff : (globalThis.__busyholmHandoff = {});
       root[locationKey] = {
         waits: [...runtime.state.waits.values()],
         closes: [...runtime.state.closedRequests.values()],
+        sessions: [...runtime.state.sessions],
       };
     }
     try {
-      // A plugin unload is not the end of the OpenCode sessions. A real process end is
-      // conservative sidecar evidence, so no synthetic session.deleted is posted here.
+      // A plugin unload is not the end of the OpenCode sessions, so a reload says nothing. When
+      // OpenCode itself ends, its sessions and their questions are over. The app cannot see that
+      // while another OpenCode runs, and OpenCode does not cancel every question: say it here.
+      if (ending) for (const [sid, psid] of [...runtime.state.sessions]) runtime.post(wire("session.deleted", { sid, psid }));
       await runtime.settle(100);
     } catch {
       // swallow

@@ -309,6 +309,98 @@ test("OpenCode 2 tells Busyholm that its sessions are over when it ends, also af
   }
 });
 
+test("OpenCode 2 an end during a scan in flight: nothing is asked or posted after the end", async () => {
+  const { posts, options } = recorder();
+  options.scanTiming = { roundMs: 60000, retryMinMs: 5, retryMaxMs: 40, orphanMs: 600000 };
+  const stream = eventStream();
+  const host = () => {};
+  process.on("SIGTERM", host);
+  let releaseScan;
+  const scanGate = new Promise((resolve) => { releaseScan = resolve; });
+  try {
+    const ctx = emptyScanCtx(options, {
+      location: { directory: "/invented/endscan" },
+      event: { subscribe: () => stream.iterable },
+      session: {
+        async list() { return { data: [{ id: SID }], cursor: {} }; },
+        form: { async list() { return []; } },
+      },
+      permission: {
+        async list() {
+          await scanGate;
+          return [{ id: "per_endscan", sessionID: SID, action: "proof", resources: ["proof"] }];
+        },
+      },
+    });
+    const cleanup = await mod.default.setup(ctx);
+    stream.push({ type: "session.execution.started", data: { sessionID: SID } });
+    await waitForPosts(posts, 1);
+    // OpenCode ends while the scan round is still open.
+    process.emit("SIGTERM", "SIGTERM");
+    await cleanup();
+    const atEnd = posts.length;
+    assert.ok(posts.some((post) => post.body.type === "session.deleted"), "the end is said");
+    // The round settles late: nothing may be posted after the end, no ask, no close, nothing.
+    releaseScan();
+    await new Promise((r) => setTimeout(r, 250));
+    assert.equal(posts.length, atEnd, "not one post after the end");
+    assert.equal(posts.filter((post) => post.body.rid === sha("per_endscan")).length, 0, "the late round never asks");
+  } finally {
+    process.off("SIGTERM", host);
+  }
+});
+
+test("OpenCode 2 a scan that comes back after a reload does not bring a closed request back", async () => {
+  const { posts, options } = recorder();
+  options.scanTiming = { roundMs: 60000, retryMinMs: 5, retryMaxMs: 40, orphanMs: 600000 };
+  const stream = eventStream();
+  let releaseScan;
+  const scanGate = new Promise((resolve) => { releaseScan = resolve; });
+  const directory = "/invented/reloadscan";
+  const liveScan = {
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+    permission: {
+      async list() {
+        await scanGate;
+        return [{ id: "per_reloadscan", sessionID: SID, action: "proof", resources: ["proof"] }];
+      },
+    },
+  };
+  const first = await mod.default.setup(emptyScanCtx(options, {
+    location: { directory },
+    event: { subscribe: () => stream.iterable },
+    ...liveScan,
+  }));
+  // The request is asked and answered while the first scan round is still open; the close is out.
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_reloadscan", action: "proof", resources: ["proof"] } });
+  await waitForPosts(posts, 1);
+  stream.push({ type: "permission.replied", data: { sessionID: SID, id: "per_reloadscan" } });
+  await waitForPosts(posts, 2);
+  const asksBefore = posts.filter((post) => post.body.rid === sha("per_reloadscan") && post.body.type === "permission.asked").length;
+  // The reload happens while the first round is still open. No signal: a reload, memory handed over.
+  await first();
+  // The second instance's scan still lists the answered request: closed memory must win over the list.
+  const second = await mod.default.setup(emptyScanCtx(options, {
+    location: { directory },
+    permission: { async list() { return [{ id: "per_reloadscan", sessionID: SID, action: "proof", resources: ["proof"] }]; } },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+  }));
+  await new Promise((r) => setTimeout(r, 250));
+  // The orphaned round of the dead instance settles late, listing the request as open.
+  releaseScan();
+  await new Promise((r) => setTimeout(r, 250));
+  const asksAfter = posts.filter((post) => post.body.rid === sha("per_reloadscan") && post.body.type === "permission.asked").length;
+  assert.equal(asksAfter, asksBefore, "neither the late round nor the new scan asks a closed request again");
+  assert.equal(posts.filter((post) => post.body.type === "permission.replied" && post.body.rid === sha("per_reloadscan")).length, 1, "the close is posted once");
+  await second?.();
+});
+
 test("OpenCode 2 a reload without a handoff starts empty, as a server restart does", async () => {
   const { posts, options } = recorder();
   const ctx = emptyScanCtx(options);

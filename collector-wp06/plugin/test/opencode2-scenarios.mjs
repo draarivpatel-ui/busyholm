@@ -763,7 +763,8 @@ function checkEvidence() {
   if (rows["answer-during-scan"]?.raceLastAskAfterClose === true) {
     harnessErrors.push("a request was asked again after its close: a raced scan round was applied");
   }
-  if (rows["session-deleted-during-scan"]?.deleteResult?.status && rows["session-deleted-during-scan"]?.delCloseSeen !== true) {
+  const delStatus = rows["session-deleted-during-scan"]?.deleteResult?.status;
+  if (delStatus && delStatus < 300 && rows["session-deleted-during-scan"]?.delCloseSeen !== true) {
     harnessErrors.push("the open wait of a session deleted during a scan was never closed");
   }
 }

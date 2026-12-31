@@ -782,7 +782,7 @@ test("OpenCode 2 a malformed list answer is failed evidence, never proof that no
     location: { directory },
     event: { subscribe: () => stream.iterable },
     session: {
-      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      async list() { return { data: [], cursor: {} }; },
       form: { async list() { return []; } },
     },
     permission: { async list() { return []; } },

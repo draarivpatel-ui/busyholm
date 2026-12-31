@@ -60,7 +60,10 @@ fn update_usage_runout(data_dir:&Path,outputs:&[CollectorOutput],wall:u64,conten
     if compare.get("claude").and_then(|c|c.as_object()).map_or(true,|m|m.is_empty()) {return;}
     if content.as_ref()==Some(&compare)&&wall.saturating_sub(*written)<60000 {return;}
     let value=crate::usage_runout::value(limits,runouts,wall);
-    let _=private_io::atomic_json(&data_dir.join(crate::usage_runout::FILE_NAME),&value);
+    let path=data_dir.join(crate::usage_runout::FILE_NAME);
+    let _=private_io::atomic_json(&path,&value);
+    // The switch can go off, and the app remove the file, between the look above and this write.
+    if !crate::usage_runout::enabled(data_dir) {let _=std::fs::remove_file(path);return;}
     *content=Some(compare);
     *written=wall;
 }

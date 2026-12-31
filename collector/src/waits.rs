@@ -107,7 +107,7 @@ impl Waits {
                     }
                 }
                 // The log also brings the last results of a helper that has ended. They must not fill the memory with
-                // agents that are gone: when it is full, the open requests of everybody are forgotten.
+                // agents that are gone: when it is full, another agent is forgotten.
                 if !hook&&!self.agents.contains_key(&e.instance) {return;}
                 let went_on_ms=self.went_on_ms;
                 let agent=self.agent(&e.instance);

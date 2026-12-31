@@ -1,6 +1,6 @@
 //! The tiny local handoff the status-line shim reads for Busyholm's own runout answer.
 //!
-//! It carries numbers and times only: never a path, a session id, text or cost. When more than one
+//! It carries numbers, times and a stale mark only: never a path, a session id, text or cost. When more than one
 //! Claude account or root has a window, that window is left out rather than risking the wrong one.
 
 use crate::UsageRunout;

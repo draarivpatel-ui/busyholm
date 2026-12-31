@@ -68,7 +68,7 @@ fn fresh_enough(t: u64, now: u64) -> bool {
     t <= now.saturating_add(FUTURE_TOLERANCE_MS) && now.saturating_sub(t) <= FRESH_MS
 }
 
-/// A runout is used only when its handoff is fresh, not from the future after a clock change, and
+/// A runout is used only when its handoff is fresh, not from the future (more than 30 s) after a clock change, and
 /// still describes the percentage and reset time of this very invocation.
 fn matching_runout(state: &Value, key: &str, current: Reading, now: u64) -> Option<u64> {
     if state.get("v").and_then(Value::as_u64) != Some(1) {

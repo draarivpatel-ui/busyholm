@@ -908,19 +908,20 @@ function dataRows(value) {
 // OpenCode 2.6.7 answers the bare HTTP endpoints without a session id, but its plugin SDK
 // methods do not, which the live proof of the one-call shape showed. A kind whose calls fail
 // is incomplete evidence: it can rediscover asks but it closes nothing.
-async function listOpenRequests(ctx) {
+async function listOpenRequests(ctx, kinds = { permission: true, question: true }) {
   if (!isObj(ctx?.session) || typeof ctx.session.list !== "function") throw new Error("session list unavailable");
   const page = await ctx.session.list({ limit: SCAN_SESSION_LIMIT });
   const rows = dataRows(page);
   if (!rows) throw new Error("session list answer malformed");
   const truncated = rows.length >= SCAN_SESSION_LIMIT && Boolean(page?.cursor?.next);
   const open = new Map();
-  const complete = { permission: !truncated, question: !truncated };
+  const complete = { permission: kinds.permission === true && !truncated, question: kinds.question === true && !truncated };
   const scanSession = async (session) => {
     for (const [kind, call] of [
       ["permission", isObj(ctx.permission) && typeof ctx.permission.list === "function" ? () => ctx.permission.list({ sessionID: session }) : null],
       ["question", isObj(ctx.session.form) && typeof ctx.session.form.list === "function" ? () => ctx.session.form.list({ sessionID: session }) : null],
     ]) {
+      if (!kinds[kind]) continue;
       if (!call) { complete[kind] = false; continue; }
       try {
         const rows = dataRows(await call());
@@ -1022,6 +1023,7 @@ async function setup(ctx) {
   let lightTimer = null, lightFailures = 0;
   let scanFailures = 0, scanRetryAt = 0, scanGeneration = 0, scanOrphanedAt = 0;
   let scanEpisode = 0;
+  let scanKinds = { permission: true, question: true };
   const scanTold = new Map();
   // A scan that keeps failing or being raced waits longer each time: 5 s doubling to 5 minutes, reset by one good scan.
   const scanTiming = { roundMs: SCAN_ROUND_TIMEOUT_MS, retryMinMs: 5000, retryMaxMs: 300000, orphanMs: 600000, ...(isObj(ctx?.options?.scanTiming) ? ctx.options.scanTiming : {}) };
@@ -1095,7 +1097,7 @@ async function setup(ctx) {
         // the round was in flight, the result is thrown away whole and tried again.
         const eventsBefore = runtime.state.requestEvents;
         const waitsBefore = new Map(runtime.state.waits);
-        const round = listOpenRequests(ctx);
+        const round = listOpenRequests(ctx, scanKinds);
         let settled = false;
         void Promise.resolve(round).then(() => { settled = true; }, () => { settled = true; });
         let listed = null;
@@ -1141,7 +1143,16 @@ async function setup(ctx) {
             closePost(row);
           }
         }
-        if (listed.complete.permission !== true || listed.complete.question !== true) { scanFailed(); return; }
+        const missing = {
+          permission: scanKinds.permission === true && listed.complete.permission !== true,
+          question: scanKinds.question === true && listed.complete.question !== true,
+        };
+        if (missing.permission || missing.question) {
+          scanKinds = missing;
+          scanFailed();
+          return;
+        }
+        scanKinds = { permission: true, question: true };
         lightFailures = 0;
         scanFailures = 0;
         updateLight();
@@ -1158,6 +1169,7 @@ async function setup(ctx) {
     lightFailures = 0;
     runtime.retryCloses();
     scanEpisode += 1;
+    scanKinds = { permission: true, question: true };
     void scanOpenRequests();
     updateLight();
   }

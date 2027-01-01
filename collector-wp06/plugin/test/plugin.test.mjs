@@ -1588,3 +1588,34 @@ test("round2 a close refused with 400 is not retried forever", async () => {
   assert.equal(closeAttempts, 1, `a permanent refusal was retried ${closeAttempts - 1} extra times`);
   await cleanup?.();
 });
+
+
+test("round2 a fresh question reaches a returning receiver and survives its first scan", async () => {
+  const realHrtime = process.hrtime.bigint;
+  let shiftMs = 0;
+  process.hrtime.bigint = () => realHrtime() + BigInt(shiftMs) * 1000000n;
+  const { posts, options, runtimeFile } = recorder({ withRuntime: false });
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(options, stream, {
+    session: {
+      async list() { return { data: [{ id: "capacity-session" }, { id: "live-session" }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+  }));
+  try {
+    pushHostEvent(stream, "session.execution.started", "capacity-session");
+    pushHostEvent(stream, "session.execution.succeeded", "capacity-session");
+    await tick();
+    shiftMs += 3 * 60 * 60 * 1000;
+    writeFileSync(runtimeFile, JSON.stringify({ v: 1, port: 48123, secret: "s3cretpath_0123456789", token: "t0ken_value_0123456789" }), { mode: 0o600 });
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    pushHostEvent(stream, "form.created", "live-session", "live-after-capacity");
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const types = posts.map((post) => post.body.type);
+    assert.ok(types.includes("question.asked"), `the live question never reached the receiver: ${types.join(",")}`);
+    assert.equal(types.includes("question.replied"), false, `the first recovery scan invented an answer: ${types.join(",")}`);
+  } finally {
+    process.hrtime.bigint = realHrtime;
+    await cleanup?.();
+  }
+});

@@ -150,7 +150,7 @@ function learnParent(state, id, parent) {
 
 function requestRow(state, type, session, id) {
   // Only fingerprints are kept: the raw session and request ids never stay in memory.
-  return { type, rid: digest(id), ...ids(state, session) };
+  return { type, rid: digest(id), at: mono(), ...ids(state, session) };
 }
 
 // True when the ask is new or changed. The race counter moves only then: a repeat of the same
@@ -179,9 +179,7 @@ function rememberDeletedSession(state, id, psid) {
   if (state.deletedSessions.size > SEEN_CAP) state.deletedSessions.delete(state.deletedSessions.keys().next().value);
 }
 
-function sessionWasDeleted(state, id) {
-  return Boolean(id) && state.deletedSessions.has(digest(id));
-}
+const sessionWasDeleted = (state, id) => Boolean(id) && state.deletedSessions.has(digest(id));
 
 function closeRow(state, key, row) {
   state.waits.delete(key);
@@ -444,16 +442,10 @@ function startRuntime(options, onRecovery) {
   const opts = isObj(options) ? options : {};
   const runtimeFile = typeof opts.runtimeFile === "string" ? opts.runtimeFile : defaultRuntimeFile();
   const transport = typeof opts.transport === "function" ? opts.transport : (url, init) => fetch(url, init);
-
   const state = {
-    tokensByMessage: new Map(),
-    tokensBySession: new Map(),
-    parents: new Map(),
-    busyBySession: new Map(),
+    tokensByMessage: new Map(), tokensBySession: new Map(), parents: new Map(), busyBySession: new Map(),
     sessions: new Map(), // fingerprint of each session told to Busyholm -> that of its parent
-    waits: new Map(),
-    closedRequests: new Map(),
-    deletedSessions: new Map(),
+    waits: new Map(), closedRequests: new Map(), deletedSessions: new Map(),
     acceptedSessions: new Map(), // sessions Busyholm has accepted at least one message for
     acceptedRequests: new Map(), // keyed asks Busyholm accepted
     requestEvents: 0,
@@ -462,25 +454,17 @@ function startRuntime(options, onRecovery) {
   const tasks = new Set();
   const running = new Map(); // fingerprint of each session in a turn -> { psid, at, aliveAt }
   const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
-  let aliveTimer = null;
-  let aliveNext = null;
-  let stopping = false;
+  let aliveTimer = null, aliveNext = null, stopping = false;
   // Cached primitives only: the hooks never touch the file system.
-  let runtime = null;
-  let runtimeAt = 0;
+  let runtime = null, runtimeAt = 0, refreshing = null, retryTimer = null, inFlight = 0, quietInFlight = 0;
   let lostRuntime = false; // a missing file or failed runtime; the first accepted POST after it is the recovery
   let generation = 0; // bumps when the cached runtime is replaced or dropped
   let failures = 0; // consecutive failed generations; reset by a 2xx
   let nextAttemptAt = 0; // monotonic ms before which no new file read starts
-  let refreshing = null;
-  let retryTimer = null;
-  let inFlight = 0;
-  let quietInFlight = 0;
   const volumePending = []; // token and tool bodies, held at most thirty seconds while there is no runtime
   const lanes = new Map(); // session fingerprint -> ordered lane of lifecycle and request bodies
   const laneTimerState = { timer: null, at: 0 };
   let laneItems = 0;
-
   const backoff = () => Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.max(0, Math.min(failures, 10) - 1));
   const lowPriority = (body) => body?.type === "tokens" && body.tok === 0;
   const laneKey = (body) => (typeof body?.sid === "string" ? body.sid : "");
@@ -491,58 +475,34 @@ function startRuntime(options, onRecovery) {
   const isEphemeral = (body) => body?.type === "session.created" || body?.type === "session.busy" || isEnding(body);
   const isLaneBody = (body) => isAsk(body) || isReply(body) || isDeletion(body) || isEphemeral(body);
   const sameKeyed = (a, b) => isObj(a) && isObj(b) && a.type === b.type && a.sid === b.sid && (a.rid ?? "") === (b.rid ?? "");
-
   function boundedSet(map, key, value, cap) {
-    map.delete(key);
-    map.set(key, value);
+    map.delete(key); map.set(key, value);
     if (map.size > cap) map.delete(map.keys().next().value);
   }
-
   function laneOf(sid, make = false) {
     let lane = lanes.get(sid);
-    if (!lane && make) {
-      lane = { items: [], active: null };
-      lanes.set(sid, lane);
-    }
+    if (!lane && make) lanes.set(sid, lane = { items: [], active: null });
     return lane;
   }
-
-  function trimLane(lane, sid) {
-    if (lane && lane.items.length === 0 && !lane.active) lanes.delete(sid);
-  }
-
+  const trimLane = (lane, sid) => { if (lane && lane.items.length === 0 && !lane.active) lanes.delete(sid); };
   function removeAt(lane, sid, index) {
     if (!lane || index < 0 || index >= lane.items.length) return null;
     const [item] = lane.items.splice(index, 1);
-    laneItems -= 1;
-    trimLane(lane, sid);
+    laneItems -= 1; trimLane(lane, sid);
     return item;
   }
-
   function findLaneItem(match) {
-    for (const [sid, lane] of lanes) {
-      for (let index = 0; index < lane.items.length; index += 1) {
-        if (match(lane.items[index])) return { sid, lane, index, item: lane.items[index] };
-      }
+    for (const [sid, lane] of lanes) for (let index = 0; index < lane.items.length; index += 1) {
+      if (match(lane.items[index])) return { sid, lane, index, item: lane.items[index] };
     }
     return null;
   }
-
-  function findAsk(rid) {
-    return typeof rid === "string" ? findLaneItem((item) => isAsk(item.body) && item.body.rid === rid) : null;
-  }
-
-  function hasKeyedBody(body) {
-    if (!body?.rid && !isDeletion(body)) return false;
-    return Boolean(findLaneItem((item) => sameKeyed(item.body, body)));
-  }
-
+  const findAsk = (rid) => typeof rid === "string" ? findLaneItem((item) => isAsk(item.body) && item.body.rid === rid) : null;
+  const hasKeyedBody = (body) => (body?.rid || isDeletion(body)) && Boolean(findLaneItem((item) => sameKeyed(item.body, body)));
   function laneRank(item) {
     if (isAsk(item.body) && item.body.rid && state.waits.has(item.body.rid)) return 3;
-    if (isReply(item.body) || isDeletion(item.body)) return 2;
-    return 1;
+    return isReply(item.body) || isDeletion(item.body) ? 2 : 1;
   }
-
   function makeLaneRoom() {
     while (laneItems >= CRITICAL_CAP) {
       let choice = null;
@@ -560,46 +520,31 @@ function startRuntime(options, onRecovery) {
     }
     return true;
   }
-
   function rememberAccepted(body) {
     if (!isObj(body)) return;
     if (typeof body.sid === "string") boundedSet(state.acceptedSessions, body.sid, true, SEEN_CAP);
     if (isAsk(body) && typeof body.rid === "string") boundedSet(state.acceptedRequests, body.rid, true, SEEN_CAP);
     markCloseDone(state, body);
   }
-
   function scheduleLanePump(delay = 0) {
     if (stopping) return;
-    if (delay <= 0) {
-      pumpLanes();
-      return;
-    }
+    if (delay <= 0) { pumpLanes(); return; }
     const at = mono() + delay;
     if (laneTimerState.timer && laneTimerState.at <= at) return;
     if (laneTimerState.timer) clearTimeout(laneTimerState.timer);
     laneTimerState.at = at;
-    laneTimerState.timer = setTimeout(() => {
-      laneTimerState.timer = null;
-      pumpLanes();
-    }, delay);
+    laneTimerState.timer = setTimeout(() => { laneTimerState.timer = null; pumpLanes(); }, delay);
     if (typeof laneTimerState.timer?.unref === "function") laneTimerState.timer.unref();
   }
-
   function staleRetriedFinish(body) {
     if (!isEnding(body) || typeof body.sid !== "string") return false;
     const mark = turnMarks.get(body);
     return typeof mark === "number" && (state.busyBySession.get(body.sid) ?? 0) > mark;
   }
-
   function laneItemUseless(item) {
     const body = item.body;
-    if (!isObj(body)) return true;
-    if (isEphemeral(body) && mono() - item.at > PENDING_MAX_AGE_MS) return true;
-    if (item.retried && staleRetriedFinish(body)) return true;
-    if (isAsk(body)) {
-      if (typeof body.rid === "string" && state.acceptedRequests.has(body.rid)) return true;
-      if (typeof body.rid === "string" && !state.waits.has(body.rid)) return true;
-    }
+    if (!isObj(body) || (isEphemeral(body) && mono() - item.at > PENDING_MAX_AGE_MS) || (item.retried && staleRetriedFinish(body))) return true;
+    if (isAsk(body) && typeof body.rid === "string" && (state.acceptedRequests.has(body.rid) || !state.waits.has(body.rid))) return true;
     if (isReply(body)) {
       const entry = typeof body.rid === "string" ? state.closedRequests.get(body.rid) : null;
       if (typeof body.rid === "string" && (!entry || entry.done)) return true;
@@ -609,56 +554,40 @@ function startRuntime(options, onRecovery) {
       }
       if (typeof body.rid !== "string" && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid)) return true;
     }
-    if (isDeletion(body) && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid)) return true;
-    return false;
+    return isDeletion(body) && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid);
   }
-
-  function retryDelay(item) {
-    return Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(Math.max(0, item.attempts - 1), 5));
-  }
-
+  const retryDelay = (item) => Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(Math.max(0, item.attempts - 1), 5));
   function enqueueLane(body) {
     if (stopping || !makeLaneRoom()) return false;
-    const sid = laneKey(body);
-    const lane = laneOf(sid, true);
+    const lane = laneOf(laneKey(body), true);
     lane.items.push({ body, at: mono(), notBefore: 0, attempts: 0, retried: false, active: false });
-    laneItems += 1;
-    pumpLanes();
+    laneItems += 1; pumpLanes();
     return true;
   }
-
   function finishLaneItem(lane, sid, outcome) {
     const item = lane.items[0];
     if (!item) return;
-    item.active = false;
-    lane.active = null;
+    item.active = false; lane.active = null;
     const drop = () => removeAt(lane, sid, 0);
     if (outcome === "permanent") {
       // A permanent refusal cannot become an acceptance. Do not let close memory repeat it forever.
       if (isReply(item.body) || isDeletion(item.body)) markCloseDone(state, item.body);
       drop();
-    } else if (outcome === "accepted" || laneItemUseless(item)) {
-      drop();
-    } else {
-      item.retried = true;
-      item.attempts += 1;
+    } else if (outcome === "accepted" || laneItemUseless(item)) drop();
+    else {
+      item.retried = true; item.attempts += 1;
       const wait = retryDelay(item);
       item.notBefore = mono() + wait;
       scheduleLanePump(wait);
     }
     pumpLanes();
   }
-
   function startLaneItem(lane, sid, item) {
-    item.active = true;
-    lane.active = item;
-    const started = transmit(item.body, false, (outcome) => finishLaneItem(lane, sid, outcome));
-    if (!started) {
-      item.active = false;
-      lane.active = null;
+    item.active = true; lane.active = item;
+    if (!transmit(item.body, false, (outcome) => finishLaneItem(lane, sid, outcome))) {
+      item.active = false; lane.active = null;
     }
   }
-
   function pumpLanes() {
     if (stopping || !runtime) return;
     const now = mono();
@@ -684,7 +613,6 @@ function startRuntime(options, onRecovery) {
     }
     if (Number.isFinite(nextAt)) scheduleLanePump(Math.max(1, nextAt - mono()));
   }
-
   function refresh() {
     if (refreshing) return refreshing;
     refreshing = readRuntimeFile(runtimeFile)
@@ -707,19 +635,14 @@ function startRuntime(options, onRecovery) {
       });
     return refreshing;
   }
-
   // The current runtime failed (network error or a rejecting status): drop it and allow a re-read
   // after a short, growing pause. Several failures from one generation count once.
   function invalidate(gen) {
     if (gen !== generation) return;
-    generation += 1;
-    runtime = null;
-    failures += 1;
-    lostRuntime = true;
+    generation += 1; runtime = null; failures += 1; lostRuntime = true;
     nextAttemptAt = mono() + backoff();
     scheduleRetry();
   }
-
   function scheduleRetry(delay) {
     if (stopping || retryTimer || (volumePending.length === 0 && laneItems === 0)) return;
     const wait = delay ?? Math.max(0, nextAttemptAt - mono());
@@ -733,7 +656,6 @@ function startRuntime(options, onRecovery) {
     }, wait);
     if (typeof retryTimer?.unref === "function") retryTimer.unref();
   }
-
   function transmit(body, low, finish, force = false) {
     if (!runtime || (stopping && !force)) return false;
     const rt = runtime;
@@ -808,42 +730,25 @@ function startRuntime(options, onRecovery) {
     void task.finally(() => tasks.delete(task));
     return true;
   }
-
   function sendVolume(body) {
     if (!runtime || stopping) return false;
     const low = lowPriority(body);
-    if (low && quietInFlight >= MAX_QUIET_IN_FLIGHT) return false;
-    if (inFlight >= MAX_IN_FLIGHT) return false;
+    if ((low && quietInFlight >= MAX_QUIET_IN_FLIGHT) || inFlight >= MAX_IN_FLIGHT) return false;
     return transmit(body, low, () => {});
   }
-
   function enqueueVolume(body) {
     volumePending.push({ body, at: mono() });
     while (volumePending.length > PENDING_CAP) volumePending.shift();
     scheduleRetry();
   }
-
   function flushVolume() {
     if (!runtime || stopping) return;
-    const now = mono();
-    const batch = volumePending.splice(0, volumePending.length);
-    for (const item of batch) {
-      if (now - item.at <= PENDING_MAX_AGE_MS) sendVolume(item.body);
-    }
+    const now = mono(), batch = volumePending.splice(0, volumePending.length);
+    for (const item of batch) if (now - item.at <= PENDING_MAX_AGE_MS) sendVolume(item.body);
   }
-
-  function poke() {
-    if (!stopping && !runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
-  }
-
-  function available() {
-    return runtime !== null;
-  }
-
-  function hasWork() {
-    return laneItems > 0 || volumePending.length > 0;
-  }
-
+  const poke = () => { if (!stopping && !runtime && !refreshing && mono() >= nextAttemptAt) void refresh(); };
+  const available = () => runtime !== null;
+  const hasWork = () => laneItems > 0 || volumePending.length > 0;
   function stayAlive() {
     aliveTimer = null;
     const now = mono();
@@ -882,7 +787,6 @@ function startRuntime(options, onRecovery) {
     }
     watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
   }
-
   // One unref'd timer, and only while a turn runs.
   function watchTurns(delay = aliveMs) {
     if (stopping || running.size === 0) { clearTimeout(aliveTimer); aliveTimer = null; return; }
@@ -890,7 +794,6 @@ function startRuntime(options, onRecovery) {
     aliveTimer = setTimeout(stayAlive, delay);
     if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
   }
-
   function noteTurn(body) {
     if (body.type === "session.busy" || running.has(body.sid)) {
       const prior = running.get(body.sid);
@@ -900,49 +803,29 @@ function startRuntime(options, onRecovery) {
     if (running.size > SEEN_CAP) running.delete(running.keys().next().value);
     watchTurns();
   }
-
   function retryCloses() {
     if (stopping) return;
     for (const row of state.waits.values()) {
-      post(wire(row.type === "permission" ? "permission.asked" : "question.asked", {
-        sid: row.sid,
-        psid: row.psid,
-        rid: row.rid,
-      }));
+      post(wire(row.type === "permission" ? "permission.asked" : "question.asked", { sid: row.sid, psid: row.psid, rid: row.rid }));
     }
     for (const entry of state.closedRequests.values()) {
-      if (entry.done) continue;
-      post(wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", {
-        sid: entry.row.sid,
-        psid: entry.row.psid,
-        rid: entry.row.rid,
-      }));
+      if (!entry.done) post(wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", { sid: entry.row.sid, psid: entry.row.psid, rid: entry.row.rid }));
     }
     for (const [sid, gone] of state.deletedSessions) {
       if (!gone.done) post(wire("session.deleted", gone.psid ? { sid, psid: gone.psid } : { sid }));
     }
   }
-
   // The terminal word of an ending OpenCode process. It is a best-effort direct POST, not a
   // queued retry: after cleanup there must be no timer that can start it later.
-  function postFinal(body) {
-    if (!body || !runtime) return false;
-    return transmit(body, false, () => {}, true);
-  }
-
+  const postFinal = (body) => body && runtime ? transmit(body, false, () => {}, true) : false;
   function stop() {
     stopping = true;
-    running.clear();
-    volumePending.length = 0;
-    lanes.clear();
-    laneItems = 0;
+    running.clear(); volumePending.length = 0; lanes.clear(); laneItems = 0;
     if (retryTimer) clearTimeout(retryTimer);
-    retryTimer = null;
     if (laneTimerState.timer) clearTimeout(laneTimerState.timer);
-    laneTimerState.timer = null;
+    retryTimer = null; laneTimerState.timer = null;
     watchTurns();
   }
-
   function suppressIfAnsweredBeforeAsk(body) {
     if (!isReply(body) || typeof body.rid !== "string" || state.acceptedRequests.has(body.rid)) return false;
     const ask = findAsk(body.rid);
@@ -952,7 +835,6 @@ function startRuntime(options, onRecovery) {
     if (entry) entry.done = true;
     return true;
   }
-
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
   function post(body) {
     try {
@@ -978,6 +860,8 @@ function startRuntime(options, onRecovery) {
         if ((isReply(body) || isDeletion(body)) && hasKeyedBody(body)) return;
         if (suppressIfAnsweredBeforeAsk(body)) return;
         enqueueLane(body);
+        if (!runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
+        else if (!runtime) scheduleRetry();
         return;
       }
       if (runtime) {
@@ -991,7 +875,6 @@ function startRuntime(options, onRecovery) {
       // swallow
     }
   }
-
   // Wait only for POSTs already attempted, never for retry backlog, and never past the small
   // bound. OpenCode awaits plugin cleanup; a loopback receiver answers in milliseconds when it
   // is there, while an absent or hung one is not helped by waiting longer.
@@ -1000,18 +883,11 @@ function startRuntime(options, onRecovery) {
     while (tasks.size > 0) {
       const left = deadline - mono();
       if (left <= 0) return false;
-      await Promise.race([
-        Promise.allSettled([...tasks]),
-        new Promise((resolve) => setTimeout(resolve, Math.min(10, left))),
-      ]);
+      await Promise.race([Promise.allSettled([...tasks]), new Promise((resolve) => setTimeout(resolve, Math.min(10, left)))]);
     }
     return true;
   }
-
-  function runningSnapshot() {
-    return [...running].map(([sid, turn]) => ({ sid, psid: turn.psid, at: turn.at, aliveAt: turn.aliveAt ?? 0 }));
-  }
-
+  const runningSnapshot = () => [...running].map(([sid, turn]) => ({ sid, psid: turn.psid, at: turn.at, aliveAt: turn.aliveAt ?? 0 }));
   function adoptRunning(saved) {
     if (!Array.isArray(saved)) return;
     for (const row of saved) {
@@ -1025,18 +901,15 @@ function startRuntime(options, onRecovery) {
     }
     watchTurns();
   }
-
   // Start one bounded read in the background. Events that arrive before it finishes are held
   // in their lane or the small volume queue, so plugin activation and every hook return without waiting.
   void refresh();
-
   return { post, state, settle, poke, available, stop, retryCloses, postFinal, hasWork, runningSnapshot, adoptRunning };
 }
 function dataRows(value) {
   // A list answer that is not the list shape (HTML, null, an object without data) is no evidence at all.
   if (Array.isArray(value)) return value;
-  if (Array.isArray(value?.data)) return value.data;
-  return null;
+  return Array.isArray(value?.data) ? value.data : null;
 }
 
 // The scan asks the server for its sessions once, then each of them for its open requests:
@@ -1063,11 +936,8 @@ async function listOpenRequests(ctx, kinds = { permission: true, question: true 
         if (!rows) { complete[kind] = false; continue; }
         for (const row of rows) {
           const id = str(row?.id);
-          if (!id) {
-            complete[kind] = false;
-            continue;
-          }
-          open.set(digest(id), { type: kind, session, id });
+          if (!id) complete[kind] = false;
+          else open.set(digest(id), { type: kind, session, id });
         }
       } catch {
         complete[kind] = false;
@@ -1177,13 +1047,11 @@ async function setup(ctx) {
   const controller = typeof AbortController === "function" ? new AbortController() : null;
   const hex64 = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
   const locationKey = digest(str(ctx?.location?.directory) ?? "");
-
   const askWire = (row) => wire(row.type === "permission" ? "permission.asked" : "question.asked", { sid: row.sid, psid: row.psid, rid: row.rid });
   const replyWire = (row) => wire(row.type === "permission" ? "permission.replied" : "question.replied", { sid: row.sid, psid: row.psid, rid: row.rid });
   // Nothing is posted after unload. Every scan/recovery post goes through this guard.
   const post = (body) => { if (!closed) postEvent(runtime, body); };
   const closePost = (row) => post(replyWire(row));
-
   // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {
@@ -1218,7 +1086,6 @@ async function setup(ctx) {
     }, delay);
     if (typeof lightTimer?.unref === "function") lightTimer.unref();
   }
-
   // The scan is rare: once when the plugin starts and once each time Busyholm comes back.
   async function scanOpenRequests() {
     if (closed || !runtime) return;
@@ -1280,6 +1147,9 @@ async function setup(ctx) {
         for (const [key, row] of waitsBefore) {
           if (!row.sid || !listed.sessionKeys.has(row.sid)) continue;
           if (!listed.open.has(key) && listed.complete[row.type] === true) {
+            // A question seen only a moment before the scan may be newer than the server's list
+            // evidence. Losing it is worse than closing a truly answered one a little later.
+            if (row.at && mono() - row.at < 250) continue;
             closeRow(runtime.state, key, row);
             closePost(row);
           }
@@ -1314,9 +1184,7 @@ async function setup(ctx) {
     void scanOpenRequests();
     updateLight();
   }
-
   runtime = startRuntime(isObj(ctx) ? ctx.options : null, recovered);
-
   // A reload of the plugin file is not a restart of the server: OpenCode keeps its requests,
   // and the same process still runs, so the memory of the instance before can be handed over.
   // A server restart is a new process and starts empty, as its empty request list expects.
@@ -1356,7 +1224,6 @@ async function setup(ctx) {
     runtime.adoptRunning(handoff.running);
   }
   runtime.retryCloses();
-
   if (isObj(ctx) && isObj(ctx.tool) && typeof ctx.tool.hook === "function") {
     try {
       const registration = await ctx.tool.hook("execute.after", (input) => toolPost(runtime, input));
@@ -1388,11 +1255,9 @@ async function setup(ctx) {
       // swallow
     }
   }
-
   // The OpenCode 2 API lists the requests that are already open. Events alone cannot
   // recover them: OpenCode does not replay an old ask to a subscriber that starts later.
   void scanOpenRequests();
-
   return async () => {
     closed = true;
     const handedRunning = runtime.runningSnapshot();

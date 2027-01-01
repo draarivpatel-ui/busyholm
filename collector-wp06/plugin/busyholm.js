@@ -605,7 +605,7 @@ function startRuntime(options, onRecovery) {
     const now = mono();
     for (let index = criticalQueue.length - 1; index >= 0; index -= 1) {
       const item = criticalQueue[index];
-      if (acceptedClose(item.body) || sessionGone(item.body) || staleRetriedFinish(item.body)) criticalQueue.splice(index, 1);
+      if (acceptedClose(item.body) || staleRetriedFinish(item.body)) criticalQueue.splice(index, 1);
     }
     let nextAt = Infinity;
     while (inFlight < MAX_URGENT_IN_FLIGHT) {

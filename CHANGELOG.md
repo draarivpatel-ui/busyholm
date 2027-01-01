@@ -2,12 +2,12 @@
 
 ## 0.1.13
 
-- OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs (not yet for OpenCode Desktop on a Mac or Linux).
+- OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs (not yet for OpenCode Desktop on a Mac or Linux). They stay while another running OpenCode also speaks for the session, and a child session another server keeps alive keeps its question.
 - OpenCode 1 shows a used-up OpenCode plan, or a limit the provider calls a usage limit, as limited instead of working.
 - Claude Code questions are labelled as questions and counted once.
 - OpenCode 2 workspaces that share a folder keep their running turns separate.
-- On a Mac, a Claude Code permission or question that is already waiting when Busyholm starts is now shown. The Claude Code hooks must be connected.
-- Codex: the first turn after you trust the hooks no longer stays on "working" when it is done.
+- On a Mac, a Claude Code permission or question that is already waiting when Busyholm starts is now shown, at once once the hooks have proven themselves or when its first reminder arrives. Another tool ending no longer hides the wait, and a session file left over from before the Mac last started does not count.
+- Codex: a stop that arrives before its start still finishes the turn, in a chat Busyholm has not seen before or a resumed one, and a stale stop of an older turn no longer hides the real answer.
 
 Reconnect OpenCode in Settings, then restart OpenCode 1.
 

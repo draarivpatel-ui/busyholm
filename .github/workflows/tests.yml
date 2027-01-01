@@ -381,7 +381,7 @@ jobs:
   # One name to look at, and to require, however many jobs there are.
   test:
     name: test
-    needs: [web, rust, app, windows, windows-desktop]
+    needs: [web, rust, app, windows, windows-desktop, fixturesclean]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -394,4 +394,5 @@ jobs:
           APP: ${{ needs.app.result }}
           WINDOWS: ${{ needs.windows.result }}
           DESKTOP: ${{ needs.windows-desktop.result }}
-        run: test "$WEB $RUST $APP $WINDOWS $DESKTOP" = "success success success success success"
+          FIXTURES: ${{ needs.fixturesclean.result }}
+        run: test "$WEB $RUST $APP $WINDOWS $DESKTOP $FIXTURES" = "success success success success success success"

@@ -435,10 +435,7 @@ impl ClaudeCore {
         let mut open = Vec::new();
         if rebuild {
             (open, reg.events) = reg.events.into_iter().partition(|e| matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer));
-            open.retain_mut(|e| {
-                (e.confidence, e.et) = (Confidence::Exact, None);
-                procs.is_some()
-            });
+            open.retain(|_| procs.is_some());
         }
         self.admit_all(reg.events, &mut out, mono_ms);
 

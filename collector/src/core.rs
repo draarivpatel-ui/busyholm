@@ -707,7 +707,8 @@ impl Collector {
                         // After a clock rollback the session must still start no later than this request.
                         i.view.started_at=i.view.started_at.min(wall);
                         i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
-                    i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
+                    if !same||i.view.reason.is_none() {i.view.reason=Some(reason);}
+                    i.view.request_id=e.request_id.clone();i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
                 }
             }
             E::Answered|E::ToolEnd=> {
@@ -825,8 +826,11 @@ impl Collector {
             }
             // A request that the registry still shows open. Only for a tool whose hooks work, as for any alert, and one that
             // was told before the restart is not told again.
-            if e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
-                &&(i.view.state==S::NeedsYou||!self.evidence.get(&(e.agent,e.root_id.clone())).is_some_and(|ev|ev.verified_at.is_some())) {continue;}
+            if e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer) {
+                if i.view.state==S::NeedsYou {continue;}
+                if !self.evidence.get(&(e.agent,e.root_id.clone())).is_some_and(|ev|ev.verified_at.is_some()) {continue;}
+                e.confidence=Confidence::Exact;
+            }
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
             // observation from before it, or a tool result for another request, says nothing about it (r1 H3).
@@ -839,7 +843,7 @@ impl Collector {
             // A limit holds until its reset, however old its line is. A prompt before then does not end it (r1 M1).
             let holds=|limit:Option<&EventLimit>|limit.and_then(|l|l.resets_at).is_some_and(|reset|reset>wall);
             let limited=e.kind==E::LimitHit&&holds(e.limit.as_ref())||e.kind==E::TurnStart&&i.view.state==S::Limited&&holds(i.limit.as_ref());
-            let stale=wall.saturating_sub(at)>600000&&!limited;
+            let stale=wall.saturating_sub(at)>600000&&!limited&&!(e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer));
             i.alive=alive.contains(&e.instance).then_some(true);i.reveal_at=None;
             // The registry says what is true now, however long ago it changed, and Codex writes down every end of a turn.
             // So the later lines of the same turn leave it open, and a long command after the restart is not its end.

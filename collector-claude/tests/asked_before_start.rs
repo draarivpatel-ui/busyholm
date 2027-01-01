@@ -5,7 +5,7 @@ use common::*;
 
 use std::sync::Arc;
 
-use busyholm_contracts::{common::{Confidence, NeedsYouReason}, snapshot::{AgentState, SnapshotAgent}};
+use busyholm_contracts::{common::{Confidence, NeedsYouReason, Tool}, snapshot::{AgentState, HooksStatus, SnapshotAgent}};
 use collector::{Adapter, AdapterContext, AdapterRouter, Clock, Collector, CollectorOutput, EventBus, FakeClock, IdentityHasher, ServiceConfig, run_service};
 use collector_claude::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
@@ -242,4 +242,35 @@ fn a_registry_wait_from_before_the_boot_does_not_count() {
         results.push(waiting);
     }
     assert_eq!(results,vec![0,0]);
+}
+
+fn first_delivery(what: &str, installed_before: bool) {
+    let mut r = Run::new();
+    r.collector = Collector::new(r.clock.clone(), 17);
+    r.registry(waiting(what));
+    r.clock.advance(1_000);
+    r.adapter=ClaudeAdapter::new(ClaudeConfig {root:r.scratch.path().into()},Fsx::real());
+    r.adapter.core_mut().set_processes(claude("a").unwrap());
+    if installed_before { r.collector.set_hooks(Tool::Claude, HooksStatus::Installed); }
+    r.collector.rebuild(r.adapter.rebuild(&r.ctx).unwrap()).unwrap();
+    if !installed_before { r.collector.set_hooks(Tool::Claude, HooksStatus::Installed); }
+    r.clock.advance(5_000);
+    let before = r.agent().state;
+    r.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    for _ in 0..10 { r.poll(); }
+    assert_eq!((before,r.agent().state,r.collector.pending_alerts().alerts.len()),(AgentState::Starting,AgentState::NeedsYou,1),"{what} installed_before={installed_before}");
+    assert_eq!(r.collector.coverage_record().entries.len(),1);
+}
+
+#[test]
+fn the_first_live_reminder_of_a_startup_permission_is_not_lost() {
+    first_delivery("permission prompt",true);
+}
+#[test]
+fn the_first_live_reminder_of_a_startup_question_is_not_lost() {
+    first_delivery("input needed",true);
+}
+#[test]
+fn the_first_live_reminder_after_connecting_is_not_lost() {
+    first_delivery("permission prompt",false);
 }

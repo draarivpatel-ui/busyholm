@@ -68,9 +68,6 @@ const CLOSE_CAP = 256;
 // Important POSTs that cannot start at once, kept in memory only. The cap is a backstop;
 // the per-request and per-session memories below already bound ordinary use.
 const CRITICAL_CAP = 256;
-// Volume events are not worth a retry; everything else (alerts above all) is retried once.
-// Of those, quiet-turn token heartbeats are also the least urgent and use only a few sending places.
-const NO_RETRY = new Set(["tool.after", "tokens"]);
 const SEEN_CAP = 256;
 
 const ACTIVITY = new Map([
@@ -87,12 +84,6 @@ const ERROR_CLASS = new Map([
   ["MessageOutputLengthError", "max_output_tokens"],
   ["APIError", "server_error"],
 ]);
-
-const URGENT = new Set([
-  "permission.asked", "question.asked", "permission.replied", "question.replied",
-  "session.idle", "session.error", "session.deleted",
-]);
-const CLOSING = new Set(["permission.replied", "question.replied", "session.idle", "session.error", "session.deleted"]);
 
 const digest = (value) => createHash("sha256").update(String(value)).digest("hex");
 const isObj = (v) => v !== null && typeof v === "object";
@@ -1017,41 +1008,6 @@ function startRuntime(options, onRecovery) {
     return true;
   }
 
-  function lanesSnapshot() {
-    return [...lanes].map(([sid, lane]) => ({
-      sid,
-      items: lane.items.map((item) => ({
-        body: item.body,
-        at: item.at,
-        notBefore: item.notBefore,
-        attempts: item.attempts,
-        retried: item.retried === true,
-      })),
-    }));
-  }
-
-  function adoptLanes(saved) {
-    if (!Array.isArray(saved)) return;
-    for (const savedLane of saved) {
-      const sid = typeof savedLane?.sid === "string" ? savedLane.sid : "";
-      for (const savedItem of Array.isArray(savedLane?.items) ? savedLane.items : []) {
-        const body = savedItem?.body;
-        if (!isLaneBody(body) || laneItems >= CRITICAL_CAP) continue;
-        const lane = laneOf(sid, true);
-        lane.items.push({
-          body,
-          at: typeof savedItem.at === "number" ? savedItem.at : mono(),
-          notBefore: typeof savedItem.notBefore === "number" ? savedItem.notBefore : 0,
-          attempts: Number.isFinite(savedItem.attempts) ? savedItem.attempts : 0,
-          retried: savedItem.retried === true,
-          active: false,
-        });
-        laneItems += 1;
-      }
-    }
-    pumpLanes();
-  }
-
   function runningSnapshot() {
     return [...running].map(([sid, turn]) => ({ sid, psid: turn.psid, at: turn.at, aliveAt: turn.aliveAt ?? 0 }));
   }
@@ -1074,7 +1030,7 @@ function startRuntime(options, onRecovery) {
   // in their lane or the small volume queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state, settle, poke, available, stop, retryCloses, postFinal, hasWork, lanesSnapshot, adoptLanes, runningSnapshot, adoptRunning };
+  return { post, state, settle, poke, available, stop, retryCloses, postFinal, hasWork, runningSnapshot, adoptRunning };
 }
 function dataRows(value) {
   // A list answer that is not the list shape (HTML, null, an object without data) is no evidence at all.
@@ -1397,7 +1353,6 @@ async function setup(ctx) {
     while (runtime.state.deletedSessions.size > SEEN_CAP) runtime.state.deletedSessions.delete(runtime.state.deletedSessions.keys().next().value);
     while (runtime.state.acceptedSessions.size > SEEN_CAP) runtime.state.acceptedSessions.delete(runtime.state.acceptedSessions.keys().next().value);
     while (runtime.state.acceptedRequests.size > SEEN_CAP) runtime.state.acceptedRequests.delete(runtime.state.acceptedRequests.keys().next().value);
-    runtime.adoptLanes(handoff.lanes);
     runtime.adoptRunning(handoff.running);
   }
   runtime.retryCloses();
@@ -1440,7 +1395,6 @@ async function setup(ctx) {
 
   return async () => {
     closed = true;
-    const handedLanes = runtime.lanesSnapshot();
     const handedRunning = runtime.runningSnapshot();
     runtime.stop();
     if (lightTimer) clearTimeout(lightTimer);
@@ -1457,7 +1411,7 @@ async function setup(ctx) {
     // Hand the memory to the next instance of this plugin in this process. Only fingerprints
     // ever live in it, and a process end takes it away with everything else.
     const ending = unwatchEnd();
-    if (!ending && (runtime.state.sessions.size > 0 || runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0 || runtime.state.deletedSessions.size > 0 || handedLanes.length > 0 || handedRunning.length > 0)) {
+    if (!ending && (runtime.state.sessions.size > 0 || runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0 || runtime.state.deletedSessions.size > 0 || handedRunning.length > 0)) {
       const root = isObj(globalThis.__busyholmHandoff) ? globalThis.__busyholmHandoff : (globalThis.__busyholmHandoff = {});
       root[locationKey] = {
         waits: [...runtime.state.waits.values()],
@@ -1466,7 +1420,6 @@ async function setup(ctx) {
         deleted: [...runtime.state.deletedSessions].map(([sid, gone]) => ({ sid, psid: gone.psid, done: gone.done === true })),
         acceptedSessions: [...runtime.state.acceptedSessions.keys()],
         acceptedRequests: [...runtime.state.acceptedRequests.keys()],
-        lanes: handedLanes,
         running: handedRunning,
       };
     }

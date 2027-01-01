@@ -728,8 +728,8 @@ impl Collector {
                 let stop_first=unseen&&e.agent==Tool::Codex&&e.source==EventSource::Hook&&e.turn_id.is_some();
                 if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&(i.turn_started.is_some()||stop_first)) {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
-                    if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
                     if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id {self.rejected+=1;return Ok(self.emit(moments));}
+                    if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
                     if let Some(key)=turn_key {self.completed.insert(key,mono);}
                     if e.kind==E::TurnEnd {let mut m=notice(M::TurnEnd,wall,Some(i));m.turn_ms=i.turn_started.map(|start|mono.saturating_sub(start).min(604800000) as u32);moments.push(m);self.ledger.count(e.agent,wall,if main{Counter::Turns}else{Counter::SubagentTurns});}
                     else if main{self.ledger.count(e.agent,wall,Counter::Interrupted);}

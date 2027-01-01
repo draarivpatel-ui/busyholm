@@ -218,6 +218,22 @@ fn a_waiting_child_kept_by_another_opencode_outlives_its_parents_server() {
     assert_eq!(w.wait(15), 1, "the living server still speaks for the waiting child");
 }
 
+
+#[test]
+fn a_stale_codex_stop_does_not_make_the_real_answer_stale() {
+    let mut w = World::new(vec![process("codex", 7), process("codex", 8)], |source| sidecar::codex_adapter(CodexAdapter::new(), Some(Box::new(source))));
+    w.hook("UserPromptSubmit", json!({"turn_id": "old"}));
+    w.clock.advance(1_000);
+    w.hook("UserPromptSubmit", json!({"turn_id": "new"}));
+    w.hook("PreToolUse", json!({"turn_id": "new", "tool_use_id": "live", "tool_name": "request_user_input"}));
+    assert_eq!(w.wait(0), 1);
+    w.clock.advance(100);
+    w.hook("Stop", json!({"turn_id": "old"}));
+    assert_eq!(w.wait(2), 1);
+    w.hook("PostToolUse", json!({"turn_id": "new", "tool_use_id": "live", "tool_name": "request_user_input"}));
+    assert_eq!(w.wait(7), 0, "the answer to the current request counts");
+}
+
 #[test]
 fn a_killed_codex_takes_its_alerts_with_it() {
     let mut w = codex(vec![process("codex", 7), process("zsh", 1)]);

@@ -257,6 +257,7 @@ fn a_resumed_codex_chat_still_finishes_when_its_stop_came_first() {
     w.hook("Stop",json!({"turn_id":"next"}));
     w.hook("UserPromptSubmit",json!({"turn_id":"next"}));
     w.wait(1);
+    assert_eq!(w.core.snapshot().agents[0].state,AgentState::YourTurn,"the late prompt does not reopen the stopped turn");
     for ty in ["task_started","task_complete"] {
         let line=json!({"type":"event_msg","timestamp":NOW+6000,"payload":{"type":ty,"turn_id":"next"}});
         assert_eq!(record_rollout(&mut w,&mut stream,line),1);

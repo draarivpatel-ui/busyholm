@@ -45,7 +45,7 @@ test('settings controls stay inside the window at 320 px', async () => {
   await p.goto(h.base + 'settings.html');
   await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
   const controls = await p.evaluate(() =>
-    ['#c-strip-height', '#c-agents-species-other', '#c-ambient-shortcut', '#c-sound-quiet_hours-start', '#run-setup'].map((sel) => {
+    ['#c-strip-height', '#c-agents-species-other', '#c-ambient-shortcut', '#c-sound-volume', '#run-setup'].map((sel) => {
       const el = document.querySelector(sel);
       const r = el.getBoundingClientRect();
       return { sel, left: r.left, right: r.right, width: r.width, viewport: innerWidth };
@@ -76,15 +76,15 @@ test('onboarding actions stay inside the window at 320 px', async () => {
     }
   };
   await p.goto(h.base + 'onboarding.html');
-  await p.waitForSelector('[data-step="welcome"]:not([hidden])');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
   assertInside(await footButtons(), 'welcome action');
   await p.goto(h.base + 'onboarding.html?step=choose');
-  await p.waitForSelector('[data-step="choose"]:not([hidden])');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'choose');
   const buttons = await footButtons();
   assert.ok(buttons.length >= 2, 'the footer actions are present');
   assertInside(buttons, 'choose action');
   await p.goto(h.base + 'onboarding.html?step=strip');
-  await p.waitForSelector('[data-step="strip"]:not([hidden])');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'strip');
   const sizes = await p.evaluate(() =>
     [...document.querySelectorAll('.ob-sizes label, .ob-sizes input')].map((el) => {
       const r = el.getBoundingClientRect();

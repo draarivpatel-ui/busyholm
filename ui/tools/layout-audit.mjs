@@ -368,6 +368,16 @@ for (const section of ['agents', 'strip', 'privacy', 'other']) {
     await p.waitForTimeout(250);
   });
 }
+await shot('settings-strip-control-min-light-1x', 'settings', 'twelve', { viewport: { width: 320, height: 320 }, connect: 'connected' }, async (p) => {
+  await p.click('[data-section="strip"]');
+  await p.evaluate(() => {
+    const pane = document.getElementById('pane');
+    const el = document.getElementById('c-strip-height');
+    pane.scrollLeft = 0;
+    pane.scrollTop = Math.max(0, el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - 130);
+  });
+  await p.waitForTimeout(150);
+});
 await shot('settings-ambient-control-min-light-1x', 'settings', 'twelve', { viewport: { width: 320, height: 320 }, connect: 'connected' }, async (p) => {
   await p.evaluate(() => {
     const pane = document.getElementById('pane');

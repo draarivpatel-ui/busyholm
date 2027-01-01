@@ -445,10 +445,13 @@ function startRuntime(options, onRecovery, previous) {
     laneTimerState.timer = setTimeout(() => { laneTimerState.timer = null; pumpLanes(); }, delay);
     if (typeof laneTimerState.timer?.unref === "function") laneTimerState.timer.unref();
   }
-  function obsolete({ body, row, session, at, attempts, turn }, now) {
+  const deletionDeadline = ({ body, session, at }) =>
+    isDeletion(body) && !session.sent ? at + PENDING_MAX_AGE_MS : Infinity;
+  function obsolete(item, now) {
+    const { body, row, session, at, attempts, turn } = item;
     if (isAsk(body)) return state.waits.get(requestKey(row)) !== row;
     if (isReply(body)) return !row.sent;
-    if (isDeletion(body)) return !session.sent && now - at >= PENDING_MAX_AGE_MS;
+    if (isDeletion(body)) return now >= deletionDeadline(item);
     return now - at >= PENDING_MAX_AGE_MS || (attempts && isEnding(body) && session.turn > turn);
   }
   function removeHead(lane) {
@@ -515,7 +518,7 @@ function startRuntime(options, onRecovery, previous) {
       while (lane.length && obsolete(lane[0], now)) removeHead(lane);
       if (!lane.length || !runtime) continue;
       const item = lane[0];
-      if (item.notBefore > now) nextAt = Math.min(nextAt, item.notBefore);
+      if (item.notBefore > now) nextAt = Math.min(nextAt, item.notBefore, deletionDeadline(item));
       else if (inFlight < MAX_URGENT_IN_FLIGHT) startLaneItem(lane);
     }
     if (Number.isFinite(nextAt)) scheduleLanePump(Math.max(1, nextAt - mono()));
@@ -548,19 +551,20 @@ function startRuntime(options, onRecovery, previous) {
     if (gen !== generation) return;
     generation += 1; runtime = null; failures += 1; lostRuntime = true;
     nextAttemptAt = mono() + backoff();
-    scheduleRetry();
   }
   function scheduleRetry() {
     if (stopping || runtime || retryTimer || (volumePending.length === 0 && lanes.size === 0)) return;
-    const wait = Math.max(0, nextAttemptAt - mono());
+    let due = nextAttemptAt;
+    for (const lane of lanes.values()) if (!active.has(lane)) due = Math.min(due, deletionDeadline(lane[0]));
     retryTimer = setTimeout(() => {
       retryTimer = null;
       if (stopping) return;
-      if (runtime) {
+      if (runtime || due < nextAttemptAt) {
         flushVolume();
         pumpLanes();
+        scheduleRetry(); // Expiry can precede the next allowed runtime read.
       } else if (!refreshing) void refresh();
-    }, wait);
+    }, Math.max(0, due - mono()));
     if (typeof retryTimer?.unref === "function") retryTimer.unref();
   }
   function transmit(body, low, finish, session, force = false) {
@@ -585,6 +589,7 @@ function startRuntime(options, onRecovery, previous) {
       if (session && outcome !== "accepted" && outcome !== "unknown") session.sent -= 1;
       try { finish(outcome); } catch { /* transport repair is best effort */ }
       pumpLanes();
+      scheduleRetry();
     };
     // A transport that ignores the abort signal must not pin the lane forever.
     timer = setTimeout(() => {

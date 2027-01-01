@@ -57,7 +57,7 @@ export async function start() {
     browser,
     /** A fresh page with the fake core. init: { snapshot, settings, worldInputs, connect, onboarded, os, boot }. */
     async page(init, opts = {}) {
-      const ctx = await browser.newContext({ viewport: opts.viewport || { width: 360, height: 480 }, deviceScaleFactor: opts.dpr || 1, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'no-preference' });
+      const ctx = await browser.newContext({ viewport: opts.viewport || { width: 360, height: 480 }, deviceScaleFactor: opts.dpr || 1, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'no-preference', ...(opts.locale ? { locale: opts.locale } : {}) });
       const page = await ctx.newPage();
       const errors = [];
       page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));

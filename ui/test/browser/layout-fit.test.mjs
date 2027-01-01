@@ -107,6 +107,38 @@ test('onboarding text stays inside its card at narrow boundary widths', async ()
   }
 });
 
+
+function measureSelectsAndSidebar() {
+  const hidden = (el) => !el || !!el.closest('[hidden], .sr-only') || getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility !== 'visible';
+  const canvas = document.createElement('canvas').getContext('2d');
+  const fontOf = (el) => {
+    const cs = getComputedStyle(el);
+    return `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  };
+  const selects = [...document.querySelectorAll('select')].flatMap((el) => {
+    if (hidden(el)) return [];
+    const cs = getComputedStyle(el);
+    canvas.font = fontOf(el);
+    const text = el.selectedOptions[0] ? el.selectedOptions[0].textContent.trim() : '';
+    const width = canvas.measureText(text).width;
+    const available = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    return [{ id: el.id, text, textWidth: +width.toFixed(2), available: +available.toFixed(2), fits: width <= available + 1 }];
+  });
+  const sidebar = [...document.querySelectorAll('.nav-btn')].map((btn) => {
+    const label = [...btn.querySelectorAll('span')].pop();
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+    const cs = getComputedStyle(btn);
+    const box = btn.getBoundingClientRect();
+    const contentRight = box.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+    const right = rects.length ? Math.max(...rects.map((r) => r.right)) : box.left;
+    const lines = new Set(rects.map((r) => r.top.toFixed(1))).size;
+    return { text: label.textContent.trim(), lines, right: +right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: lines <= 1 && right <= contentRight + 1 };
+  });
+  return { selects, sidebar };
+}
+
 test('small switches stay beside their row text below 420 px', async () => {
   for (const width of [320, 360, 420]) {
     const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
@@ -124,6 +156,20 @@ test('small switches stay beside their row text below 420 px', async () => {
     );
     assert.ok(rows.length >= 8, 'switch rows are present');
     for (const row of rows) assert.ok(row.sameLine, width + ' px switch row moved under its text: ' + JSON.stringify(row));
+    await p.ctx.close();
+  }
+});
+
+
+test('narrow settings menus and sidebar labels remain readable', async () => {
+  for (const width of [320, 360, 420]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
+    await p.goto(h.base + 'settings.html?noredirect=1');
+    await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    const m = await p.evaluate(measureSelectsAndSidebar);
+    assert.deepEqual(m.selects.filter((x) => !x.fits), [], 'selected menu text does not fit at ' + width + ' px');
+    assert.deepEqual(m.sidebar.filter((x) => !x.fits), [], 'sidebar label does not fit at ' + width + ' px');
+    assert.deepEqual(p.errors, []);
     await p.ctx.close();
   }
 });

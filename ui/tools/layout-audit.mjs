@@ -277,6 +277,10 @@ async function measure(page) {
       el.scrollTop = old;
     }
     const focusables = [...document.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')].filter((el) => !el.disabled && vis(el) && el.tabIndex >= 0);
+    const initialControls = focusables.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { selector: sel(el), text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 80), outX: r.left < -1 || r.right > innerWidth + 1, fullyInside: r.left >= -1 && r.top >= -1 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1, rect: [r.x, r.y, r.width, r.height] };
+    });
     const focus = [];
     const active = document.activeElement;
     for (const el of focusables) {
@@ -290,6 +294,7 @@ async function measure(page) {
       viewport: [innerWidth, innerHeight], documentSize: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
       clipped, overlaps: overlaps.slice(0, 40), overlapCount: overlaps.length,
       badFocus: focus.filter((x) => !x.visibleInViewport), partialFocus: focus.filter((x) => x.visibleInViewport && !x.fullyInside),
+      initialOutX: initialControls.filter((x) => x.outX),
       badScroll: scrollers.filter((x) => !x.reached || !x.lastChildInside), scrollers: scrollers.length,
       controls: focus.length,
     };
@@ -307,6 +312,7 @@ async function shot(name, surface, snapKind, opts = {}, before) {
   const dpr = opts.dpr || 1;
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: dpr, colorScheme: opts.theme || 'light', reducedMotion: 'reduce' });
   const page = await ctx.newPage();
+  page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
@@ -362,6 +368,29 @@ for (const section of ['agents', 'strip', 'privacy', 'other']) {
     await p.waitForTimeout(250);
   });
 }
+await shot('settings-ambient-control-min-light-1x', 'settings', 'twelve', { viewport: { width: 320, height: 320 }, connect: 'connected' }, async (p) => {
+  await p.evaluate(() => {
+    const pane = document.getElementById('pane');
+    const el = document.getElementById('c-ambient-shortcut');
+    pane.scrollLeft = 0;
+    pane.scrollTop = Math.max(0, el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - 130);
+  });
+  await p.waitForTimeout(150);
+});
+await shot('settings-species-control-min-light-1x', 'settings', 'twelve', { viewport: { width: 320, height: 320 }, connect: 'connected' }, async (p) => {
+  await p.evaluate(() => {
+    const pane = document.getElementById('pane');
+    const el = document.getElementById('c-agents-species-other');
+    pane.scrollLeft = 0;
+    pane.scrollTop = Math.max(0, el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop - 130);
+  });
+  await p.waitForTimeout(150);
+});
+await shot('settings-delete-dialog-min-light-1x', 'settings', 'twelve', { viewport: { width: 320, height: 320 }, connect: 'connected' }, async (p) => {
+  await p.click('#delete-everything');
+  await p.waitForSelector('dialog[open]');
+  await p.waitForTimeout(300);
+});
 await shot('settings-agents-missing-light-1x', 'settings', 'missing', { viewport: { width: 560, height: 640 }, connect: 'missing' });
 await shot('settings-connect-dialog-light-1x', 'settings', 'twelve', { viewport: { width: 560, height: 640 }, connect: 'long' }, async (p) => {
   await p.click('[data-part="claude_hooks"]');
@@ -436,6 +465,7 @@ const summary = {
   overlaps: records.flatMap((r) => (r.measured?.overlaps || []).map((x) => ({ shot: r.name, ...x }))),
   badFocus: records.flatMap((r) => (r.measured?.badFocus || []).map((x) => ({ shot: r.name, ...x }))),
   partialFocus: records.flatMap((r) => (r.measured?.partialFocus || []).map((x) => ({ shot: r.name, ...x }))),
+  initialOutX: records.flatMap((r) => (r.measured?.initialOutX || []).map((x) => ({ shot: r.name, ...x }))),
   badScroll: records.flatMap((r) => (r.measured?.badScroll || []).map((x) => ({ shot: r.name, ...x }))),
   pageErrors: records.filter((r) => r.errors.length).map((r) => ({ shot: r.name, errors: r.errors })),
 };

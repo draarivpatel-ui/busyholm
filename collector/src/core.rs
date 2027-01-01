@@ -78,7 +78,7 @@ impl Instance {
             _=>{}
         }
         // Pending alerts need positive evidence that the session disappeared.
-        // A limited state needs a good signal, never a clock-only recovery.
+        // A limited state of another tool needs a good signal, never a clock-only recovery.
         // A quiet session whose child still waits (or is limited) is not removed either: remove() takes every
         // child with it, also one in needs_you, and its alert would be lost (review: a waiting Codex subagent
         // disappeared after 30 minutes of a silent main session).
@@ -86,6 +86,8 @@ impl Instance {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
             else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
+        // OpenCode repeats a live limit wait. When that repeat stops, the wait is not known to be live.
+        if self.view.state==S::Limited&&self.view.tool==Tool::Opencode {deadlines.push((self.last_activity+180000,Some(S::Unknown)));}
         // Nobody can go on in a session that is over, so its limit is only news.
         if self.view.state==S::Limited&&self.over&&!child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         deadlines.into_iter().min_by_key(|x|x.0)
@@ -735,7 +737,7 @@ impl Collector {
                 if i.view.state!=S::Error {moments.push(notice(M::Error,wall,Some(i)));if main{self.ledger.count(e.agent,wall,Counter::Errors);}}
                 i.error_pending=true;i.turn_started=None;i.codex_open=false;i.registry_busy=false;i.state(S::Error,wall,mono,e.confidence);
             }
-            E::LimitHit if e.agent==Tool::Opencode&&i.view.state==S::NeedsYou=> {self.rejected+=1;}
+            E::LimitHit if e.agent==Tool::Opencode&&i.view.state==S::NeedsYou&&!i.restored=> {self.rejected+=1;}
             E::LimitHit=> {
                 if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
                 i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.codex_open=false;i.registry_busy=false;

@@ -139,3 +139,60 @@ fn an_opencode_limit_hit_does_not_replace_an_open_wait() {
         assert_eq!(snap.agents[0].state, AgentState::NeedsYou, "a rebuild must keep the open {ask}");
     }
 }
+
+/// A live OpenCode limit is repeated by its plugin. When that repeat stops, the resident must not
+/// stay limited for ever, but a repeat after the quiet time starts the wait again.
+#[test]
+fn an_opencode_limit_without_a_repeat_fades_and_a_later_repeat_returns() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(1000);
+    c.ingest(event("limit_hit", 1, None, clock.now_ms())).unwrap();
+    assert_eq!(c.snapshot().agents[0].state, AgentState::Limited);
+
+    for _ in 0..15 {
+        clock.advance(40000);
+        c.ingest(event("limit_hit", 1, None, clock.now_ms())).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::Limited, "a repeat every 40 s keeps the live wait");
+    }
+
+    clock.advance(181000);
+    c.tick();
+    let snap = c.snapshot();
+    snap.validate().unwrap();
+    assert_eq!(snap.agents[0].state, AgentState::Unknown, "181 s without a repeat ends the limit sign");
+
+    clock.advance(1000);
+    c.ingest(event("limit_hit", 1, None, clock.now_ms())).unwrap();
+    assert_eq!(c.snapshot().agents[0].state, AgentState::Limited, "a later repeat is a live wait again");
+}
+
+/// A restored OpenCode alert is only a memory of the process that asked. A limit repeat from the
+/// process that carries the session now proves that this process is not holding that question open.
+#[test]
+fn a_restored_opencode_wait_does_not_hide_a_new_limit_but_a_confirmed_one_does() {
+    for confirmed in [false, true] {
+        let clock = Arc::new(FakeClock::new(NOW));
+        let mut original = Collector::new(clock.clone(), 7);
+        original.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+        clock.advance(1000);
+        original.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+        clock.advance(1000);
+        original.ingest(event("needs_permission", 1, Some(77), clock.now_ms())).unwrap();
+        let pending = original.pending_alerts();
+
+        let mut c = Collector::new(clock.clone(), 7);
+        c.restore_pending(pending).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::NeedsYou);
+        if confirmed {
+            clock.advance(1000);
+            c.ingest(event("needs_permission", 1, Some(77), clock.now_ms())).unwrap();
+            assert_eq!(c.snapshot().agents[0].state, AgentState::NeedsYou);
+        }
+        clock.advance(1000);
+        c.ingest(event("limit_hit", 1, None, clock.now_ms())).unwrap();
+        let expected = if confirmed { AgentState::NeedsYou } else { AgentState::Limited };
+        assert_eq!(c.snapshot().agents[0].state, expected, "confirmed={confirmed}");
+    }
+}

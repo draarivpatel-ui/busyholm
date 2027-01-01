@@ -2,12 +2,12 @@
 
 ## 0.1.13
 
-- OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs.
+- OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs (not yet for OpenCode Desktop on a Mac or Linux).
 - OpenCode 1 shows a used-up OpenCode plan, or a limit the provider calls a usage limit, as limited instead of working.
 - Claude Code questions are labelled as questions and counted once.
 - OpenCode 2 workspaces that share a folder keep their running turns separate.
 
-Reconnect OpenCode in Settings to update the plugin.
+Reconnect OpenCode in Settings, then restart OpenCode 1.
 
 ## 0.1.12
 

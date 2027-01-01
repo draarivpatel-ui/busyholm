@@ -231,7 +231,7 @@ function errorClassOf(error) {
 function isUsageLimit(status) {
   if (status.type !== "retry") return false;
   const reason = isObj(status.action) ? status.action.reason : null;
-  return reason === "free_tier_limit" || reason === "account_rate_limit" || /\busage limit\b/i.test(str(status.message) ?? "");
+  return reason === "free_tier_limit" || reason === "account_rate_limit" || /\busage[ _]limits?(?![a-z])/i.test(str(status.message) ?? "");
 }
 
 // Map one OpenCode bus event to zero or one wire bodies. OpenCode 1 envelopes carry
@@ -727,9 +727,9 @@ function startRuntime(options, onRecovery, previous) {
     if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
   }
   function noteTurn(body) {
-    const limited = body.type === "session.limited";
-    if (limited || body.type === "session.busy" || running.has(body.sid)) {
+    if (body.type === "session.limited" || body.type === "session.busy" || running.has(body.sid)) {
       const prior = running.get(body.sid);
+      const limited = body.type === "session.limited" || ((isAsk(body) || isReply(body)) && prior?.limited === true);
       running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0, limited });
     }
     if (isEnding(body) || body.type === "session.deleted") running.delete(body.sid);

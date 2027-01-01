@@ -365,9 +365,10 @@ test("OpenCode 1 waiting for a usage limit is limited, a short retry is work", a
   await retry("Provider is overloaded");
   await retry("Rate limit reached, slow down");
   await retry("terminated");
+  await retry("Rate limit reached, try again in 1.2s");
   await pause(20);
-  assert.equal(count("session.limited"), 0, "a short retry is no usage limit");
-  for (const [message, reason] of [["The usage limit has been reached"], ["Free usage exceeded, subscribe to Go", "free_tier_limit"], ["Limit BHCANARY_x", "account_rate_limit"]]) {
+  assert.equal(count("session.limited"), 0, "a short retry or an ordinary rate limit of seconds is no usage limit");
+  for (const [message, reason] of [["The usage limit has been reached"], ["You have reached your specified API usage limits"], ["usage_limit_reached"], ["Free usage exceeded, subscribe to Go", "free_tier_limit"], ["Limit BHCANARY_x", "account_rate_limit"]]) {
     await status({ type: "busy" });
     const before = count("session.limited");
     await retry(message, reason);
@@ -387,6 +388,31 @@ test("OpenCode 1 waiting for a usage limit is limited, a short retry is work", a
   await pause(150);
   assert.equal(count("session.limited"), ended, "nothing after the end");
   assert.ok(!posts.some((p) => /usage|CANARY|slow/i.test(p.raw)), "the message goes nowhere");
+});
+
+test("an OpenCode 1 usage-limit wait is named again after its permission is answered", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const hooks = await start(options);
+  const count = (type) => posts.filter((p) => p.body.type === type).length;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick();
+  const status = (value) => hooks.event({ event: { type: "session.status", properties: { sessionID: SID, status: value } } });
+  await status({ type: "busy" });
+  await status({ type: "retry", attempt: 1, message: "The usage limit has been reached", next: 1 });
+  await pause(90);
+  assert.ok(count("session.limited") >= 2, "the live wait is repeated before the question");
+  await hooks.event({ event: { type: "permission.asked", properties: { sessionID: SID, id: "per_limit_wait", action: "proof", resources: ["proof"] } } });
+  await pause(20);
+  const whileOpen = count("session.limited");
+  await pause(100);
+  assert.equal(count("session.limited"), whileOpen, "an open permission is no work and needs no repeat");
+  await hooks.event({ event: { type: "permission.replied", properties: { sessionID: SID, requestID: "per_limit_wait", reply: "once" } } });
+  await pause(20);
+  const answered = count("session.limited");
+  await pause(120);
+  assert.ok(count("session.limited") > answered, "the same limit wait is repeated again after the answer");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
 });
 
 for (const version of [1, 2]) {

@@ -134,8 +134,10 @@ select:disabled, .text:disabled, .time:disabled { opacity: .5; }
 [aria-invalid="true"] { border-color: var(--error); }
 
 @media (max-width: 420px) {
-  .pane { padding: 16px 12px 24px; }
-  .row { padding-left: 10px; padding-right: 10px; }
+  .side { width: 134px; padding-left: 4px; padding-right: 4px; }
+  .nav-btn { gap: 8px; padding-left: 4px; padding-right: 4px; }
+  .pane { padding: 16px 6px 24px; }
+  .row { padding-left: 6px; padding-right: 6px; }
   .row-text { flex: 1 1 100%; }
   .row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
   fieldset > * { min-width: 0; }
@@ -144,9 +146,9 @@ select:disabled, .text:disabled, .time:disabled { opacity: .5; }
   .row:has(> .row-control > .switch:only-child) > .row-control { flex: none; }
   .select-wrap, select, .text, .time { max-width: 100%; }
   .select-wrap, select, .text { width: 100%; }
-  select { min-width: 0; }
-  .row-control .range { flex: 0 0 100%; width: 100%; min-width: 0; max-width: 100%; }
-  .row-control .value { flex: 0 0 100%; min-width: 0; text-align: right; }
+  select { min-width: 0; padding-right: 22px; padding-left: 8px; }
+  .row-control .range { flex: 0 0 100%; }
+  .row-control .value { flex: 0 0 100%; }
   .btn { max-width: 100%; white-space: normal; }
 }
 

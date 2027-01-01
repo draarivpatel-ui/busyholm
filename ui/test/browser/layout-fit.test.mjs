@@ -139,6 +139,22 @@ function measureSelectsAndSidebar() {
   return { selects, sidebar };
 }
 
+
+function measurePreviewPaths() {
+  return [...document.querySelectorAll('.ob-check small.ob-path, .ob-file-head code')].flatMap((el) => {
+    if (el.closest('[hidden]')) return [];
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+    const right = rects.length ? Math.max(...rects.map((r) => r.right)) : el.getBoundingClientRect().right;
+    const card = el.closest('.ob-check, .ob-file');
+    const cs = getComputedStyle(card);
+    const box = card.getBoundingClientRect();
+    const contentRight = box.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+    return [{ text: el.textContent, right: +right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: right <= contentRight + 1 }];
+  });
+}
+
 test('small switches stay beside their row text below 420 px', async () => {
   for (const width of [320, 360, 420]) {
     const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
@@ -173,6 +189,25 @@ test('narrow settings menus and sidebar labels remain readable', async () => {
     assert.deepEqual(p.errors, []);
     await p.ctx.close();
   }
+});
+
+
+test('long hook paths stay inside the first-run cards at 320 px', async () => {
+  const connect = JSON.parse(JSON.stringify(CONNECT));
+  const base = 'C:\\Users\\Aariv Patel\\AppData\\Roaming\\Busyholm\\agent-configuration\\';
+  const names = ['claudecodehookswithaveryverylongunbrokenfilename.json', 'claudecodestatuslinewithaveryverylongunbrokenfilename.json', 'codexhookswithaveryverylongunbrokenfilename.json', 'opencodepluginwithaveryverylongunbrokenfilename.json'];
+  connect.parts.forEach((part, i) => { part.path = base + names[i % names.length]; });
+  const p = await h.page({ settings: DEFAULT_SETTINGS, connect, onboarded: false, surface: 'settings' }, { viewport: { width: 320, height: 640 } });
+  await p.goto(h.base + 'onboarding.html');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
+  await p.click('#ob-next');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'choose');
+  assert.deepEqual((await p.evaluate(measurePreviewPaths)).filter((x) => !x.fits), [], 'choose path leaves its card');
+  await p.click('#ob-next');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'preview');
+  assert.deepEqual((await p.evaluate(measurePreviewPaths)).filter((x) => !x.fits), [], 'preview path leaves its card');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
 });
 
 test('details wraps long names and detail text instead of cutting them off', async () => {

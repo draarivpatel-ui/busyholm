@@ -30,6 +30,8 @@ fn lifecycle_events_map_to_the_contract_kinds() {
     assert_eq!((e.t, e.et), (NOW, Some(NOW - 5)));
 
     assert_eq!(one(base("session.busy")).kind, EventKind::TurnStart);
+    let limited = one(base("session.limited"));
+    assert_eq!((limited.kind, limited.limit), (EventKind::LimitHit, None), "whose limit it is stays unknown");
     let idle = one(base("session.idle"));
     assert_eq!(idle.kind, EventKind::TurnEnd);
     assert_eq!(idle.detail.unwrap().stop_reason, Some(StopReason::EndTurn));

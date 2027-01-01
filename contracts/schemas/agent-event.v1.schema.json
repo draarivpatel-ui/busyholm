@@ -173,11 +173,17 @@
       }
     },
     {
-      "description": "limit is present exactly when kind is limit_hit.",
+      "description": "limit is present exactly when kind is limit_hit and agent is claude or codex.",
       "if": {
         "properties": {
           "kind": {
             "const": "limit_hit"
+          },
+          "agent": {
+            "enum": [
+              "claude",
+              "codex"
+            ]
           }
         }
       },

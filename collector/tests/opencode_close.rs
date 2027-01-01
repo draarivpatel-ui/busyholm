@@ -79,3 +79,28 @@ fn an_answer_for_a_known_opencode_session_still_clears_its_alert() {
     assert_eq!(snap.attention.needs_you, 0);
     assert_eq!(snap.agents[0].state, AgentState::Working, "the turn itself continues after its question closes");
 }
+
+/// OpenCode waits for a usage limit in the middle of its turn and then goes on by itself.
+#[test]
+fn a_usage_limit_of_opencode_shows_until_the_model_answers_or_the_turn_is_over() {
+    for (after, state) in [("heartbeat", AgentState::Working), ("turn_end", AgentState::YourTurn), ("turn_interrupted", AgentState::YourTurn), ("error", AgentState::Error)] {
+        for told in [true, false] {
+            let clock = Arc::new(FakeClock::new(NOW));
+            let mut c = Collector::new(clock.clone(), 7);
+            let mut say = |kind: &str| {
+                clock.advance(3000);
+                let out = c.ingest(event(kind, 1, None, clock.now_ms())).unwrap();
+                for o in &out { if let collector::CollectorOutput::Moment(m) = o { m.validate().unwrap(); } }
+                let snap = c.snapshot();
+                snap.validate().unwrap();
+                snap.agents[0].state
+            };
+            // Busyholm may come back in the middle of the wait and never hear of the start.
+            if told { assert_eq!(say("turn_start"), AgentState::Working); }
+            assert_eq!(say("limit_hit"), AgentState::Limited);
+            assert_eq!(say("limit_hit"), AgentState::Limited, "said again");
+            assert_eq!(say("turn_start"), AgentState::Limited, "the next attempt may meet the same limit");
+            assert_eq!(say(after), state, "{after}");
+        }
+    }
+}

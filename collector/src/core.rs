@@ -633,6 +633,8 @@ impl Collector {
         let answered_retry=match e.kind {
             E::Heartbeat=>!idle_notification&&e.source!=EventSource::Process,
             E::ToolEnd|E::Answered|E::NeedsPermission|E::NeedsAnswer|E::TurnEnd=>true,
+            // The wait of OpenCode is a part of its turn, so stopping the turn ends it.
+            E::TurnInterrupted=>e.agent==Tool::Opencode,
             _=>false,
         };
         if i.view.state==S::Limited&&i.turn_started.is_some()&&answered_retry {
@@ -734,8 +736,10 @@ impl Collector {
                 i.error_pending=true;i.turn_started=None;i.codex_open=false;i.registry_busy=false;i.state(S::Error,wall,mono,e.confidence);
             }
             E::LimitHit=> {
-                if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);moments.push(m);if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
-                i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.turn_started=None;i.codex_open=false;i.registry_busy=false;
+                if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
+                i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.codex_open=false;i.registry_busy=false;
+                // OpenCode waits for its limit in the middle of the turn and then goes on by itself.
+                if e.agent==Tool::Opencode {i.turn_started.get_or_insert(mono);}else{i.turn_started=None;}
             }
             E::SessionEnd=> {self.remove(&e.instance);}
             E::ProcessDown|E::UsageSample=>{}

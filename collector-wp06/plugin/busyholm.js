@@ -226,6 +226,14 @@ function errorClassOf(error) {
   return "unknown";
 }
 
+// OpenCode 1 waits for a usage limit as it waits after a broken stream or a busy provider: as a retry.
+// Only its own word for a spent plan, or a message that says "usage limit", is one. The message goes nowhere.
+function isUsageLimit(status) {
+  if (status.type !== "retry") return false;
+  const reason = isObj(status.action) ? status.action.reason : null;
+  return reason === "free_tier_limit" || reason === "account_rate_limit" || /\busage limit\b/i.test(str(status.message) ?? "");
+}
+
 // Map one OpenCode bus event to zero or one wire bodies. OpenCode 1 envelopes carry
 // properties; OpenCode 2 envelopes carry data. Both are read here so the legacy server()
 // hook keeps working while setup(ctx) subscribes to the OpenCode 2 names.
@@ -266,8 +274,9 @@ function fromEvent(event, state) {
       const id = str(props.sessionID);
       if (!id || sessionWasDeleted(state, id)) return null;
       if (event.type === "session.execution.started") return wire("session.busy", ids(state, id));
-      const kind = isObj(props.status) ? props.status.type : null;
-      return kind === "busy" ? wire("session.busy", ids(state, id)) : null;
+      const status = isObj(props.status) ? props.status : {};
+      if (isUsageLimit(status)) return wire("session.limited", ids(state, id));
+      return status.type === "busy" ? wire("session.busy", ids(state, id)) : null;
     }
     case "session.execution.succeeded":
     case "session.idle":
@@ -435,7 +444,7 @@ function startRuntime(options, onRecovery, previous) {
   const isReply = (body) => body?.type === "permission.replied" || body?.type === "question.replied";
   const isDeletion = (body) => body?.type === "session.deleted";
   const isEnding = (body) => body?.type === "session.idle" || body?.type === "session.error";
-  const isEphemeral = (body) => body?.type === "session.created" || body?.type === "session.busy" || isEnding(body);
+  const isEphemeral = (body) => ["session.created", "session.busy", "session.limited"].includes(body?.type) || isEnding(body);
   const isLaneBody = (body) => isAsk(body) || isReply(body) || isDeletion(body) || isEphemeral(body);
   function scheduleLanePump(delay = 0) {
     if (stopping) return;
@@ -695,6 +704,8 @@ function startRuntime(options, onRecovery, previous) {
         const heard = Math.max(turn.at, turn.aliveAt ?? 0);
         // A question is no work, and a turn heard of a moment ago needs no second word.
         if (!runtime || waiting.has(sid) || now - heard < aliveMs / 2) continue;
+        // A turn that waits for a usage limit does not work. Saying so again also tells a Busyholm that came back.
+        if (turn.limited) { post(wire("session.limited", { sid, psid: turn.psid })); continue; }
         const body = { ...wire("tokens", { sid, psid: turn.psid }), tok: 0 };
         if (!sendVolume(body)) {
           aliveNext = sid;
@@ -715,9 +726,10 @@ function startRuntime(options, onRecovery, previous) {
     if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
   }
   function noteTurn(body) {
-    if (body.type === "session.busy" || running.has(body.sid)) {
+    const limited = body.type === "session.limited";
+    if (limited || body.type === "session.busy" || running.has(body.sid)) {
       const prior = running.get(body.sid);
-      running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0 });
+      running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0, limited });
     }
     if (isEnding(body) || body.type === "session.deleted") running.delete(body.sid);
     if (running.size > SEEN_CAP) running.delete(running.keys().next().value);

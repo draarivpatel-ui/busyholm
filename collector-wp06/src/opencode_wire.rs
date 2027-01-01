@@ -133,6 +133,7 @@ pub fn map_wire(body: &[u8], ids: &dyn Identity, now_ms: u64, root: &str) -> Res
         "session.created" => (EventKind::SessionStart, None, None),
         "session.deleted" => (EventKind::SessionEnd, Some(EventDetail { end_reason: Some(EndReason::Other), ..detail() }), None),
         "session.busy" => (EventKind::TurnStart, None, None),
+        "session.limited" => (EventKind::LimitHit, None, None),
         "session.idle" => (EventKind::TurnEnd, Some(EventDetail { stop_reason: Some(StopReason::EndTurn), ..detail() }), None),
         "session.error" => match err.ok_or(BAD)? {
             None => (EventKind::TurnInterrupted, Some(EventDetail { stop_reason: Some(StopReason::Interrupted), ..detail() }), None),

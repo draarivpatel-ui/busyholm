@@ -15,7 +15,7 @@ const mod = await import("../busyholm.js");
 
 const ALLOWED_KEYS = new Set(["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et", "pid"]);
 const TYPES = new Set([
-  "session.created", "session.deleted", "session.busy", "session.idle", "session.error",
+  "session.created", "session.deleted", "session.busy", "session.limited", "session.idle", "session.error",
   "permission.asked", "permission.replied", "question.asked", "question.replied", "tool.after", "tokens",
 ]);
 const ACTIVITIES = new Set(["shell", "edit", "read", "web", "delegate", "other"]);
@@ -350,6 +350,43 @@ test("OpenCode 2 a window's own server ends without a signal when the window is 
     if (process.argv.at(-1) === "--stdio") process.argv.pop();
     Object.defineProperty(process, "stdin", stdin);
   }
+});
+
+test("OpenCode 1 waiting for a usage limit is limited, a short retry is work", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const hooks = await start(options);
+  const status = (value) => hooks.event({ event: { type: "session.status", properties: { sessionID: SID, status: value } } });
+  const retry = (message, reason) => status({ type: "retry", attempt: 1, message, next: 1, ...(reason ? { action: { reason } } : {}) });
+  const count = (type) => posts.filter((p) => p.body.type === type).length;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick();
+  await status({ type: "busy" });
+  await retry("Provider is overloaded");
+  await retry("Rate limit reached, slow down");
+  await retry("terminated");
+  await pause(20);
+  assert.equal(count("session.limited"), 0, "a short retry is no usage limit");
+  for (const [message, reason] of [["The usage limit has been reached"], ["Free usage exceeded, subscribe to Go", "free_tier_limit"], ["Limit BHCANARY_x", "account_rate_limit"]]) {
+    await status({ type: "busy" });
+    const before = count("session.limited");
+    await retry(message, reason);
+    await pause(20);
+    assert.ok(count("session.limited") > before, message);
+  }
+  const limited = count("session.limited"), alive = count("tokens");
+  await pause(150);
+  assert.equal(count("tokens"), alive, "the wait is no work");
+  assert.ok(count("session.limited") > limited, "a Busyholm that came back hears of the wait");
+  await status({ type: "busy" });
+  await pause(150);
+  assert.ok(count("tokens") > alive, "the next attempt is work again");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
+  await pause(20);
+  const ended = count("session.limited");
+  await pause(150);
+  assert.equal(count("session.limited"), ended, "nothing after the end");
+  assert.ok(!posts.some((p) => /usage|CANARY|slow/i.test(p.raw)), "the message goes nowhere");
 });
 
 for (const version of [1, 2]) {

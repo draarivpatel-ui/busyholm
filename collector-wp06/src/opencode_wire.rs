@@ -168,6 +168,7 @@ struct LiveSession {
     host: Host,
     /// The OpenCode processes that spoke for this session: two can have the same one open.
     pids: BTreeSet<u32>,
+    unnumbered_sender: bool,
 }
 
 /// OpenCode as a collector adapter: plugin bodies through `map_hook`, SQLite poll through
@@ -211,7 +212,7 @@ impl OpenCodeAdapter {
         self.sessions.values().flat_map(|s| s.pids.iter().copied()).collect()
     }
 
-    fn observe(&mut self, events: &[AgentEvent], pid: Option<u32>) {
+    fn observe(&mut self, events: &[AgentEvent], pid: Option<u32>, plugin_sender: bool) {
         for e in events {
             if e.kind == EventKind::SessionEnd {
                 self.sessions.remove(&e.instance);
@@ -227,7 +228,9 @@ impl OpenCodeAdapter {
                 let first = self.sessions.keys().next().cloned();
                 if let Some(first) = first { self.sessions.remove(&first); }
             }
-            let mut pids = self.sessions.remove(&e.instance).map(|s| s.pids).unwrap_or_default();
+            let old = self.sessions.remove(&e.instance);
+            let mut pids = old.as_ref().map(|s| s.pids.clone()).unwrap_or_default();
+            let unnumbered_sender = old.as_ref().is_some_and(|s| s.unnumbered_sender) || plugin_sender && pid.is_none();
             if pids.len() < 16 { pids.extend(pid); }
             self.sessions.insert(e.instance.clone(), LiveSession {
                 instance: e.instance.clone(),
@@ -236,6 +239,7 @@ impl OpenCodeAdapter {
                 session_id: e.session_id.clone(),
                 host: e.host,
                 pids,
+                unnumbered_sender,
             });
         }
     }
@@ -253,7 +257,7 @@ impl OpenCodeAdapter {
         self.sessions.retain(|_, s| {
             let named = !s.pids.is_empty();
             s.pids.retain(|pid| !gone.contains(pid));
-            let stays = !named || !s.pids.is_empty();
+            let stays = s.unnumbered_sender || !named || !s.pids.is_empty();
             if !stays { over.push(s.clone()); }
             stays
         });
@@ -293,7 +297,7 @@ impl Adapter for OpenCodeAdapter {
     }
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let events = map_wire(body, ctx, ctx.now_ms(), &self.root)?;
-        self.observe(&events, serde_json::from_slice(body).ok().as_ref().and_then(pid_of));
+        self.observe(&events, serde_json::from_slice(body).ok().as_ref().and_then(pid_of), true);
         Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
@@ -302,7 +306,7 @@ impl Adapter for OpenCodeAdapter {
             Some(p) => p.rebuild_at(ctx, ctx.now_ms())?,
             None => Vec::new(),
         };
-        self.observe(&events, None);
+        self.observe(&events, None, false);
         Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
@@ -311,7 +315,7 @@ impl Adapter for OpenCodeAdapter {
             Some(p) => p.poll_at(ctx, ctx.now_ms())?,
             None => Vec::new(),
         };
-        self.observe(&events, None);
+        self.observe(&events, None, false);
         Ok(events)
     }
 }

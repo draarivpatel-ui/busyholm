@@ -191,6 +191,18 @@ fn opencode_processes_are_not_scanned_while_there_is_no_session() {
 }
 
 #[test]
+fn a_question_an_older_plugin_also_sent_does_not_end_with_one_opencode() {
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "same", json!({"pid": 7}));
+    w.opencode_wire("session.idle", "same", json!({"pid": 7}));
+    w.opencode_wire("session.busy", "same", json!({}));
+    w.opencode_wire("question.asked", "same", json!({"rid": sha256_hex("question")}));
+    assert_eq!(w.wait(6), 1);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 1, "a sender that never named its process leaves the end unknown");
+}
+
+#[test]
 fn a_killed_codex_takes_its_alerts_with_it() {
     let mut w = codex(vec![process("codex", 7), process("zsh", 1)]);
     assert_eq!(w.wait(30), 2, "it still runs");

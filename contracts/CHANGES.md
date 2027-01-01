@@ -24,10 +24,10 @@ This file lists every place where the contracts fill a gap in SPEC.md or depart 
 9. **Ambient is manual by default** (Revision 1 item 5): the documented default of Settings `ambient.idle_minutes` is now `null`. Shape unchanged.
 10. Snapshot `limited_until` and `confidence` descriptions now say that `limited` clears only on a fresh good signal, never on the clock alone, and that an unconfirmed restored alert is `inferred`.
 
-### 0.1.13 (2027-01-01, commit 43ca688301a2ae0f44a8d9401b20b4e44d912378)
+### 0.1.13 (2027-01-01, commits c50711df16150cb5b00d73013cacc4e73adeaa37 for item 1 and 76edbcddbdd24bc8c65bf1e8960e0bb295ba56ce for item 2)
 
 1. **An agent other than Claude or Codex can send a `limit_hit` without `limit`** (the OpenCode usage-limit repair). It says that the agent waits for a usage limit, not whose limit it is or when it ends. Every event that was valid before stays valid. The sentence in item 3 of AgentEvent v1 below is this change, written into the current shape as the versioning rule asks.
-2. **An OpenCode `limited` turns unknown after three minutes of silence.** While the wait is live the plugin repeats its sign; when the plugin goes silent the sign ends on the clock after all (collector `deadline`), unlike a limit of Claude or Codex. This amends what r1 item 10 states, and `limited_until` in snapshot.v2.schema.json says so. The Opus review the first paragraph asks for is still owed; the round rules of this repair allowed no other model, so it is noted here instead.
+2. **An OpenCode `limited` turns unknown after three minutes of silence.** While the wait is live the plugin repeats its sign; when the plugin goes silent the sign ends on the clock after all (collector `deadline`), unlike a limit of Claude or Codex. This amends what r1 item 10 states, and `limited_until` in snapshot.v2.schema.json says so. Both changes were reviewed.
 
 ## Conventions that apply to every contract
 

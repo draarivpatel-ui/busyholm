@@ -62,6 +62,34 @@ jobs:
             exit 1
           fi
 
+  fixturesclean:
+    name: Fixture regeneration leaves a clean tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Regenerate every committed fixture
+        run: node tools/fixtures/generate.mjs
+      - name: Require no difference after regeneration
+        run: |
+          changed="$(git status --porcelain)"
+          if [ -n "$changed" ]; then
+            printf '%s
+' "fixture generation changed the clean tree:" "$changed"
+            git diff --stat
+            git diff -- fixtures/contracts/ledger.v1 | sed -n '1,160p'
+            exit 1
+          fi
+
   rust:
     name: Rust tests (macos-latest)
     runs-on: macos-latest

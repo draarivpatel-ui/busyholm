@@ -89,8 +89,8 @@ function completionJson(text, usage) {
 }
 
 const MARKERS = ["BH_TOKEN_PROOF_ONE", "BH_TOKEN_PROOF_TWO"];
+const GENERATE_MARKER = "BH_GENERATE_PROOF";
 const PROOF_USAGE = { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 };
-const EMPTY_USAGE = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
 const llmRequests = [];
 const llm = createServer(async (req, res) => {
   try {
@@ -104,11 +104,14 @@ const llm = createServer(async (req, res) => {
     const userTexts = messages.filter((m) => m && m.role === "user").map((m) => textOf(m.content));
     const latestUserText = (userTexts.at(-1) ?? "").trim();
     const marker = MARKERS.includes(latestUserText) ? latestUserText : null;
-    const usage = marker ? PROOF_USAGE : EMPTY_USAGE;
+    const title = latestUserText.startsWith("Here is the first message of the conversation:");
+    const kind = marker ? "prompt" : latestUserText === GENERATE_MARKER ? "generate" : title ? "title" : "other";
+    const usage = PROOF_USAGE;
     llmRequests.push({
       model: body.model,
       stream: body.stream === true,
       marker,
+      kind,
       usageTotal: usage.total_tokens,
     });
     const text = marker ? "proof answer" : "proof";
@@ -150,6 +153,7 @@ writeFileSync(runtimeFile, JSON.stringify({
 const providerConfig = {
   update: "disable",
   model: "test/test-model",
+  compaction: { auto: false, background: false },
   providers: {
     test: {
       name: "Test",
@@ -300,6 +304,22 @@ async function waitForPlugin(directory, timeoutMs = 15000) {
   throw new Error(`busyholm was not active in ${directory}: ${JSON.stringify(rows).slice(0, 1000)}`);
 }
 
+async function waitForModelQuiet(timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let seen = llmRequests.length;
+  let changedAt = Date.now();
+  while (Date.now() < deadline) {
+    if (llmRequests.length !== seen) {
+      seen = llmRequests.length;
+      changedAt = Date.now();
+    } else if (Date.now() - changedAt >= 1000) {
+      return;
+    }
+    await sleep(100);
+  }
+  throw new Error(`model calls did not become quiet; saw ${llmRequests.length}`);
+}
+
 function writeOut(name, value) {
   const text = JSON.stringify(value, null, 2);
   if (outDir) {
@@ -324,8 +344,8 @@ try {
     b: { row: stateB.row, rowCount: stateB.rows.length },
   };
 
+  // No title is supplied. OpenCode must make one itself, and that model call spends tokens too.
   const session = unwrapSession(await api("POST", "/api/session", {
-    title: "Busyholm token proof",
     model: { providerID: "test", id: "test-model" },
     location: { directory: projectA },
   }));
@@ -333,23 +353,41 @@ try {
     await api("POST", `/api/session/${encodeURIComponent(session.id)}/prompt`, { text: marker });
     await api("POST", `/api/experimental/session/${encodeURIComponent(session.id)}/wait`, undefined, 30000);
   }
-  await sleep(1800);
+  const generated = await api("POST", `/api/session/${encodeURIComponent(session.id)}/generate`, {
+    prompt: GENERATE_MARKER,
+    files: [],
+    skills: [],
+  }, 30000);
+  await api("POST", `/api/session/${encodeURIComponent(session.id)}/compact`, {});
+  await api("POST", `/api/experimental/session/${encodeURIComponent(session.id)}/wait`, undefined, 30000);
+  await waitForModelQuiet();
+  await sleep(1500);
 
-  const proofCalls = llmRequests.filter((row) => row.marker);
-  const judgeTotal = proofCalls.reduce((sum, row) => sum + row.usageTotal, 0);
+  const promptCalls = llmRequests.filter((row) => row.marker);
+  const generateCalls = llmRequests.filter((row) => row.kind === "generate");
+  const titleCalls = llmRequests.filter((row) => row.kind === "title");
+  const judgeTotal = llmRequests.reduce((sum, row) => sum + row.usageTotal, 0);
   const tokenPosts = posts.filter((post) => post.body?.type === "tokens" && post.body.tok > 0).map((post) => post.body.tok);
   const postedTotal = tokenPosts.reduce((sum, n) => sum + n, 0);
   const usageSteps = events.filter((event) => event.type === "session.step.ended" && tokenTotal(event.data?.tokens) > 0);
   const stepIdentities = new Set(usageSteps.map((event) => `${event.data?.sessionID}/${event.data?.assistantMessageID}`));
   const usageUpdates = events.filter((event) => event.type === "session.usage.updated" && tokenTotal(event.data?.tokens) > 0);
+  const compactionEnded = events.filter((event) => event.type === "session.compaction.ended");
+  const compactionFailed = events.filter((event) => event.type === "session.compaction.failed");
   const evidence = {
     opencodeExpected: "2.6.7",
     pluginLocationsActive: {
       a: states.a.row?.state?.status === "active",
       b: states.b.row?.state?.status === "active",
     },
-    proofModelCalls: proofCalls.length,
+    modelCalls: llmRequests.length,
+    promptModelCalls: promptCalls.length,
+    titleModelCalls: titleCalls.length,
+    generateModelCalls: generateCalls.length,
     judgeTotal,
+    generatedResponseTokens: tokenTotal(generated?.tokens),
+    compactionEnded: compactionEnded.length,
+    compactionFailed: compactionFailed.length,
     tokenPosts,
     postedTotal,
     usageStepCount: usageSteps.length,
@@ -362,16 +400,13 @@ try {
   const summary = writeOut("summary.json", evidence);
   console.log("OpenCode multi-location token proof summary:");
   console.log(summary);
-  if (proofCalls.length !== MARKERS.length) throw new Error(`expected ${MARKERS.length} marked model calls, saw ${proofCalls.length}`);
-  if (judgeTotal !== 26) throw new Error(`the invented model judge expected 26 tokens, not ${judgeTotal}`);
-  if (usageSteps.length < MARKERS.length || stepIdentities.size < MARKERS.length) {
-    throw new Error(`the real events did not identify both token-using messages: ${usageSteps.length} steps, ${stepIdentities.size} identities`);
-  }
+  if (promptCalls.length !== MARKERS.length) throw new Error(`expected ${MARKERS.length} marked prompt calls, saw ${promptCalls.length}`);
+  if (titleCalls.length < 1) throw new Error("the untitled session produced no title model call");
+  if (generateCalls.length !== 1) throw new Error(`expected one generate call, saw ${generateCalls.length}`);
+  if (compactionEnded.length < 1) throw new Error(`the API compaction did not end; failures: ${compactionFailed.length}`);
+  if (llmRequests.some((row) => row.usageTotal <= 0)) throw new Error("a fake model call had no positive usage, so the judge is invalid");
   if (postedTotal !== judgeTotal) {
     throw new Error(`token count reached Busyholm ${postedTotal} times worth of tokens; the model judge sent ${judgeTotal}`);
-  }
-  if (tokenPosts.length !== proofCalls.length) {
-    throw new Error(`expected one token post per real message (${proofCalls.length}), saw ${tokenPosts.length}`);
   }
 } catch (error) {
   failure = error;

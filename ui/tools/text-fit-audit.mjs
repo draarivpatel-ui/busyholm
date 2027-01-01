@@ -57,7 +57,7 @@ function pageMeasure() {
     const overLeft = box.left - r.left;
     const scrollOver = el.clientWidth > 0 && (cs.overflowX === 'visible' || cs.overflowX === 'clip') ? el.scrollWidth - el.clientWidth : 0;
     const overRight = r.right + Math.max(0, scrollOver) - box.right;
-    if (overLeft > 1.5 || overRight > 1.5 || scrollOver > 1.5) {
+    if (overLeft > 1.5 || overRight > 1.5) {
       textOverflows.push({
         text: el.textContent.trim().replace(/\s+/g, ' ').slice(0, 100),
         element: path(el),

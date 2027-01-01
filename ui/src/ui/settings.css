@@ -138,7 +138,7 @@ select:disabled, .text:disabled, .time:disabled { opacity: .5; }
   .row { padding-left: 10px; padding-right: 10px; }
   .row-text { flex: 1 1 100%; }
   .row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
-  fieldset { max-width: 100%; }
+  fieldset > * { min-width: 0; }
   .row:has(> .row-control > .switch:only-child) > .row-text { flex: 1 1 0; }
   .row:has(> .row-control > .switch:only-child) > .row-control { flex: none; }
   .select-wrap, select, .text, .time { max-width: 100%; }

@@ -377,3 +377,68 @@ fn a_question_a_plan_and_a_permission_are_told_once_each() {
     assert_eq!(causes, vec![Some(NeedsYouReason::Question), Some(NeedsYouReason::Permission), Some(NeedsYouReason::Permission)]);
     assert_eq!((r.told, r.agent().state), (3, AgentState::Working));
 }
+
+/// What a parallel tool leaves in the transcript: a tool_result stamped after the wait began.
+fn append_lines(r: &Run, lines: &[Value]) {
+    let log = r.scratch.path().join("projects/synthetic/synthetic-session.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    for line in lines { text.push_str(&(line.to_string() + "\n")); }
+    std::fs::write(&log, text).unwrap();
+}
+fn tool_result(at: &str) -> Value {
+    json!({"type":"user","sessionId":"synthetic-session","timestamp":at,"message":{"content":[{"type":"tool_result","tool_use_id":"parallel"}]}})
+}
+fn assistant_tool_call(at: &str) -> Value {
+    json!({"type":"assistant","sessionId":"synthetic-session","timestamp":at,"message":{"content":[{"type":"tool_use","name":"Read"}]}})
+}
+
+/// A tool that finished after the wait began but before Busyholm started must not hide the wait:
+/// the transcript line is older than the start, but it is not an answer to this request.
+#[test]
+fn a_tool_end_from_before_the_start_does_not_hide_the_file_wait() {
+    for lines in [
+        vec![tool_result("2026-10-12T12:01:44Z")],
+        vec![assistant_tool_call("2026-10-12T12:01:44Z")],
+    ] {
+        let mut r = Run::new();
+        r.registry(waiting("permission prompt"));
+        append_lines(&r, &lines);
+        r.restart(2_000, claude("a"));
+        assert_eq!(r.agent().state, AgentState::NeedsYou, "{lines:?}");
+        r.registry(json!({"status":"busy"}));
+        r.poll();
+        assert_eq!(r.agent().state, AgentState::Working, "answered in the terminal");
+    }
+}
+
+/// The other direction: when the file no longer says waiting, the same transcript lines raise nothing.
+#[test]
+fn a_tool_end_from_before_the_start_without_a_wait_shows_nothing() {
+    for lines in [
+        vec![tool_result("2026-10-12T12:01:44Z")],
+        vec![assistant_tool_call("2026-10-12T12:01:44Z")],
+    ] {
+        let mut r = Run::new();
+        r.registry(json!({"status":"busy"}));
+        append_lines(&r, &lines);
+        r.restart(2_000, claude("a"));
+        assert_ne!(r.agent().state, AgentState::NeedsYou, "{lines:?}");
+    }
+}
+
+/// Escape and a quick new prompt: the file going busy for the new turn closes the wait of the old one,
+/// even though the prompt hook itself was not an answer to it.
+#[test]
+fn escape_and_a_new_prompt_close_the_file_wait() {
+    let mut r = Run::new();
+    r.registry(waiting("permission prompt"));
+    r.restart(500, claude("a"));
+    assert_eq!(r.agent().state, AgentState::NeedsYou);
+    r.registry(json!({"status":"idle"}));
+    r.poll();
+    assert_eq!(r.agent().state, AgentState::NeedsYou, "a second into the escape grace it still waits");
+    r.hook("UserPromptSubmit", json!({"prompt_id":"turn-b"}));
+    r.registry(json!({"status":"busy"}));
+    for _ in 0..2 { r.poll(); }
+    assert_ne!(r.agent().state, AgentState::NeedsYou, "the new turn is the answer to the wait of before");
+}

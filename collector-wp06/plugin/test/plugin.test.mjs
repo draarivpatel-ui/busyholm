@@ -159,7 +159,7 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   const cleanup = await mod.default.setup(ctx);
   assert.deepEqual(subscribed.types, [
     "session.created", "session.deleted", "session.execution.started", "session.execution.succeeded",
-    "session.execution.failed", "session.execution.interrupted", "session.usage.updated",
+    "session.execution.failed", "session.execution.interrupted", "session.step.ended", "session.step.failed",
     "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
   ]);
   assert.equal(typeof subscribed.signal?.aborted, "boolean");
@@ -1174,14 +1174,34 @@ test("token deltas: first sight counts the message total, repeats add nothing, g
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 1590], ["tokens", 500]]);
 });
 
-test("captured OpenCode 2 usage totals post only their growth", async () => {
+test("OpenCode 2 terminal message tokens count once across project plugin copies", async (t) => {
   const { posts, options } = recorder();
-  const hooks = await start(options);
-  for (const name of ["session-usage-updated.json", "session-usage-updated.json", "session-usage-updated-2.json", "session-usage-updated-3.json"]) {
-    await hooks.event({ event: fixture(`wp06/opencode/plugin-v2/${name}`) });
-  }
-  await waitForPosts(posts, 3);
-  assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 13], ["tokens", 14], ["tokens", 13]]);
+  const streamA = eventStream();
+  const streamB = eventStream();
+  const cleanupA = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => streamA.iterable } }));
+  const cleanupB = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => streamB.iterable } }));
+  t.after(async () => { await cleanupA?.(); await cleanupB?.(); });
+  const step = (mid) => ({
+    type: "session.step.ended",
+    data: {
+      sessionID: SID,
+      assistantMessageID: mid,
+      tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
+  });
+  const broadcast = (event) => {
+    streamA.push(event);
+    streamB.push(event);
+  };
+  broadcast(step("proof-message-one"));
+  await waitForPosts(posts, 1);
+  await tick();
+  assert.deepEqual(posts.filter((p) => p.body.type === "tokens").map((p) => p.body.tok), [13]);
+  // Equal usage is not evidence of a duplicate: the second real message has its own identity.
+  broadcast(step("proof-message-two"));
+  await waitForPosts(posts, 2);
+  await tick();
+  assert.deepEqual(posts.filter((p) => p.body.type === "tokens").map((p) => p.body.tok), [13, 13]);
 });
 
 test("transport: loopback URL with the path secret, token and agent headers, no Origin", async () => {

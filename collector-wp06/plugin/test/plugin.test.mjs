@@ -1471,21 +1471,144 @@ test("lane answers a sole unkeyed permission without inventing an id", async (t)
   assert.equal(h.posts[1].body.rid, undefined);
 });
 
-test("lane deletion of a never announced session leaves no retry timer", async (t) => {
-  const h = await laneHost(t);
+for (const [version, end] of [[1, "session.idle"], [2, "session.execution.interrupted"],
+  [2, "session.execution.failed"], [2, "session.execution.succeeded"]]) {
+  test(`OpenCode ${version} ${end} retires an unanswered request while offline`, async (t) => {
+    const clock = process.hrtime.bigint;
+    let offset = 0n;
+    t.mock.method(process.hrtime, "bigint", () => clock() + offset);
+    const { posts, options, runtimeFile } = recorder({ withRuntime: false });
+    const stream = eventStream();
+    const hooks = version === 1 ? await start(options) : null;
+    if (!hooks) t.after(await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } })));
+    const send = (type, id) => hooks
+      ? hooks.event({ event: { type, properties: { sessionID: SID, id } } })
+      : pushHostEvent(stream, type, SID, id);
+    await send("permission.asked", "stopped");
+    await send(end);
+    await tick();
+    offset = 10800000000000n;
+    writeFileSync(runtimeFile, JSON.stringify({ v: 1, port: 48123, secret: "s3cretpath_0123456789", token: "t0ken_value_0123456789" }), { mode: 0o600 });
+    await send("permission.asked", "current");
+    await waitForBody(posts, "current permission", body => body.rid === sha("current"));
+    assert.deepEqual(posts.map(p => p.body.rid), [sha("current")]);
+  });
+}
+
+test("OpenCode 1 a command error alone does not end another tool's permission", async () => {
+  const { posts, options } = recorder();
+  const hooks = await start(options);
+  const send = (type, fields) => hooks.event({ event: { type, properties: { sessionID: SID, ...fields } } });
+  await send("permission.asked", { id: "live" });
+  await waitForPosts(posts, 1);
+  await send("session.error", { error: { name: "UnknownError" } });
+  await send("permission.replied", { requestID: "live" });
+  await waitForPosts(posts, 3);
+  assert.equal(posts[2].body.type, "permission.replied");
+});
+
+test("OpenCode 2 a stopped permission cannot silence the next quiet turn", async (t) => {
+  const h = await laneHost(t, null, { aliveMs: 50 });
+  h.send("session.execution.started", SID);
+  h.send("permission.asked", SID, "stopped");
+  await waitForPosts(h.posts, 2);
+  h.send("session.execution.interrupted", SID);
+  h.send("session.execution.started", SID);
+  await waitForPosts(h.posts, 4);
+  await waitForBody(h.posts, "quiet update", b => b.type === "tokens" && b.tok === 0 && b.sid === sha(SID));
+});
+
+for (const version of [1, 2]) {
+  test(`OpenCode ${version} deletes a session announced by a previous process`, async (t) => {
+    // A crashed OpenCode can leave an alert. Silence here used to strand it.
+    const { posts, options } = recorder();
+    if (version === 1) {
+      const hooks = await start(options);
+      await hooks.event({ event: { type: "session.deleted", properties: { info: { id: SID } } } });
+    } else {
+      const stream = eventStream();
+      t.after(await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } })));
+      pushHostEvent(stream, "session.deleted", SID);
+    }
+    await waitForPosts(posts, 1);
+    assert.deepEqual(posts.map(p => [p.body.type, p.body.sid]), [["session.deleted", sha(SID)]]);
+  });
+}
+
+test("an unannounced deletion expires even after a lost response and leaves no timer", async (t) => {
+  const clock = process.hrtime.bigint;
+  let offset = 0n;
+  t.mock.method(process.hrtime, "bigint", () => clock() + offset);
+  const h = await laneHost(t, () => { throw new Error("offline"); });
   await tick();
   const timers = new Set();
   const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout;
   t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
-    const handle = schedule(fn, ms, ...args);
-    if (ms === 5000) timers.add(handle);
+    const handle = schedule(() => { timers.delete(handle); fn(...args); }, ms);
+    timers.add(handle);
     return handle;
   });
   t.mock.method(globalThis, "clearTimeout", handle => { timers.delete(handle); cancel(handle); });
   h.send("session.deleted", SID);
-  await tick();
-  assert.deepEqual(h.types(), []);
+  await waitForPosts(h.posts, 1);
+  offset = 31000000000n;
+  await new Promise(resolve => schedule(resolve, 550));
+  assert.deepEqual(h.types(), ["session.deleted"]);
   assert.equal(timers.size, 0);
+});
+
+test("two overlapping reloads keep current quiet work and never revive a finished turn", async (t) => {
+  const location = emptyScanCtx().location;
+  const copies = [];
+  async function load() {
+    const { options, posts } = recorder();
+    const stream = eventStream();
+    const stop = await mod.default.setup(emptyScanCtx({ ...options, aliveMs: 50 }, {
+      location, event: { subscribe: () => stream.iterable },
+    }));
+    copies.push(stop);
+    return { posts, send: (...args) => pushHostEvent(stream, ...args) };
+  }
+  t.after(async () => { for (const stop of copies) await stop(); });
+  const first = await load();
+  first.send("session.execution.started", "old");
+  await waitForPosts(first.posts, 1);
+  const second = await load();
+  await copies.shift()();
+  second.send("session.execution.succeeded", "old");
+  second.send("session.execution.started", "now");
+  await waitForPosts(second.posts, 2);
+  const third = await load();
+  await copies.shift()();
+  await waitForBody(third.posts, "quiet update", b => b.type === "tokens");
+  assert.deepEqual([...new Set(third.posts.map(p => p.body.sid))], [sha("now")]);
+});
+
+test("a full lane discards expired starts behind a blocked answer before refusing new work", async (t) => {
+  const clock = process.hrtime.bigint;
+  let offset = 0n;
+  t.mock.method(process.hrtime, "bigint", () => clock() + offset);
+  const h = await laneHost(t, body => body.type === "question.replied" ? new Promise(() => {}) : undefined);
+  h.send("form.created", SID, "blocked");
+  await waitForPosts(h.posts, 1);
+  h.send("form.replied", SID, "blocked");
+  for (let i = 0; i < 256; i++) h.send("session.execution.started", SID);
+  await tick();
+  offset = 31000000000n;
+  h.send("session.created", "new");
+  await tick();
+  assert.ok(h.posts.some(p => p.body.sid === sha("new")));
+});
+
+test("a long session list keeps the parent of the newest helper", async (t) => {
+  const { posts, options } = recorder();
+  const rows = Array.from({ length: 513 }, (_, i) => ({ id: `child${i}`, parentID: `parent${i}` }));
+  t.after(await mod.default.setup(emptyScanCtx(options, {
+    session: { list: async () => rows, form: { list: async () => [] } },
+    permission: { list: async ({ sessionID }) => sessionID === "child0" ? [{ id: "ask" }] : [] },
+  })));
+  await waitForPosts(posts, 1);
+  assert.equal(posts[0].body.psid, sha("parent0"));
 });
 
 function fixedScanCtx(options, stream, extra = {}) {

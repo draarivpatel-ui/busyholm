@@ -220,7 +220,7 @@ test("OpenCode 2 setup rediscovers permission and form waits that are already op
 });
 
 
-test("OpenCode 2 an answer without a request id posts as-is and triggers no scan", async () => {
+test("OpenCode 2 an answer without a request id names the sole matching wait without a scan", async () => {
   const { posts, options } = recorder();
   const permissionID = "per_busyholm_scan_close";
   let open = true;
@@ -246,7 +246,7 @@ test("OpenCode 2 an answer without a request id posts as-is and triggers no scan
   stream.push({ type: "permission.replied", data: { sessionID: SID } });
   await waitForPosts(posts, 2);
   assert.deepEqual(posts.map((p) => p.body.type), ["permission.asked", "permission.replied"]);
-  assert.equal(posts[1].body.rid, undefined, "the malformed reply itself has no id");
+  assert.equal(posts[1].body.rid, sha(permissionID));
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(listCalls, 1, "an answer is not a reason to scan: only the start and a recovery are");
   await cleanup?.();
@@ -1299,6 +1299,194 @@ test("OpenCode 2 a scan round that never settles is given up after ten minutes, 
   await cleanup?.();
 });
 
+
+// A new location per test, but the same one across a reload. Record receipt before
+// resolving the response so a lost acknowledgement is not a lost request.
+async function laneHost(t, respond, extra = {}) {
+  const { options, posts } = recorder();
+  const record = options.transport;
+  options.transport = (url, init) => {
+    record(url, init);
+    return respond?.(posts.at(-1).body, posts.length) ?? { status: 204 };
+  };
+  const location = emptyScanCtx(options).location;
+  let stream, stop;
+  async function reload() {
+    await stop?.();
+    stream = eventStream();
+    stop = await mod.default.setup(emptyScanCtx({ ...options, ...extra }, {
+      location, event: { subscribe: () => stream.iterable },
+    }));
+  }
+  await reload();
+  t.after(() => stop());
+  return { posts, reload, send: (...args) => pushHostEvent(stream, ...args), types: () => posts.map(p => p.body.type) };
+}
+
+for (const outcome of ["reload", "disconnect", "delete", 503, 400]) {
+  test(`lane close while the first question is in flight: ${outcome}`, async (t) => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const h = await laneHost(t, (_, n) => n === 1 ? gate : undefined);
+    h.send("form.created", SID, "pending");
+    await waitForPosts(h.posts, 1);
+    h.send(outcome === "delete" ? "session.deleted" : "form.replied", SID, "pending");
+    await tick();
+    assert.deepEqual(h.types(), ["question.asked"]);
+    if (outcome === "reload") {
+      const next = h.reload();
+      release({ status: 204 });
+      await next;
+    } else if (typeof outcome === "number") {
+      release({ status: outcome });
+      await tick();
+      assert.deepEqual(h.types(), ["question.asked"], "explicit refusal needs no close");
+      return;
+    } else {
+      release(Promise.reject(new Error("response lost")));
+    }
+    await waitForPosts(h.posts, 2);
+    assert.deepEqual(h.types(), ["question.asked", outcome === "delete" ? "session.deleted" : "question.replied"]);
+  });
+}
+
+test("lane keeps the first wait while 256 newer requests rotate through another session", async (t) => {
+  const h = await laneHost(t);
+  h.send("form.created", SID, "first");
+  await waitForPosts(h.posts, 1);
+  for (let i = 1; i <= 256; i++) {
+    h.send("form.created", "other", `new-${i}`);
+    await new Promise(resolve => setImmediate(resolve));
+    if (i < 256) h.send("form.replied", "other", `new-${i}`);
+  }
+  await waitForPosts(h.posts, 512);
+  h.send("form.replied", SID, "first");
+  await tick();
+  assert.deepEqual(h.posts.filter(p => p.body.sid === sha(SID)).map(p => p.body.type),
+    ["question.asked", "question.replied"]);
+});
+
+test("lane reload keeps a refused failure ahead of later work, with its original timestamp", async (t) => {
+  const h = await laneHost(t, (_, n) => n === 2 ? { status: 503 } : undefined);
+  h.send("session.execution.started", SID);
+  h.send("session.execution.failed", SID);
+  await waitForPosts(h.posts, 2);
+  h.send("form.created", SID, "later");
+  await tick();
+  await h.reload();
+  await waitForPosts(h.posts, 4);
+  assert.deepEqual(h.types(), ["session.busy", "session.error", "session.error", "question.asked"]);
+  assert.deepEqual(h.posts[2].body, h.posts[1].body);
+});
+
+test("lane reload repeats an in-flight head and ignores the old instance's late response", async (t) => {
+  const release = [];
+  const h = await laneHost(t, (_, n) => n <= 2 ? new Promise(resolve => release.push(resolve)) : undefined);
+  h.send("session.execution.started", SID);
+  h.send("form.created", SID, "still-open");
+  await waitForPosts(h.posts, 1);
+  await h.reload();
+  await waitForPosts(h.posts, 2);
+  assert.deepEqual(h.posts[1].body, h.posts[0].body);
+  release[0]({ status: 204 });
+  await tick();
+  assert.equal(h.posts.length, 2);
+  release[1]({ status: 204 });
+  await waitForPosts(h.posts, 3);
+  assert.deepEqual(h.types(), ["session.busy", "session.busy", "question.asked"]);
+});
+
+test("lane reload does not give a refused ending another 30 seconds", async (t) => {
+  const clock = process.hrtime.bigint;
+  let offset = 0n;
+  t.mock.method(process.hrtime, "bigint", () => clock() + offset);
+  const h = await laneHost(t, (_, n) => n === 1 ? { status: 503 } : undefined);
+  h.send("session.execution.succeeded", SID);
+  await waitForPosts(h.posts, 1);
+  offset = 31000000000n;
+  await h.reload();
+  h.send("form.created", SID, "fresh");
+  await waitForPosts(h.posts, 2);
+  assert.deepEqual(h.types(), ["session.idle", "question.asked"]);
+});
+
+test("lane refusal on retry cannot revoke a possible earlier receipt", async (t) => {
+  const h = await laneHost(t, (_, n) => {
+    if (n === 1) throw new Error("lost confirmation");
+    if (n === 2) return { status: 503 };
+  });
+  h.send("form.created", SID, "uncertain");
+  await waitForPosts(h.posts, 2);
+  h.send("form.replied", SID, "uncertain");
+  await waitForPosts(h.posts, 3);
+  assert.deepEqual(h.types(), ["question.asked", "question.asked", "question.replied"]);
+});
+
+test("lane deletion belongs to one lifetime even when its id is reused before retry", async (t) => {
+  const h = await laneHost(t, (_, n) => n === 2 ? { status: 503 } : undefined);
+  h.send("session.created", SID);
+  h.send("session.deleted", SID);
+  await waitForPosts(h.posts, 2);
+  h.send("session.created", SID);
+  h.send("session.execution.started", SID);
+  h.send("session.deleted", SID);
+  h.send("session.deleted", SID);
+  await waitForPosts(h.posts, 5);
+  assert.deepEqual(h.types(), ["session.created", "session.deleted", "session.deleted",
+    "session.created", "session.busy", "session.deleted"]);
+});
+
+test("lane creation as a root forgets a deleted child's parent", async (t) => {
+  const h = await laneHost(t);
+  h.send("session.created", SID, "parent");
+  h.send("session.deleted", SID);
+  h.send("session.created", SID);
+  h.send("session.execution.started", SID);
+  await waitForPosts(h.posts, 4);
+  assert.deepEqual(h.posts.map(p => p.body.psid), [sha("parent"), sha("parent"), undefined, undefined]);
+});
+
+test("lane idless answers resume quiet work only for a unique match", async (t) => {
+  const h = await laneHost(t, null, { aliveMs: 80 });
+  for (const id of ["one", "two"]) {
+    h.send("session.execution.started", id);
+    h.send("permission.asked", id, `allow-${id}`);
+  }
+  h.send("permission.asked", "two", "another");
+  await waitForPosts(h.posts, 5);
+  h.send("permission.replied", "two");
+  h.send("permission.replied", "one");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(h.posts.filter(p => p.body.type === "permission.replied").map(p => p.body.rid), [sha("allow-one")]);
+  assert.deepEqual([...new Set(h.posts.filter(p => p.body.type === "tokens").map(p => p.body.sid))], [sha("one")]);
+});
+
+test("lane answers a sole unkeyed permission without inventing an id", async (t) => {
+  const h = await laneHost(t);
+  h.send("permission.asked", SID);
+  await waitForPosts(h.posts, 1);
+  h.send("permission.replied", SID);
+  await tick();
+  assert.deepEqual(h.types(), ["permission.asked", "permission.replied"]);
+  assert.equal(h.posts[1].body.rid, undefined);
+});
+
+test("lane deletion of a never announced session leaves no retry timer", async (t) => {
+  const h = await laneHost(t);
+  await tick();
+  const timers = new Set();
+  const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    const handle = schedule(fn, ms, ...args);
+    if (ms === 5000) timers.add(handle);
+    return handle;
+  });
+  t.mock.method(globalThis, "clearTimeout", handle => { timers.delete(handle); cancel(handle); });
+  h.send("session.deleted", SID);
+  await tick();
+  assert.deepEqual(h.types(), []);
+  assert.equal(timers.size, 0);
+});
 
 function fixedScanCtx(options, stream, extra = {}) {
   return emptyScanCtx(options, {

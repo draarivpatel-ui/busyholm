@@ -90,8 +90,9 @@ pub fn parse_registry_entry(bytes: &[u8]) -> Result<RegistryEntry, MapError> {
         Some("busy") | Some("working") | Some("running") => RegStatus::Busy,
         Some("idle") | Some("done") => RegStatus::Idle,
         Some("waiting") | Some("blocked") => RegStatus::Waiting(match raw.waiting_for.as_deref() {
-            Some("permission") => Some(WaitKind::Permission),
-            Some("question") | Some("input") | Some("answer") | Some("elicitation") => Some(WaitKind::Question),
+            // "permission prompt" and "input needed" are the words of 2.1.358. "dialog open" is a menu the person opened.
+            Some("permission") | Some("permission prompt") => Some(WaitKind::Permission),
+            Some("question") | Some("input") | Some("input needed") | Some("answer") | Some("elicitation") => Some(WaitKind::Question),
             _ => None,
         }),
         Some("starting") | Some("resuming") | Some("adopted") => RegStatus::Starting,

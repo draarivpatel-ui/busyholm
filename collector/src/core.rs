@@ -815,6 +815,10 @@ impl Collector {
                 let key=(e.root_id.clone(),e.instance.clone(),e.turn_id.clone().unwrap());
                 self.completed.insert(key.clone(),mono);self.failed.insert(key,mono);
             }
+            // A request that the registry still shows open. Only for a tool whose hooks work, as for any alert, and one that
+            // was told before the restart is not told again.
+            if e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
+                &&(i.view.state==S::NeedsYou||!self.evidence.get(&(e.agent,e.root_id.clone())).is_some_and(|ev|ev.verified_at.is_some())) {continue;}
             let at=e.et.unwrap_or(e.t);
             // An alert (restored from disk or raised earlier) stays until newer, relevant evidence closes it: an
             // observation from before it, or a tool result for another request, says nothing about it (r1 H3).

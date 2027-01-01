@@ -62,19 +62,6 @@ test('settings controls stay inside the window at 320 px', async () => {
 
 test('onboarding actions stay inside the window at 320 px', async () => {
   const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, onboarded: false, surface: 'settings' }, { viewport: { width: 320, height: 320 } });
-  await p.goto(h.base + 'onboarding.html');
-  const welcomeButtons = await p.evaluate(() =>
-    [...document.querySelectorAll('.ob-foot .btn')].map((el) => {
-      const r = el.getBoundingClientRect();
-      return { text: el.textContent.trim(), left: r.left, right: r.right, width: r.width, viewport: innerWidth };
-    }),
-  );
-  for (const b of welcomeButtons) assert.ok(b.right <= b.viewport + 1, b.text + ' ends outside the window on welcome: ' + JSON.stringify(b));
-  for (let i = 0; i < 6 && !(await p.$('[data-step="choose"]:not([hidden])')); i++) {
-    await p.click('#ob-next');
-    await p.waitForTimeout(150);
-  }
-  assert.ok(await p.$('[data-step="choose"]:not([hidden])'), 'reached the choose step');
   const footButtons = () =>
     p.evaluate(() =>
       [...document.querySelectorAll('.ob-foot .btn')].map((el) => {
@@ -82,27 +69,29 @@ test('onboarding actions stay inside the window at 320 px', async () => {
         return { text: el.textContent.trim(), left: r.left, right: r.right, width: r.width, viewport: innerWidth };
       }),
     );
+  const assertInside = (items, label) => {
+    for (const b of items) {
+      assert.ok(b.left >= -1, label + ' starts outside the window: ' + JSON.stringify(b));
+      assert.ok(b.right <= b.viewport + 1, label + ' ends outside the window: ' + JSON.stringify(b));
+    }
+  };
+  await p.goto(h.base + 'onboarding.html');
+  await p.waitForSelector('[data-step="welcome"]:not([hidden])');
+  assertInside(await footButtons(), 'welcome action');
+  await p.goto(h.base + 'onboarding.html?step=choose');
+  await p.waitForSelector('[data-step="choose"]:not([hidden])');
   const buttons = await footButtons();
   assert.ok(buttons.length >= 2, 'the footer actions are present');
-  for (const b of buttons) {
-    assert.ok(b.left >= -1, b.text + ' starts outside the window: ' + JSON.stringify(b));
-    assert.ok(b.right <= b.viewport + 1, b.text + ' ends outside the window: ' + JSON.stringify(b));
-  }
-  for (let i = 0; i < 8 && !(await p.$('[data-step="strip"]:not([hidden])')); i++) {
-    await p.click('#ob-next');
-    await p.waitForTimeout(180);
-  }
-  assert.ok(await p.$('[data-step="strip"]:not([hidden])'), 'reached the strip step');
+  assertInside(buttons, 'choose action');
+  await p.goto(h.base + 'onboarding.html?step=strip');
+  await p.waitForSelector('[data-step="strip"]:not([hidden])');
   const sizes = await p.evaluate(() =>
     [...document.querySelectorAll('.ob-sizes label, .ob-sizes input')].map((el) => {
       const r = el.getBoundingClientRect();
       return { tag: el.tagName, text: el.textContent.trim(), left: r.left, right: r.right, width: r.width, viewport: innerWidth };
     }),
   );
-  for (const b of sizes) {
-    assert.ok(b.left >= -1, b.tag + ' starts outside the window: ' + JSON.stringify(b));
-    assert.ok(b.right <= b.viewport + 1, b.tag + ' ends outside the window: ' + JSON.stringify(b));
-  }
+  assertInside(sizes, 'strip size choice');
   assert.deepEqual(p.errors, []);
   await p.ctx.close();
 });

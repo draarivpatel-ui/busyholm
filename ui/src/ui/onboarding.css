@@ -88,6 +88,13 @@ pre.diff:focus-visible { outline-offset: -2px; }
 .ob-actions { display: flex; gap: 8px; }
 .ob-actions .btn { min-width: 84px; min-height: 30px; }
 
+@media (max-width: 420px) {
+  .ob-main { padding-left: 24px; padding-right: 24px; }
+  .ob-sizes { flex-direction: column; }
+  .ob-foot { flex-wrap: wrap; }
+  .ob-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+}
+
 /* A part of a sentence that is true on macOS only. */
 .ob-choice label .mac-only { display: inline; }
 :root:not([data-os="macos"]) .ob-choice label .mac-only { display: none; }

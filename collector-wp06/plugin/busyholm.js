@@ -180,11 +180,12 @@ function rememberRequest(state, type, session, id) {
   return rememberRow(state, requestRow(state, type, session, id));
 }
 
-function rememberDeletedSession(state, id) {
+function rememberDeletedSession(state, id, psid) {
   const key = digest(id);
+  const prior = state.deletedSessions.get(key);
   state.deletedSessions.delete(key);
-  state.deletedSessions.add(key);
-  if (state.deletedSessions.size > SEEN_CAP) state.deletedSessions.delete(state.deletedSessions.values().next().value);
+  state.deletedSessions.set(key, { psid: psid ?? prior?.psid ?? null, done: false });
+  if (state.deletedSessions.size > SEEN_CAP) state.deletedSessions.delete(state.deletedSessions.keys().next().value);
 }
 
 function sessionWasDeleted(state, id) {
@@ -200,7 +201,17 @@ function closeRow(state, key, row) {
 
 // The receiver accepted a close: it is never posted again. Anything else is not a close.
 function markCloseDone(state, body) {
-  if (!isObj(body) || (body.type !== "permission.replied" && body.type !== "question.replied") || typeof body.rid !== "string") return;
+  if (!isObj(body)) return;
+  if (body.type === "session.deleted" && typeof body.sid === "string") {
+    const gone = state.deletedSessions.get(body.sid);
+    if (gone) {
+      gone.done = true;
+      state.deletedSessions.delete(body.sid);
+      state.deletedSessions.set(body.sid, gone);
+    }
+    return;
+  }
+  if ((body.type !== "permission.replied" && body.type !== "question.replied") || typeof body.rid !== "string") return;
   const entry = state.closedRequests.get(body.rid);
   if (!entry) return;
   entry.done = true;
@@ -269,8 +280,9 @@ function fromEvent(event, state) {
       for (const [rid, entry] of state.closedRequests) {
         if (entry.row.sid === key) state.closedRequests.delete(rid);
       }
-      rememberDeletedSession(state, id);
-      return wire("session.deleted", ids(state, id));
+      const gone = ids(state, id);
+      rememberDeletedSession(state, id, gone.psid);
+      return wire("session.deleted", gone);
     }
     case "session.execution.started":
     case "session.status": {
@@ -447,7 +459,7 @@ function startRuntime(options, onRecovery) {
     sessions: new Map(), // fingerprint of each session told to Busyholm -> that of its parent
     waits: new Map(),
     closedRequests: new Map(),
-    deletedSessions: new Set(),
+    deletedSessions: new Map(),
     requestEvents: 0,
   };
   const turnMarks = new WeakMap();
@@ -558,7 +570,7 @@ function startRuntime(options, onRecovery) {
     const key = criticalKey(body);
     // Only a keyed request or answer is the same fact when its key repeats. Session endings and
     // errors of one session can happen more than once and must each keep their place.
-    const dedupable = typeof body.rid === "string";
+    const dedupable = typeof body.rid === "string" || body.type === "session.deleted";
     if (dedupable && (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key))) return;
     criticalQueue.push({ body, retried, notBefore });
     while (criticalQueue.length > CRITICAL_CAP) criticalQueue.shift();
@@ -806,20 +818,28 @@ function startRuntime(options, onRecovery) {
 
   function retryCloses() {
     const now = mono();
+    const bodies = [];
     for (const entry of state.closedRequests.values()) {
       if (entry.done || (typeof entry.nextAt === "number" && entry.nextAt > now)) continue;
-      const body = wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", {
+      entry.nextAt = now + MAX_RETRY_MS;
+      bodies.push(wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", {
         sid: entry.row.sid,
         psid: entry.row.psid,
         rid: entry.row.rid,
-      });
+      }));
+    }
+    // A session id is never reused, so an undelivered deletion stays true and safe across a
+    // reload. It is regenerated from memory here; the deletion itself is what clears its waits.
+    for (const [sid, gone] of state.deletedSessions) {
+      if (!gone.done) bodies.push(wire("session.deleted", gone.psid ? { sid, psid: gone.psid } : { sid }));
+    }
+    for (const body of bodies) {
       const key = criticalKey(body);
       if (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key)) continue;
       if (!runtime) {
         queueCritical(body, true);
         continue;
       }
-      entry.nextAt = now + MAX_RETRY_MS;
       send(body, true);
     }
   }
@@ -1193,9 +1213,17 @@ async function setup(ctx) {
     for (const entry of Array.isArray(handoff.closes) ? handoff.closes : []) {
       if (rowOk(entry?.row)) runtime.state.closedRequests.set(entry.row.rid, { row: entry.row, done: entry.done === true });
     }
-    for (const sid of Array.isArray(handoff.deleted) ? handoff.deleted : []) {
-      if (hex64(sid)) runtime.state.deletedSessions.add(sid);
+    for (const item of Array.isArray(handoff.deleted) ? handoff.deleted : []) {
+      const sid = typeof item === "string" ? item : str(item?.sid);
+      const psid = isObj(item) ? str(item.psid) : null;
+      if (hex64(sid)) {
+        runtime.state.deletedSessions.set(sid, {
+          psid: hex64(psid) ? psid : null,
+          done: isObj(item) && item.done === true,
+        });
+      }
     }
+    while (runtime.state.deletedSessions.size > SEEN_CAP) runtime.state.deletedSessions.delete(runtime.state.deletedSessions.keys().next().value);
   }
   runtime.retryCloses();
 
@@ -1258,7 +1286,7 @@ async function setup(ctx) {
         waits: [...runtime.state.waits.values()],
         closes: [...runtime.state.closedRequests.values()],
         sessions: [...runtime.state.sessions],
-        deleted: [...runtime.state.deletedSessions],
+        deleted: [...runtime.state.deletedSessions].map(([sid, gone]) => ({ sid, psid: gone.psid, done: gone.done === true })),
       };
     }
     try {

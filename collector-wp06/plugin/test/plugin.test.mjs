@@ -622,6 +622,42 @@ test("OpenCode 2 a close that failed twice is delivered after a healthy reload",
   await second?.();
 });
 
+test("OpenCode 2 a deletion that failed twice is delivered after a healthy reload", async () => {
+  const { posts, options } = recorder();
+  const record = options.transport;
+  let failDeletions = true;
+  const acceptedDeletions = [];
+  options.transport = (url, init) => {
+    record(url, init);
+    const body = JSON.parse(init.body);
+    if (failDeletions && body.type === "session.deleted") return Promise.resolve({ ok: false, status: 503 });
+    if (body.type === "session.deleted") acceptedDeletions.push(body);
+    return Promise.resolve({ ok: true, status: 204 });
+  };
+  const directory = "/invented/reload-delete-project";
+  const ctx = (event) => emptyScanCtx(options, {
+    location: { directory },
+    event: { subscribe: () => event.iterable },
+  });
+  const stream = eventStream();
+  const first = await mod.default.setup(ctx(stream));
+  stream.push({ type: "session.created", data: { info: { id: SID } } });
+  await waitForPosts(posts, 1);
+  stream.push({ type: "session.deleted", data: { sessionID: SID } });
+  await new Promise((r) => setTimeout(r, 450));
+  await first?.();
+  const secondStream = eventStream();
+  const second = await mod.default.setup(ctx(secondStream));
+  await tick();
+  failDeletions = false;
+  const deadline = Date.now() + 3000;
+  while (!acceptedDeletions.some((body) => body.sid === sha(SID)) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(acceptedDeletions.some((body) => body.sid === sha(SID)), "the deletion was accepted after the healthy reload");
+  await second?.();
+});
+
 test("OpenCode 2 one failed scan kind is retried and the complete kind is not repeated", async () => {
   const { posts, options } = recorder();
   options.scanTiming = { roundMs: 50, retryMinMs: 5, retryMaxMs: 20, orphanMs: 100 };

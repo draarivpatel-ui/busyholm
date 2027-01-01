@@ -626,6 +626,7 @@ test("OpenCode 2 one failed scan kind is retried and the complete kind is not re
   const { posts, options } = recorder();
   options.scanTiming = { roundMs: 50, retryMinMs: 5, retryMaxMs: 20, orphanMs: 100 };
   let formCalls = 0;
+  let permissionCalls = 0;
   const ctx = emptyScanCtx(options, {
     session: {
       async list() { return { data: [{ id: SID }], cursor: {} }; },
@@ -637,12 +638,13 @@ test("OpenCode 2 one failed scan kind is retried and the complete kind is not re
         },
       },
     },
-    permission: { async list() { return [{ id: "per_partial_scan", sessionID: SID }]; } },
+    permission: { async list() { permissionCalls += 1; return [{ id: "per_partial_scan", sessionID: SID }]; } },
   });
   const cleanup = await mod.default.setup(ctx);
   await waitForPosts(posts, 2);
   await new Promise((r) => setTimeout(r, 60));
-  assert.ok(formCalls >= 2, "the failed form list was tried again");
+  assert.equal(formCalls, 2, "only the failed form list was scanned again");
+  assert.equal(permissionCalls, 1, "the complete permission list was not scanned again");
   assert.equal(posts.filter((p) => p.body.type === "permission.asked" && p.body.rid === sha("per_partial_scan")).length, 1, "the complete permission list was told once");
   assert.equal(posts.filter((p) => p.body.type === "question.asked" && p.body.rid === sha("frm_partial_scan")).length, 1, "the recovered form was told once");
   await cleanup?.();

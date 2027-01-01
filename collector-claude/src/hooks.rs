@@ -152,6 +152,8 @@ pub fn map_hook(body: &[u8], env: &Env) -> Result<HookMapped, MapError> {
                 Some(make(EventKind::ToolEnd, exact).detail(|d| d.activity = Some(act)))
             }
         }
+        // Claude Code also asks for permission to show a question, in the same moment and without the id of the call.
+        "PermissionRequest" if tool == Some("AskUserQuestion") => Some(make(EventKind::NeedsAnswer, exact)),
         "PermissionRequest" => Some(make(EventKind::NeedsPermission, exact)),
         "PermissionDenied" => Some(make(EventKind::Answered, exact)),
         "Notification" => Some(notification(&make, text(obj, "notification_type"))),

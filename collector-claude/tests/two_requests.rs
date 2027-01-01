@@ -5,7 +5,7 @@ use common::*;
 
 use std::sync::Arc;
 
-use busyholm_contracts::snapshot::AgentState;
+use busyholm_contracts::{common::NeedsYouReason, snapshot::AgentState};
 use collector::{Adapter, AdapterContext, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher};
 use collector_claude::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
@@ -122,6 +122,45 @@ fn the_late_transcripts_of_many_short_helpers_leave_an_open_request_alone() {
     run.poll();
     assert_eq!(run.tool("PostToolUse", "Read", "parallel"), AgentState::NeedsYou, "only the parallel tool ended");
     assert_eq!(run.tool("PostToolUse", "Bash", "asks"), AgentState::Working);
+}
+
+/// Claude Code 2.1.358 tells three times of one question: the tool, a permission request in the same moment and a
+/// permission notification six seconds later.
+#[test]
+fn a_question_is_one_wait_and_stays_a_question() {
+    let mut run = Run::new();
+    let reason = |run: &Run| run.collector.snapshot().agents[0].reason.unwrap();
+    assert_eq!(run.tool("PreToolUse", "AskUserQuestion", "tool-a"), AgentState::NeedsYou);
+    assert_eq!(run.asks("AskUserQuestion"), AgentState::NeedsYou);
+    assert_eq!(reason(&run), NeedsYouReason::Question);
+    run.clock.advance(6_000);
+    run.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    assert_eq!(reason(&run), NeedsYouReason::Question);
+    assert_eq!(run.moments.iter().filter(|m| *m == "needs_you").count(), 1);
+    assert_eq!(run.tool("PostToolUse", "AskUserQuestion", "tool-a"), AgentState::Working);
+    // The next request is a new one, also when only the notification tells of it.
+    run.clock.advance(6_000);
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+    assert_eq!(reason(&run), NeedsYouReason::Permission);
+}
+
+/// The registry's word for the cause of a wait is a guess. It must not hide a request that only a notification tells about.
+#[test]
+fn a_guessed_question_does_not_hide_a_permission_notification() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "Bash", "tool-a");
+    run.registry(json!({"status":"waiting","waitingFor":"question"}));
+    assert_eq!(run.hook("Notification", json!({"notification_type":"permission_prompt"})), AgentState::NeedsYou);
+    assert_eq!(run.collector.snapshot().agents[0].reason, Some(NeedsYouReason::Permission));
+}
+
+/// An older Claude Code, or a missed first hook: the permission request alone still raises the question.
+#[test]
+fn a_question_that_only_the_permission_request_tells_about_is_shown_and_ends() {
+    let mut run = Run::new();
+    assert_eq!(run.asks("AskUserQuestion"), AgentState::NeedsYou);
+    assert_eq!(run.collector.snapshot().agents[0].reason, Some(NeedsYouReason::Question));
+    assert_eq!(run.tool("PostToolUse", "AskUserQuestion", "tool-a"), AgentState::Working);
 }
 
 #[test]

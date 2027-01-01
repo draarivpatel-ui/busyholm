@@ -295,6 +295,8 @@ impl ClaudeCore {
         let mut out = Vec::new();
         for ev in events {
             let call = tool.as_deref().map(|name| Call { name: Some(name), id: call_id.clone() });
+            // The second word about a question names no call, like a notification.
+            let call = call.filter(|c| ev.kind != EventKind::NeedsAnswer || c.id.is_some());
             let active = (ev.kind == EventKind::TurnEnd).then_some(hook_stop_active).flatten();
             self.admit(ev, call, active, &mut out, mono_ms);
         }

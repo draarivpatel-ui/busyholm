@@ -55,6 +55,12 @@ async function waitForPosts(posts, count) {
   assert.ok(posts.length >= count, `expected at least ${count} posts, got ${posts.length}`);
   await new Promise((r) => setTimeout(r, 10));
 }
+async function waitForBody(posts, label, match) {
+  const deadline = Date.now() + 4000;
+  while (!posts.some((p) => match(p.body)) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(posts.some((p) => match(p.body)), `expected ${label}`);
+  await new Promise((r) => setTimeout(r, 10));
+}
 async function start(options) {
   return mod.default.server({ directory: "/Users/someone/code/BHCANARY_plugin_dir", worktree: "/x", project: { id: "bca1a700-0000-4000-8000-000000000081" } }, options);
 }
@@ -526,12 +532,11 @@ test("OpenCode 2 quiet-turn updates cannot take the place of an answer", async (
   const stream = eventStream();
   const cleanup = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } }));
   for (let i = 0; i < 16; i++) stream.push({ type: "session.execution.started", data: { sessionID: `ses_quiet_slot_${i}` } });
-  await waitForPosts(posts, 4);
+  await waitForBody(posts, "four quiet-turn updates", (body) => posts.filter((p) => p.body.type === "tokens" && p.body.tok === 0).length >= 4);
   stream.push({ type: "permission.asked", data: { sessionID: "ses_quiet_answer", id: "per_quiet_slot" } });
-  await waitForPosts(posts, 5);
+  await waitForBody(posts, "the permission request", (body) => body.type === "permission.asked" && body.rid === sha("per_quiet_slot"));
   stream.push({ type: "permission.replied", data: { sessionID: "ses_quiet_answer", requestID: "per_quiet_slot", reply: "once" } });
-  await waitForPosts(posts, 6);
-  assert.equal(posts[5].body.type, "permission.replied", "the answer was not starved by quiet-turn updates");
+  await waitForBody(posts, "the permission answer", (body) => body.type === "permission.replied" && body.rid === sha("per_quiet_slot"));
   for (const release of held.splice(0)) release({ ok: true, status: 204 });
   await cleanup?.();
 });
@@ -590,24 +595,23 @@ test("OpenCode 2 a close that failed twice is delivered after a healthy reload",
     return Promise.resolve({ ok: true, status: 204 });
   };
   const directory = "/invented/reload-close-project";
-  const ctx = () => emptyScanCtx(options, {
+  const ctx = (event) => emptyScanCtx(options, {
     location: { directory },
+    event: { subscribe: () => event.iterable },
     session: {
       async list() { return { data: [{ id: SID }], cursor: {} }; },
       form: { async list() { return []; } },
     },
   });
   const stream = eventStream();
-  const first = await mod.default.setup(ctx());
+  const first = await mod.default.setup(ctx(stream));
   stream.push({ type: "form.created", data: { form: { id: "frm_reload_close", sessionID: SID } } });
   await waitForPosts(posts, 1);
   stream.push({ type: "form.replied", data: { sessionID: SID, id: "frm_reload_close" } });
   await new Promise((r) => setTimeout(r, 450));
   await first?.();
   const secondStream = eventStream();
-  const secondCtx = ctx();
-  secondCtx.event = { subscribe: () => secondStream.iterable };
-  const second = await mod.default.setup(secondCtx);
+  const second = await mod.default.setup(ctx(secondStream));
   await tick();
   failCloses = false;
   const deadline = Date.now() + 3000;
@@ -831,7 +835,7 @@ test("OpenCode memory-only privacy boundary is documented", () => {
 
 test("every posted body has only allowlisted keys with closed, well-typed values", async () => {
   const { posts, options } = recorder();
-  const hooks = await start(options);
+  let hooks = await start(options);
   for (const dir of ["agent-inputs/opencode/plugin", "wp06/opencode/plugin-v2"]) {
     for (const [name, ev] of allFixtures(dir)) {
       if (ev.input && ev.type?.startsWith("tool.execute")) {
@@ -839,6 +843,9 @@ test("every posted body has only allowlisted keys with closed, well-typed values
       } else {
         await hooks.event?.({ event: ev });
       }
+      // The fixture folder holds independent examples that reuse the same sample session id.
+      // A deletion really ends that id, so the next independent example starts a fresh plugin.
+      if (ev.type === "session.deleted") hooks = await start(options);
     }
   }
   await waitForPosts(posts, 8);
@@ -861,11 +868,12 @@ test("every posted body has only allowlisted keys with closed, well-typed values
 
 test("no canary: text markers never reach the wire, and raw session ids never reach the wire either (digests only)", async () => {
   const { posts, options } = recorder();
-  const hooks = await start(options);
+  let hooks = await start(options);
   for (const dir of ["agent-inputs/opencode/plugin", "wp06/opencode/plugin-v2"]) {
     for (const [, ev] of allFixtures(dir)) {
       if (ev.input && ev.type?.startsWith("tool.execute")) await hooks[ev.type]?.(ev.input, ev.output);
       else await hooks.event?.({ event: ev });
+      if (ev.type === "session.deleted") hooks = await start(options);
     }
   }
   await waitForPosts(posts, 8);

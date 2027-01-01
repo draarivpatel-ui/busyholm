@@ -69,8 +69,8 @@ const CLOSE_CAP = 256;
 // the per-request and per-session memories below already bound ordinary use.
 const CRITICAL_CAP = 256;
 // Volume events are not worth a retry; everything else (alerts above all) is retried once.
+// Of those, quiet-turn token heartbeats are also the least urgent and use only a few sending places.
 const NO_RETRY = new Set(["tool.after", "tokens"]);
-const LOW_PRIORITY = new Set(["tool.after", "tokens"]);
 const SEEN_CAP = 256;
 
 const ACTIVITY = new Map([
@@ -455,7 +455,8 @@ function startRuntime(options, onRecovery) {
   const running = new Map(); // fingerprint of each session in a turn -> { psid, at, aliveAt }
   const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
   let aliveTimer = null;
-  let aliveCursor = 0;
+  let aliveNext = null;
+  let stopping = false;
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
@@ -476,6 +477,7 @@ function startRuntime(options, onRecovery) {
   let criticalAt = 0;
 
   const backoff = () => Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.max(0, Math.min(failures, 10) - 1));
+  const lowPriority = (body) => body?.type === "tokens" && body.tok === 0;
   const criticalKey = (body) => `${body?.type ?? ""}:${body?.sid ?? ""}:${body?.rid ?? ""}`;
   const acceptedClose = (body) => isObj(body)
     && (body.type === "permission.replied" || body.type === "question.replied")
@@ -554,7 +556,10 @@ function startRuntime(options, onRecovery) {
   function queueCritical(body, retried, notBefore = mono()) {
     if (acceptedClose(body) || sessionGone(body) || staleRetriedFinish(body)) return;
     const key = criticalKey(body);
-    if (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key)) return;
+    // Only a keyed request or answer is the same fact when its key repeats. Session endings and
+    // errors of one session can happen more than once and must each keep their place.
+    const dedupable = typeof body.rid === "string";
+    if (dedupable && (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key))) return;
     criticalQueue.push({ body, retried, notBefore });
     while (criticalQueue.length > CRITICAL_CAP) criticalQueue.shift();
     scheduleCritical(Math.max(0, notBefore - mono()));
@@ -596,7 +601,7 @@ function startRuntime(options, onRecovery) {
   }
 
   function drainCritical() {
-    if (!runtime) return;
+    if (!runtime || stopping) return;
     const now = mono();
     for (let index = criticalQueue.length - 1; index >= 0; index -= 1) {
       const item = criticalQueue[index];
@@ -643,7 +648,7 @@ function startRuntime(options, onRecovery) {
   }
 
   function send(body, retried) {
-    if (!runtime || !body) return false;
+    if (!runtime || !body || stopping) return false;
     if (URGENT.has(body.type)) {
       if (acceptedClose(body) || sessionGone(body)) return false;
       const sid = typeof body.sid === "string" ? body.sid : "";
@@ -654,7 +659,7 @@ function startRuntime(options, onRecovery) {
       }
       return sendNow(body, retried);
     }
-    if (LOW_PRIORITY.has(body.type) && quietInFlight >= MAX_QUIET_IN_FLIGHT) return false;
+    if (lowPriority(body) && quietInFlight >= MAX_QUIET_IN_FLIGHT) return false;
     if (inFlight >= MAX_IN_FLIGHT) return false;
     return sendNow(body, retried);
   }
@@ -663,7 +668,7 @@ function startRuntime(options, onRecovery) {
     const rt = runtime;
     if (!rt) return false;
     const gen = generation;
-    const low = LOW_PRIORITY.has(body.type);
+    const low = lowPriority(body);
     const urgent = URGENT.has(body.type);
     const sid = typeof body.sid === "string" ? body.sid : "";
     const key = criticalKey(body);
@@ -747,35 +752,36 @@ function startRuntime(options, onRecovery) {
     aliveTimer = null;
     const now = mono();
     const waiting = new Set([...state.waits.values()].map((row) => row.sid));
-    const eligible = [];
+    const entries = [];
     for (const [sid, turn] of [...running]) {
-      if (now - turn.at > ALIVE_MAX_MS) {
-        running.delete(sid);
-        continue;
-      }
-      const heard = Math.max(turn.at, turn.aliveAt ?? 0);
-      // A question is no work, and a turn heard of a moment ago needs no second word.
-      if (runtime && !waiting.has(sid) && now - heard >= aliveMs / 2) eligible.push([sid, turn]);
+      if (now - turn.at > ALIVE_MAX_MS) running.delete(sid);
+      else entries.push([sid, turn]);
     }
     let more = false;
-    if (eligible.length > 0) {
-      const start = aliveCursor % eligible.length;
-      const ordered = eligible.slice(start).concat(eligible.slice(0, start));
+    if (entries.length > 0) {
+      const found = aliveNext === null ? -1 : entries.findIndex(([sid]) => sid === aliveNext);
+      const start = found >= 0 ? found : 0;
+      const ordered = entries.slice(start).concat(entries.slice(0, start));
       let sent = 0;
+      aliveNext = null;
       for (const [sid, turn] of ordered) {
         if (sent >= ALIVE_BATCH) {
+          aliveNext = sid;
           more = true;
           break;
         }
+        const heard = Math.max(turn.at, turn.aliveAt ?? 0);
+        // A question is no work, and a turn heard of a moment ago needs no second word.
+        if (!runtime || waiting.has(sid) || now - heard < aliveMs / 2) continue;
         const body = { ...wire("tokens", { sid, psid: turn.psid }), tok: 0 };
         if (!send(body, false)) {
+          aliveNext = sid;
           more = true;
           break;
         }
         turn.aliveAt = now;
         sent += 1;
       }
-      if (sent > 0) aliveCursor = (start + sent) % eligible.length;
     }
     watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : aliveMs);
   }
@@ -798,15 +804,6 @@ function startRuntime(options, onRecovery) {
     watchTurns();
   }
 
-  function dropSession(sid) {
-    for (let index = pending.length - 1; index >= 0; index -= 1) {
-      if (pending[index].body.sid === sid) pending.splice(index, 1);
-    }
-    for (let index = criticalQueue.length - 1; index >= 0; index -= 1) {
-      if (criticalQueue[index].body.sid === sid) criticalQueue.splice(index, 1);
-    }
-  }
-
   function retryCloses() {
     const now = mono();
     for (const entry of state.closedRequests.values()) {
@@ -827,7 +824,15 @@ function startRuntime(options, onRecovery) {
     }
   }
 
+  // The terminal word of an ending OpenCode process. It is a best-effort direct POST, not a
+  // queued retry: after cleanup there must be no timer that can start it later.
+  function postFinal(body) {
+    if (!body || !runtime) return false;
+    return sendNow(body, false);
+  }
+
   function stop() {
+    stopping = true;
     running.clear();
     pending.length = 0;
     criticalQueue.length = 0;
@@ -843,7 +848,6 @@ function startRuntime(options, onRecovery) {
     try {
       if (!body) return;
       if (typeof body.sid === "string") {
-        if (body.type === "session.deleted") dropSession(body.sid);
         noteTurn(body);
         state.sessions.delete(body.sid);
         if (body.type !== "session.deleted") state.sessions.set(body.sid, body.psid);
@@ -890,7 +894,7 @@ function startRuntime(options, onRecovery) {
   // in the small pending queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state, settle, poke, available, stop, retryCloses };
+  return { post, state, settle, poke, available, stop, retryCloses, postFinal };
 }
 
 function dataRows(value) {
@@ -1017,6 +1021,8 @@ async function setup(ctx) {
   let closed = false, runtime = null, scanInFlight = false, scanDue = false;
   let lightTimer = null, lightFailures = 0;
   let scanFailures = 0, scanRetryAt = 0, scanGeneration = 0, scanOrphanedAt = 0;
+  let scanEpisode = 0;
+  const scanTold = new Map();
   // A scan that keeps failing or being raced waits longer each time: 5 s doubling to 5 minutes, reset by one good scan.
   const scanTiming = { roundMs: SCAN_ROUND_TIMEOUT_MS, retryMinMs: 5000, retryMaxMs: 300000, orphanMs: 600000, ...(isObj(ctx?.options?.scanTiming) ? ctx.options.scanTiming : {}) };
   function scanFailed() {
@@ -1041,9 +1047,9 @@ async function setup(ctx) {
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {
     let need = !closed && scanDue;
-    if (!need && !closed && !runtime.available()) {
-      need = runtime.state.waits.size > 0;
+    if (!closed) {
       for (const entry of runtime.state.closedRequests.values()) need = need || !entry.done;
+      if (!runtime.available()) need = need || runtime.state.waits.size > 0;
     }
     if (!need) {
       if (lightTimer) { clearTimeout(lightTimer); lightTimer = null; }
@@ -1080,10 +1086,9 @@ async function setup(ctx) {
     const generation = (scanGeneration += 1);
     scanDue = false;
     let holdForRound = false;
-    // One recovery round may be tried again when a kind fails. Its discoveries are told once
+    // One recovery episode may be tried again when a kind fails. Its discoveries are told once
     // across those tries; a fresh start or recovery may tell them again because the first copy
     // may never have reached Busyholm. The collector deduplicates a repeated keyed ask.
-    const scanPosted = new Set();
     try {
       for (let attempt = 0; attempt < 3 && !closed; attempt += 1) {
         // Every ask, answer, form end and session deletion raises the counter. If it moved while
@@ -1121,8 +1126,9 @@ async function setup(ctx) {
           const row = requestRow(runtime.state, raw.type, raw.session, raw.id);
           runtime.state.waits.set(key, row);
           if (runtime.state.waits.size > SEEN_CAP) runtime.state.waits.delete(runtime.state.waits.keys().next().value);
-          if (!scanPosted.has(key)) {
-            scanPosted.add(key);
+          if (scanTold.get(key) !== scanEpisode) {
+            scanTold.set(key, scanEpisode);
+            if (scanTold.size > SEEN_CAP) scanTold.delete(scanTold.keys().next().value);
             post(askWire(row));
           }
         }
@@ -1151,6 +1157,7 @@ async function setup(ctx) {
     if (closed) return;
     lightFailures = 0;
     runtime.retryCloses();
+    scanEpisode += 1;
     void scanOpenRequests();
     updateLight();
   }
@@ -1246,7 +1253,7 @@ async function setup(ctx) {
       // A plugin unload is not the end of the OpenCode sessions, so a reload says nothing. When
       // OpenCode itself ends, its sessions and their questions are over. The app cannot see that
       // while another OpenCode runs, and OpenCode does not cancel every question: say it here.
-      if (ending) for (const [sid, psid] of [...runtime.state.sessions]) runtime.post(wire("session.deleted", { sid, psid }));
+      if (ending) for (const [sid, psid] of [...runtime.state.sessions]) runtime.postFinal(wire("session.deleted", { sid, psid }));
       await runtime.settle(100);
     } catch {
       // swallow

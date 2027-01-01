@@ -46,7 +46,7 @@ function recorder({ withRuntime = true, hang = false, fail = false } = {}) {
     if (fail) return Promise.reject(new Error("connect ECONNREFUSED BHCANARY_should_not_print"));
     return Promise.resolve({ ok: true, status: 204 });
   };
-  return { posts, options: { runtimeFile, transport } };
+  return { posts, options: { runtimeFile, transport }, runtimeFile };
 }
 const tick = () => new Promise((r) => setTimeout(r, 30));
 async function waitForPosts(posts, count) {
@@ -1286,3 +1286,200 @@ test("OpenCode 2 a scan round that never settles is given up after ten minutes, 
   await cleanup?.();
 });
 
+
+function fixedScanCtx(options, stream, extra = {}) {
+  return emptyScanCtx(options, {
+    location: { directory: "/invented/project/round2-fixed" },
+    event: { subscribe: () => stream.iterable },
+    ...extra,
+  });
+}
+
+function pushHostEvent(stream, type, sessionID = "round2-session", id = undefined) {
+  stream.push({
+    type,
+    data: type === "form.created"
+      ? { form: { id, sessionID } }
+      : type === "session.created"
+        ? { info: { id: sessionID, parentID: id } }
+        : type === "session.execution.failed"
+          ? { sessionID, error: { name: "APIError" } }
+          : { sessionID, id },
+  });
+}
+
+test("round2 offline endings and resolved questions stay gone after hours", async () => {
+  const realHrtime = process.hrtime.bigint;
+  const realNow = Date.now;
+  let shiftMs = 0;
+  process.hrtime.bigint = () => realHrtime() + BigInt(shiftMs) * 1000000n;
+  Date.now = () => realNow() + shiftMs;
+  const { posts, options, runtimeFile } = recorder({ withRuntime: false });
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(options, stream));
+  try {
+    pushHostEvent(stream, "session.execution.started", "s-one");
+    pushHostEvent(stream, "form.created", "s-one", "answered-hours-ago");
+    pushHostEvent(stream, "form.replied", "s-one", "answered-hours-ago");
+    pushHostEvent(stream, "session.execution.succeeded", "s-one");
+    pushHostEvent(stream, "session.execution.started", "s-failed");
+    pushHostEvent(stream, "session.execution.failed", "s-failed");
+    pushHostEvent(stream, "form.created", "s-gone", "deleted-hours-ago");
+    pushHostEvent(stream, "session.deleted", "s-gone");
+    await tick();
+    shiftMs += 3 * 60 * 60 * 1000;
+    writeFileSync(runtimeFile, JSON.stringify({ v: 1, port: 48123, secret: "s3cretpath_0123456789", token: "t0ken_value_0123456789" }), { mode: 0o600 });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.deepEqual(posts.map((post) => post.body.type), [], "stale starts, endings, failures, answered questions and deleted questions must not come back");
+  } finally {
+    process.hrtime.bigint = realHrtime;
+    Date.now = realNow;
+    await cleanup?.();
+  }
+});
+
+test("round2 an ending behind a slow answer is delivered before the newer start", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const slow = { ...options, transport: async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.replied") await new Promise((resolve) => setTimeout(resolve, 200));
+    posts.push({ url, headers: init.headers, body, raw: init.body });
+    return { status: 204 };
+  } };
+  const cleanup = await mod.default.setup(fixedScanCtx(slow, stream));
+  pushHostEvent(stream, "session.execution.started", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  pushHostEvent(stream, "form.created", "quick", "quick-form");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  pushHostEvent(stream, "form.replied", "quick", "quick-form");
+  pushHostEvent(stream, "session.execution.succeeded", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  pushHostEvent(stream, "session.execution.started", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const types = posts.map((post) => post.body.type);
+  assert.equal(types.filter((type) => type === "session.idle").length, 1, `ending was lost: ${types.join(",")}`);
+  assert.ok(types.indexOf("session.idle") < types.lastIndexOf("session.busy"), `ending overtaken by newer start: ${types.join(",")}`);
+  await cleanup?.();
+});
+
+test("round2 an open question is retried after two brief refusals", async () => {
+  const { options } = recorder();
+  const accepted = [];
+  let asks = 0;
+  const retrying = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.asked") {
+      asks += 1;
+      if (asks <= 2) return { status: 503 };
+    }
+    accepted.push(body);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(retrying, stream));
+  pushHostEvent(stream, "form.created", "still-open", "open-form");
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.ok(accepted.some((body) => body.type === "question.asked"), "an open question stopped after two refusals");
+  await cleanup?.();
+});
+
+test("round2 one failed quiet heartbeat does not end later heartbeats", async () => {
+  const { options } = recorder();
+  let tokenAttempts = 0;
+  const acceptedTokens = [];
+  const flaky = { ...options, aliveMs: 180, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "tokens") {
+      tokenAttempts += 1;
+      if (tokenAttempts === 1) throw new Error("simulated connection reset");
+      acceptedTokens.push(body);
+    }
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(flaky, stream));
+  pushHostEvent(stream, "session.execution.started", "quiet-again");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.ok(tokenAttempts >= 2, `only ${tokenAttempts} heartbeat attempt after one connection failure`);
+  assert.ok(acceptedTokens.length >= 1, "no later heartbeat reached the receiver");
+  await cleanup?.();
+});
+
+test("round2 a reload hands over which quiet turn is running", async () => {
+  const { posts, options } = recorder();
+  const firstStream = eventStream();
+  const first = await mod.default.setup(fixedScanCtx({ ...options, aliveMs: 180 }, firstStream));
+  pushHostEvent(firstStream, "session.execution.started", "running-over-reload");
+  await new Promise((resolve) => setTimeout(resolve, 55));
+  await first?.();
+  const secondStream = eventStream();
+  const second = await mod.default.setup(fixedScanCtx({ ...options, aliveMs: 180 }, secondStream));
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  assert.ok(posts.some((post) => post.body.type === "tokens"), "the reloaded plugin forgot the running quiet turn");
+  await second?.();
+});
+
+test("round2 malformed scan rows close no question", async () => {
+  const { posts, options } = recorder();
+  const firstStream = eventStream();
+  const first = await mod.default.setup(fixedScanCtx(options, firstStream));
+  pushHostEvent(firstStream, "form.created", "malformed-scan", "real-open-form");
+  await waitForBody(posts, "the first open form", (body) => body.type === "question.asked");
+  await first?.();
+  const secondStream = eventStream();
+  const malformedCtx = fixedScanCtx(options, secondStream, {
+    session: {
+      async list() { return { data: [{ id: "malformed-scan" }], cursor: {} }; },
+      form: { async list() { return [{}]; } },
+    },
+  });
+  const second = await mod.default.setup(malformedCtx);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(posts.filter((post) => post.body.type === "question.replied").length, 0, "a row without an id invented an answer");
+  await second?.();
+});
+
+test("round2 a delayed start cannot follow its own ending", async () => {
+  const { options } = recorder();
+  const accepted = [];
+  let starts = 0;
+  const flaky = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "session.busy") {
+      starts += 1;
+      if (starts === 1) return { status: 503 };
+    }
+    accepted.push(body);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(flaky, stream));
+  pushHostEvent(stream, "session.execution.started", "delayed-start");
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  pushHostEvent(stream, "session.execution.succeeded", "delayed-start");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const types = accepted.map((body) => body.type);
+  if (types.includes("session.busy") && types.includes("session.idle")) {
+    assert.ok(types.indexOf("session.busy") < types.indexOf("session.idle"), `stale start followed its ending: ${types.join(",")}`);
+  }
+  assert.ok(types.length > 0, "nothing reached the receiver");
+  await cleanup?.();
+});
+
+test("round2 a session created again after deletion speaks again", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(options, stream));
+  pushHostEvent(stream, "session.deleted", "reused-id");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  pushHostEvent(stream, "session.created", "reused-id");
+  pushHostEvent(stream, "session.execution.started", "reused-id");
+  pushHostEvent(stream, "form.created", "reused-id", "new-question");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const types = posts.map((post) => post.body.type);
+  assert.ok(types.includes("session.created"), `recreated session stayed silent: ${types.join(",")}`);
+  assert.ok(types.includes("session.busy"), `recreated turn stayed silent: ${types.join(",")}`);
+  assert.ok(types.includes("question.asked"), `recreated question stayed silent: ${types.join(",")}`);
+  await cleanup?.();
+});

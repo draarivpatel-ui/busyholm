@@ -944,7 +944,7 @@ async function setup(ctx) {
   const registrations = [];
   const unwatchEnd = watchEnd();
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const locationKey = digest(str(ctx?.location?.directory) ?? "");
+  const locationKey = digest(`${str(ctx?.location?.directory) ?? ""}\0${str(ctx?.location?.workspaceID) ?? ""}`);
   // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {

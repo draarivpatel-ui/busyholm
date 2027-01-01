@@ -1795,6 +1795,23 @@ test("round2 a reload hands over which quiet turn is running", async () => {
   await second?.();
 });
 
+test("a second workspace with the same folder does not take over the running turns of the first", async () => {
+  const { posts, options } = recorder();
+  const place = (workspaceID, stream) => fixedScanCtx({ ...options, aliveMs: 60 }, stream, { location: { directory: "/invented/twice", workspaceID } });
+  const firstStream = eventStream(), secondStream = eventStream();
+  const first = await mod.default.setup(place("one", firstStream));
+  pushHostEvent(firstStream, "session.execution.started", "works-in-one");
+  await waitForBody(posts, "the running turn", (body) => body.type === "session.busy");
+  const second = await mod.default.setup(place("two", secondStream));
+  pushHostEvent(firstStream, "session.execution.succeeded", "works-in-one");
+  await waitForBody(posts, "its end", (body) => body.type === "session.idle");
+  const ended = posts.length;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(posts.length, ended, "the second workspace went on with a turn that is over");
+  await first?.();
+  await second?.();
+});
+
 test("round2 malformed scan rows close no question", async () => {
   const { posts, options } = recorder();
   const firstStream = eventStream();

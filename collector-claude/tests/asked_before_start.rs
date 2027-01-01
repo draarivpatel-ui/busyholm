@@ -6,7 +6,7 @@ use common::*;
 use std::sync::Arc;
 
 use busyholm_contracts::{common::{Confidence, NeedsYouReason}, snapshot::{AgentState, SnapshotAgent}};
-use collector::{Adapter, AdapterContext, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher};
+use collector::{Adapter, AdapterContext, AdapterRouter, Clock, Collector, CollectorOutput, EventBus, FakeClock, IdentityHasher, ServiceConfig, run_service};
 use collector_claude::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
 use collector_claude::process::ProcInfo;
@@ -179,4 +179,36 @@ fn disconnected_hooks_raise_no_alert_at_the_start() {
     run.registry(waiting("permission prompt"));
     run.restart(8_000, claude("a"));
     assert_ne!(run.agent().state, AgentState::NeedsYou);
+}
+
+#[test]
+fn the_first_startup_snapshot_is_saved_before_it_is_announced() {
+    let r=Run::new();
+    r.registry(waiting("input needed"));
+    let data=r.scratch.path().join("service");
+    collector::private_io::private_dir(&data).unwrap();
+    collector::private_io::atomic_json(&data.join("coverage.json"),&r.collector.coverage_record()).unwrap();
+    collector::private_io::atomic_json(&data.join("pending-alerts.json"),&r.collector.pending_alerts()).unwrap();
+    let mut announced=vec![];
+    for _ in 0..2 {
+        r.clock.advance(500);
+        let ctx=AdapterContext {clock:r.clock.clone(),identities:r.ctx.identities.clone()};
+        let mut router=AdapterRouter::new(ctx);
+        let mut adapter=ClaudeAdapter::new(ClaudeConfig{root:r.scratch.path().into()},Fsx::real());
+        adapter.core_mut().set_processes(claude("a").unwrap());
+        router.register(Box::new(adapter)).unwrap();
+        let router=Arc::new(router);
+        let mut cfg=ServiceConfig::new(data.clone());
+        cfg.router=Some(router.clone());
+        let result=run_service(cfg,EventBus::bounded(32),r.clock.clone(),router,|out| {
+            if let CollectorOutput::Snapshot(s)=out {
+                let disk:Value=serde_json::from_slice(&std::fs::read(data.join("pending-alerts.json"))?).unwrap();
+                announced.push((s.attention.needs_you,disk["alerts"].as_array().unwrap().len()));
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().kind(),std::io::ErrorKind::BrokenPipe);
+    }
+    assert!(announced.iter().all(|&(waiting,saved)| waiting as usize==saved),"{announced:?}");
 }

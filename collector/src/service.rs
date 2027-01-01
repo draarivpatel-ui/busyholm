@@ -151,20 +151,22 @@ pub fn run_service(
         let loaded=private_io::read_json::<CoverageFile>(&coverage_path,64*1024).ok().and_then(|f|core.restore_coverage(f).ok());
         if loaded.is_none() {quarantine(&coverage_path);}
     }
+    let mut rebuild_outputs=Vec::new();
     if let Some(router)=&config.router {
         router.set_waker(bus.sender().waker());
         // Observations from the registry, recent transcripts and the process list; never earned history.
         let events=router.rebuild().unwrap_or_default();
-        if !events.is_empty() {for o in core.rebuild(events).unwrap_or_default(){output(o)?;}}
+        if !events.is_empty() {rebuild_outputs=core.rebuild(events).unwrap_or_default();}
     }
-    for o in core.tick(){output(o)?;}
-    // The loaded ledger goes out at once, so a window does not wait for the first flush.
-    output(CollectorOutput::Ledger(core.ledger().clone()))?;
-    // What is on disk; `None` when it could not be saved.
+    // What is on disk; `None` when it could not be saved. As in the live loop, saving comes before announcing.
     let first=core.pending_alerts();first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
     let mut pending=save(&pending_path,&first,&mut failing).then_some(first.alerts);
     let first=core.coverage_record();
     let mut coverage=save(&coverage_path,&first,&mut failing).then_some(first);
+    for o in rebuild_outputs{output(o)?;}
+    for o in core.tick(){output(o)?;}
+    // The loaded ledger goes out at once, so a window does not wait for the first flush.
+    output(CollectorOutput::Ledger(core.ledger().clone()))?;
     let sender=bus.sender();
     let mut flushed=clock.monotonic_ms();let mut polled=flushed;let mut persisted=core.ledger().clone();
     // A wake that arrived less than WAKE_MIN_MS after the last poll waits for that gap, then polls.

@@ -1590,6 +1590,47 @@ test("round2 a close refused with 400 is not retried forever", async () => {
 });
 
 
+test("round2 a recovery scan reannounces an open question Busyholm may have forgotten", async () => {
+  const { options } = recorder();
+  const accepted = [];
+  let replyAttempts = 0;
+  const recovering = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.replied" && body.rid === sha("second-open")) {
+      replyAttempts += 1;
+      if (replyAttempts === 1) return { status: 403 };
+    }
+    accepted.push({ body });
+    return { status: 204 };
+  } };
+  const openForms = new Set(["first-open"]);
+  const stream = eventStream();
+  const ctx = fixedScanCtx(recovering, stream, {
+    session: {
+      async list() { return { data: [{ id: "restart-scan-session" }], cursor: {} }; },
+      form: { async list() { return [...openForms].map((id) => ({ id, sessionID: "restart-scan-session" })); } },
+    },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await waitForBody(accepted, "the first scan copy of the older question", (body) => body.type === "question.asked" && body.rid === sha("first-open"));
+  openForms.add("second-open");
+  pushHostEvent(stream, "form.created", "restart-scan-session", "second-open");
+  await waitForBody(accepted, "the newer question", (body) => body.type === "question.asked" && body.rid === sha("second-open"));
+  openForms.delete("second-open");
+  pushHostEvent(stream, "form.replied", "restart-scan-session", "second-open");
+  await waitForBody(accepted, "the retried answer", (body) => body.type === "question.replied" && body.rid === sha("second-open"));
+  const recoveryDeadline = Date.now() + 3000;
+  while (accepted.filter((post) => post.body.type === "question.asked" && post.body.rid === sha("first-open")).length < 2 && Date.now() < recoveryDeadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const types = accepted.map((post) => post.body.type);
+  const firstCopies = accepted.filter((post) => post.body.type === "question.asked" && post.body.rid === sha("first-open"));
+  assert.ok(firstCopies.length >= 2, `the recovery scan did not reannounce the older open question: ${types.join(",")}`);
+  assert.ok(types.lastIndexOf("question.asked") > types.indexOf("question.replied"), `the reannounced question overtook its session answer: ${types.join(",")}`);
+  await cleanup?.();
+});
+
+
 test("round2 a fresh question reaches a returning receiver and survives its first scan", async () => {
   const realHrtime = process.hrtime.bigint;
   let shiftMs = 0;

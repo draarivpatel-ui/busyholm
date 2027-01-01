@@ -208,7 +208,7 @@ function markCloseDone(state, body) {
   state.closedRequests.set(body.rid, entry);
 }
 
-const postEvent = (runtime, body) => runtime.post(body);
+const postEvent = (runtime, body, force = false) => runtime.post(body, force);
 
 function closeRequest(state, type, session, id) {
   state.requestEvents = (state.requestEvents ?? 0) + 1;
@@ -544,7 +544,7 @@ function startRuntime(options, onRecovery) {
   function laneItemUseless(item) {
     const body = item.body;
     if (!isObj(body) || (isEphemeral(body) && mono() - item.at > PENDING_MAX_AGE_MS) || (item.retried && staleRetriedFinish(body))) return true;
-    if (isAsk(body) && typeof body.rid === "string" && (state.acceptedRequests.has(body.rid) || !state.waits.has(body.rid))) return true;
+    if (isAsk(body) && typeof body.rid === "string" && ((state.acceptedRequests.has(body.rid) && !item.force) || !state.waits.has(body.rid))) return true;
     if (isReply(body)) {
       const entry = typeof body.rid === "string" ? state.closedRequests.get(body.rid) : null;
       if (typeof body.rid === "string" && (!entry || entry.done)) return true;
@@ -557,10 +557,10 @@ function startRuntime(options, onRecovery) {
     return isDeletion(body) && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid);
   }
   const retryDelay = (item) => Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(Math.max(0, item.attempts - 1), 5));
-  function enqueueLane(body) {
+  function enqueueLane(body, force = false) {
     if (stopping || !makeLaneRoom()) return false;
     const lane = laneOf(laneKey(body), true);
-    lane.items.push({ body, at: mono(), notBefore: 0, attempts: 0, retried: false, active: false });
+    lane.items.push({ body, force, at: mono(), notBefore: 0, attempts: 0, retried: false, active: false });
     laneItems += 1; pumpLanes();
     return true;
   }
@@ -836,7 +836,7 @@ function startRuntime(options, onRecovery) {
     return true;
   }
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
-  function post(body) {
+  function post(body, force = false) {
     try {
       if (!body || stopping) return;
       if (typeof body.sid === "string") {
@@ -855,11 +855,11 @@ function startRuntime(options, onRecovery) {
       if (runtime && mono() - runtimeAt > RUNTIME_TTL_MS && !refreshing) void refresh();
       if (isLaneBody(body)) {
         if (isAsk(body) && typeof body.rid === "string") {
-          if (state.acceptedRequests.has(body.rid) || !state.waits.has(body.rid) || findAsk(body.rid)) return;
+          if ((state.acceptedRequests.has(body.rid) && !force) || !state.waits.has(body.rid) || findAsk(body.rid)) return;
         }
         if ((isReply(body) || isDeletion(body)) && hasKeyedBody(body)) return;
         if (suppressIfAnsweredBeforeAsk(body)) return;
-        enqueueLane(body);
+        enqueueLane(body, force);
         if (!runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
         else if (!runtime) scheduleRetry();
         return;
@@ -1050,7 +1050,7 @@ async function setup(ctx) {
   const askWire = (row) => wire(row.type === "permission" ? "permission.asked" : "question.asked", { sid: row.sid, psid: row.psid, rid: row.rid });
   const replyWire = (row) => wire(row.type === "permission" ? "permission.replied" : "question.replied", { sid: row.sid, psid: row.psid, rid: row.rid });
   // Nothing is posted after unload. Every scan/recovery post goes through this guard.
-  const post = (body) => { if (!closed) postEvent(runtime, body); };
+  const post = (body, force = false) => { if (!closed) postEvent(runtime, body, force); };
   const closePost = (row) => post(replyWire(row));
   // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
@@ -1139,7 +1139,7 @@ async function setup(ctx) {
           if (scanTold.get(key) !== scanEpisode) {
             scanTold.set(key, scanEpisode);
             if (scanTold.size > SEEN_CAP) scanTold.delete(scanTold.keys().next().value);
-            post(askWire(row));
+            post(askWire(row), true);
           }
         }
         // A wait whose session was scanned and whose kind is complete evidence, but that the

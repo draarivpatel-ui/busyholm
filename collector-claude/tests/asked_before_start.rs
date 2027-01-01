@@ -1,0 +1,182 @@
+//! A request asked before Busyholm started: its hook went nowhere, and only the session registry still tells of it.
+//! Words and order as the real Claude Code 2.1.358 writes them.
+mod common;
+use common::*;
+
+use std::sync::Arc;
+
+use busyholm_contracts::{common::{Confidence, NeedsYouReason}, snapshot::{AgentState, SnapshotAgent}};
+use collector::{Adapter, AdapterContext, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher};
+use collector_claude::{ClaudeAdapter, ClaudeConfig};
+use collector_claude::fsx::Fsx;
+use collector_claude::process::ProcInfo;
+use serde_json::{json, Value};
+
+struct Run {
+    scratch: Scratch,
+    clock: Arc<FakeClock>,
+    ctx: AdapterContext,
+    adapter: ClaudeAdapter,
+    collector: Collector,
+    /// The alerts told live, as moments. One found at the start is told by an exact snapshot.
+    told: usize,
+}
+
+impl Run {
+    /// Busyholm runs with working hooks while a turn goes on.
+    fn new() -> Run {
+        let scratch = Scratch::new("asked-before-start");
+        std::fs::create_dir_all(scratch.path().join("sessions")).unwrap();
+        let clock = Arc::new(FakeClock::new(NOW));
+        let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
+        let adapter = ClaudeAdapter::new(ClaudeConfig { root: scratch.path().into() }, Fsx::real());
+        let collector = Collector::new(clock.clone(), 17);
+        let mut run = Run { scratch, clock, ctx, adapter, collector, told: 0 };
+        run.registry(json!({"status":"busy"}));
+        // The turn before this one is over, and the transcript tells of both.
+        let human = |id: &str, t: &str| json!({"type":"user","sessionId":"synthetic-session","origin":{"kind":"human"},"promptId":id,"timestamp":t});
+        let answer = json!({"type":"assistant","sessionId":"synthetic-session","timestamp":"2026-10-12T12:01:20Z","message":{"stop_reason":"end_turn"}});
+        let lines = [human("turn-0", "2026-10-12T12:01:10Z"), answer, human("turn-a", "2026-10-12T12:01:40Z")];
+        let log = run.scratch.path().join("projects/synthetic");
+        std::fs::create_dir_all(&log).unwrap();
+        std::fs::write(log.join("synthetic-session.jsonl"), lines.map(|l| l.to_string() + "\n").concat()).unwrap();
+        run.hook("UserPromptSubmit", json!({"prompt_id":"turn-a"}));
+        run.clock.advance(3_000);
+        run
+    }
+    fn registry(&self, status: Value) {
+        let mut entry = json!({"pid":41001,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"a","kind":"interactive","entrypoint":"cli","statusUpdatedAt":self.clock.now_ms()});
+        entry.as_object_mut().unwrap().extend(status.as_object().unwrap().clone());
+        std::fs::write(self.scratch.path().join("sessions/41001.json"), entry.to_string()).unwrap();
+    }
+    fn hook(&mut self, name: &str, mut body: Value) {
+        body["hook_event_name"] = name.into();
+        body["session_id"] = "synthetic-session".into();
+        let events = self.adapter.map_hook(body.to_string().as_bytes(), &self.ctx).unwrap();
+        self.take(events);
+        self.clock.advance(100);
+    }
+    fn poll(&mut self) {
+        let events = self.adapter.poll(&self.ctx).unwrap();
+        self.take(events);
+        self.collector.tick();
+        self.clock.advance(1_000);
+    }
+    fn take(&mut self, events: Vec<busyholm_contracts::AgentEvent>) {
+        for event in events {
+            for out in self.collector.ingest(event).unwrap() {
+                if let CollectorOutput::Moment(m) = out {
+                    self.told += usize::from(serde_json::to_value(m.kind).unwrap() == "needs_you");
+                }
+            }
+        }
+    }
+    /// Busyholm starts again `after_ms` later, with what it keeps on disk and the processes it sees.
+    fn restart(&mut self, after_ms: u64, procs: Option<Vec<ProcInfo>>) {
+        let (alerts, coverage) = (self.collector.pending_alerts(), self.collector.coverage_record());
+        self.clock.advance(after_ms);
+        self.adapter = ClaudeAdapter::new(ClaudeConfig { root: self.scratch.path().into() }, Fsx::real());
+        self.collector = Collector::new(self.clock.clone(), 17);
+        self.collector.restore_pending(alerts).unwrap();
+        self.collector.restore_coverage(coverage).unwrap();
+        if let Some(procs) = procs { self.adapter.core_mut().set_processes(procs); }
+        self.collector.rebuild(self.adapter.rebuild(&self.ctx).unwrap()).unwrap();
+        self.clock.advance(100);
+        self.told = 0;
+    }
+    fn agent(&self) -> SnapshotAgent {
+        self.collector.snapshot().agents[0].clone()
+    }
+}
+
+fn claude(start: &str) -> Option<Vec<ProcInfo>> {
+    Some(vec![ProcInfo { pid: 41001, start: start.into(), exe: "/usr/local/bin/claude".into() }])
+}
+fn waiting(words: &str) -> Value {
+    json!({"status":"waiting","waitingFor":words})
+}
+
+#[test]
+fn a_request_asked_before_the_start_is_shown_at_once_and_told_once() {
+    for (words, reason) in [("permission prompt", NeedsYouReason::Permission), ("input needed", NeedsYouReason::Question)] {
+        for after_ms in [500, 8_000, 3 * 3_600_000] {
+            let mut run = Run::new();
+            run.registry(waiting(words));
+            run.restart(after_ms, claude("a"));
+            let agent = run.agent();
+            assert_eq!((agent.state, agent.reason), (AgentState::NeedsYou, Some(reason)), "{words}, {after_ms} ms before the start");
+            assert_eq!(agent.confidence, Confidence::Exact, "an exact snapshot is what rings");
+            // Claude Code's own reminder, which names every request a permission.
+            run.hook("Notification", json!({"notification_type":"permission_prompt"}));
+            run.poll();
+            assert_eq!((run.agent().reason, run.told), (Some(reason), 0), "the reminder is no second request");
+            run.registry(json!({"status":"busy"}));
+            run.poll();
+            assert_eq!(run.agent().state, AgentState::Working, "answered");
+            run.hook("Stop", json!({"prompt_id":"turn-a"}));
+            assert_eq!(run.agent().state, AgentState::YourTurn);
+        }
+    }
+}
+
+#[test]
+fn escape_closes_it_too() {
+    let mut run = Run::new();
+    run.registry(waiting("permission prompt"));
+    run.restart(8_000, claude("a"));
+    run.registry(json!({"status":"idle"}));
+    for _ in 0..6 { run.poll(); }
+    assert_eq!(run.agent().state, AgentState::YourTurn);
+}
+
+#[test]
+fn nothing_waits_for_a_long_tool_or_in_a_menu() {
+    for status in [json!({"status":"busy"}), waiting("dialog open"), json!({"status":"waiting"})] {
+        let mut run = Run::new();
+        run.hook("PreToolUse", json!({"tool_name":"Bash","tool_use_id":"tool-a"}));
+        run.registry(status.clone());
+        run.restart(8_000, claude("a"));
+        for _ in 0..30 {
+            assert_ne!(run.agent().state, AgentState::NeedsYou, "{status}");
+            run.poll();
+        }
+    }
+}
+
+#[test]
+fn what_a_killed_claude_left_behind_is_no_request() {
+    // Gone, its number given to another program, its number given to another Claude, and no process list at all.
+    let other = Some(vec![ProcInfo { pid: 41001, start: "a".into(), exe: "/bin/zsh".into() }]);
+    for (case, procs) in [("gone", Some(Vec::new())), ("other program", other), ("other start", claude("b")), ("unknown", None)] {
+        let mut run = Run::new();
+        run.registry(waiting("permission prompt"));
+        run.restart(8_000, procs);
+        assert!(run.collector.snapshot().agents.iter().all(|a| a.state != AgentState::NeedsYou), "{case}");
+    }
+}
+
+#[test]
+fn an_alert_told_before_the_restart_is_not_told_again() {
+    let mut run = Run::new();
+    run.hook("PreToolUse", json!({"tool_name":"AskUserQuestion","tool_use_id":"tool-a"}));
+    run.registry(waiting("input needed"));
+    let before = run.agent();
+    assert_eq!(before.state, AgentState::NeedsYou);
+    run.restart(8_000, claude("a"));
+    let after = run.agent();
+    assert_eq!((after.state, after.reason, after.request_id), (AgentState::NeedsYou, before.reason, before.request_id));
+    assert_eq!(after.confidence, Confidence::Inferred, "a restored alert is shown without a sound");
+    // Claude Code's own reminder of a question asked moments before the restart.
+    run.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    let reminded = run.agent();
+    assert_eq!((reminded.reason, reminded.confidence, run.told), (before.reason, Confidence::Inferred, 0));
+}
+
+#[test]
+fn disconnected_hooks_raise_no_alert_at_the_start() {
+    let mut run = Run::new();
+    run.collector.set_hooks(busyholm_contracts::common::Tool::Claude, busyholm_contracts::snapshot::HooksStatus::Missing);
+    run.registry(waiting("permission prompt"));
+    run.restart(8_000, claude("a"));
+    assert_ne!(run.agent().state, AgentState::NeedsYou);
+}

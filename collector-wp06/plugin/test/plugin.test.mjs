@@ -2,6 +2,7 @@
 // fields. Run with: npm run test:wp06
 import test from "node:test";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { mkdtempSync, writeFileSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1535,27 +1536,37 @@ for (const version of [1, 2]) {
   });
 }
 
-test("an unannounced deletion expires even after a lost response and leaves no timer", async (t) => {
-  const clock = process.hrtime.bigint;
-  let offset = 0n;
-  t.mock.method(process.hrtime, "bigint", () => clock() + offset);
-  const h = await laneHost(t, () => { throw new Error("offline"); });
-  await tick();
-  const timers = new Set();
-  const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
-    const handle = schedule(() => { timers.delete(handle); fn(...args); }, ms);
-    timers.add(handle);
-    return handle;
+for (const outcome of ["lost", "refused"]) {
+  test(`an unannounced deletion leaves no timer at 30 seconds after a ${outcome} response`, async (t) => {
+    // Other legacy hosts in this process can still be retrying their own requests.
+    const owner = new AsyncLocalStorage();
+    const clock = process.hrtime.bigint;
+    let offset = 0n;
+    t.mock.method(process.hrtime, "bigint", () => clock() + offset);
+    const h = await owner.run(true, () => laneHost(t, () => {
+      offset = 29850000000n; // Less than one backoff interval remains.
+      if (outcome === "lost") throw new Error("offline");
+      return { status: 503 };
+    }));
+    await tick();
+    const timers = new Map();
+    const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout;
+    t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+      const handle = schedule(() => { timers.delete(handle); fn(...args); }, ms);
+      if (owner.getStore()) timers.set(handle, ms);
+      return handle;
+    });
+    t.mock.method(globalThis, "clearTimeout", handle => { timers.delete(handle); cancel(handle); });
+    h.send("session.deleted", SID);
+    await waitForPosts(h.posts, 1);
+    assert.equal(timers.size, 1, "waiting for a retry or expiry");
+    assert.ok([...timers.values()][0] <= 150, "backoff must not extend the deletion's lifetime");
+    offset = 31000000000n;
+    await new Promise(resolve => schedule(resolve, 300));
+    assert.deepEqual(h.types(), ["session.deleted"]);
+    assert.equal(timers.size, 0);
   });
-  t.mock.method(globalThis, "clearTimeout", handle => { timers.delete(handle); cancel(handle); });
-  h.send("session.deleted", SID);
-  await waitForPosts(h.posts, 1);
-  offset = 31000000000n;
-  await new Promise(resolve => schedule(resolve, 550));
-  assert.deepEqual(h.types(), ["session.deleted"]);
-  assert.equal(timers.size, 0);
-});
+}
 
 test("two overlapping reloads keep current quiet work and never revive a finished turn", async (t) => {
   const location = emptyScanCtx().location;

@@ -1,5 +1,5 @@
 use std::{io,path::{Path,PathBuf},sync::Arc,time::Duration};
-use busyholm_contracts::{Ledger,Validate,agent_event::EventSource,pending_alerts::PendingAlerts};
+use busyholm_contracts::{Ledger,Validate,pending_alerts::PendingAlerts};
 use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,origin::OriginSink,
     ledger::{Calendar,LocalCalendar}};
 
@@ -155,10 +155,7 @@ pub fn run_service(
     if let Some(router)=&config.router {
         router.set_waker(bus.sender().waker());
         // Observations from the registry, recent transcripts and the process list; never earned history.
-        let mut events=router.rebuild().unwrap_or_default();
-        if let Some(boot)=config.booted_at {
-            events.retain(|e|!(e.source==EventSource::Registry&&matches!(e.kind,busyholm_contracts::agent_event::EventKind::NeedsPermission|busyholm_contracts::agent_event::EventKind::NeedsAnswer)&&e.et.is_some_and(|at|at<boot)));
-        }
+        let events=router.rebuild().unwrap_or_default();
         if !events.is_empty() {rebuild_outputs=core.rebuild(events).unwrap_or_default();}
     }
     rebuild_outputs.extend(core.tick());

@@ -413,7 +413,7 @@ impl ClaudeCore {
                 && (start.is_empty() || p.start.is_empty() || same_process_start(start, &p.start))),
             None => true,
         };
-        let mut reg = {
+        let reg = {
             let dir = self.dir.clone();
             let host_of = |i: &InstanceId| dir.host.get(i).copied();
             let account_of = |i: &InstanceId| dir.account.get(i).cloned();
@@ -428,14 +428,6 @@ impl ClaudeCore {
         }
         for inst in reg.left_busy {
             self.left_busy.entry(inst).or_insert((now_ms, mono_ms));
-        }
-        // The hook of a request asked before Busyholm started is lost, but the registry still says what is open now. It comes
-        // after everything that the transcripts tell. A Claude that was killed leaves the same words behind, so they count
-        // only when its process was seen.
-        let mut open = Vec::new();
-        if rebuild {
-            (open, reg.events) = reg.events.into_iter().partition(|e| matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer));
-            open.retain(|_| procs.is_some());
         }
         self.admit_all(reg.events, &mut out, mono_ms);
 
@@ -503,7 +495,6 @@ impl ClaudeCore {
         }
         let events = TranscriptReader::reduce_history(events, now_ms);
         self.admit_all(events, &mut out, mono_ms);
-        self.admit_all(open, &mut out, mono_ms);
 
         // 4. Registry left busy and nothing explained it: the user interrupted.
         if !rebuild {

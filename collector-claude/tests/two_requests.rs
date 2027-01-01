@@ -75,6 +75,23 @@ impl Run {
     }
 }
 
+/// Two requests one after another are two waits, however close they come: each is announced once.
+/// The second is not the reminder of the first, so it must not be merged into the open episode.
+#[test]
+fn two_permissions_one_after_another_are_two_waits() {
+    for gap in [50, 500, 1_500, 8_000] {
+        let mut run = Run::new();
+        run.tool("PreToolUse", "Bash", "one");
+        assert_eq!(run.asks("Bash"), AgentState::NeedsYou);
+        assert_eq!(run.tool("PostToolUse", "Bash", "one"), AgentState::Working);
+        run.clock.advance(gap);
+        run.tool("PreToolUse", "Bash", "two");
+        assert_eq!(run.asks("Bash"), AgentState::NeedsYou, "gap {gap} ms");
+        assert_eq!(run.moments.iter().filter(|m| *m == "needs_you").count(), 2, "gap {gap} ms");
+        assert_eq!(run.tool("PostToolUse", "Bash", "two"), AgentState::Working);
+    }
+}
+
 #[test]
 fn answering_one_of_two_permission_requests_keeps_the_agent_waiting() {
     let mut run = Run::new();

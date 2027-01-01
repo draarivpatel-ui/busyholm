@@ -26,7 +26,7 @@ repeating it.
 - The licence check read the packages the build had already fetched. It passed: 348 package entries, 0 errors, every
   installed licence text found.
 - Lock file SHA-256 in this repository at version 0.1.12:
-  - `Cargo.lock`: `f0ca702f3867094603238b130362ce39c682c2ada35203a060d3a66da8efe505`
+  - `Cargo.lock`: `11303141e4a784ab795743f706c5e1a0543655b05714e37aef12e329eade7565`
   - `app/src-tauri/Cargo.lock`: `8928a8079f553d35c8fa71196e0ceea6b33cadd3a85e3353ce2fff1fac7212a0`
   - `package-lock.json`: `5b5298870a04754faacd932f74133ae522ad8a5458d9bcfdd24d29556c061a8d`
   - `app/package-lock.json`: `0b1119384116d0faedb10973bff14f72f3080dc680552489739d2fc35f98b356`

@@ -62,6 +62,50 @@ jobs:
             exit 1
           fi
 
+  opencode2multi:
+    name: OpenCode 2 multi-project token proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the real OpenCode 2.6.7 command
+        id: install
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/busyholm-oc2-proof"
+          mkdir -p "$proof"
+          cd "$proof"
+          npm init -y >/dev/null
+          # The old opencode-ai package stops at OpenCode 1. OpenCode 2.6.7 is published as @opencode/cli.
+          npm install --no-audit --no-fund @opencode/cli@2.6.7
+          echo "bin=$PWD/node_modules/.bin/opencode" >> "$GITHUB_OUTPUT"
+      - name: Run the two-location token proof
+        run: |
+          set -euo pipefail
+          bin="${{ steps.install.outputs.bin }}"
+          version="$($bin --version 2>&1 || true)"
+          printf "%s\n" "opencode version output: $version"
+          case "$version" in
+            *2.6.7*) ;;
+            *) echo "OpenCode 2.6.7 was not the command under test" >&2; exit 1 ;;
+          esac
+          out="$RUNNER_TEMP/oc2multi-out"
+          node collector-wp06/plugin/test/opencode2-multi-live.mjs --plugin collector-wp06/plugin/busyholm.js --opencode "$bin" --out "$out"
+      - name: Show proof evidence when the run fails
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/oc2multi-out/summary.json" ]; then cat "$RUNNER_TEMP/oc2multi-out/summary.json"; fi
+
   rust:
     name: Rust tests (macos-latest)
     runs-on: macos-latest

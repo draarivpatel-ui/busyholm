@@ -747,7 +747,10 @@ impl Collector {
                 // OpenCode waits for its limit in the middle of the turn and then goes on by itself.
                 if e.agent==Tool::Opencode {i.turn_started.get_or_insert(mono);}else{i.turn_started=None;}
             }
-            E::SessionEnd=> {self.remove(&e.instance);}
+            E::SessionEnd=> {
+                if e.agent==Tool::Opencode&&e.source==EventSource::Process {self.remove_tree(&e.instance,false,true);}
+                else {self.remove(&e.instance);}
+            }
             E::ProcessDown|E::UsageSample=>{}
         }
         self.dirty=true;

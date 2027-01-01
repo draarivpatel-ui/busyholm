@@ -202,6 +202,22 @@ fn a_question_an_older_plugin_also_sent_does_not_end_with_one_opencode() {
     assert_eq!(w.wait(15), 1, "a sender that never named its process leaves the end unknown");
 }
 
+
+#[test]
+fn a_waiting_child_kept_by_another_opencode_outlives_its_parents_server() {
+    let parent = sha256_hex("parent");
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.created", "worker", json!({"pid": 7, "psid": parent}));
+    w.opencode_wire("session.idle", "worker", json!({"pid": 7, "psid": parent}));
+    w.opencode_wire("session.idle", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.busy", "worker", json!({"pid": 8, "psid": parent}));
+    w.opencode_wire("question.asked", "worker", json!({"pid": 8, "psid": parent, "rid": sha256_hex("question")}));
+    assert_eq!(w.wait(6), 1);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 1, "the living server still speaks for the waiting child");
+}
+
 #[test]
 fn a_killed_codex_takes_its_alerts_with_it() {
     let mut w = codex(vec![process("codex", 7), process("zsh", 1)]);

@@ -27,9 +27,11 @@ Copy `plugin/busyholm.js` to `~/.config/opencode/plugins/busyholm.js`. Replace `
 
 Both versions retry open questions after a temporary failure. OpenCode 1 uses `server()` and cannot look up older waits. OpenCode 2 uses `setup(ctx)` and checks permissions and forms at startup and after the first successful post on recovery. It retries a failed lookup separately. If two questions are open in one session across a Busyholm restart, the first can ring again.
 
-Each session sends starts, questions, answers, endings, errors and deletions in order. Other sessions can send independently. An answer cancels an unsent question. If the question went out but its confirmation was lost, the answer still follows. A refusal rules out only that attempt. Without a request ID the answer must match just one open request of its kind in that session. Deletion ends that session, not a later one with the same ID.
+Each session sends starts, questions, answers, endings, errors and deletions in order. Other sessions can send independently. An answer cancels an unsent question. If the question went out but its confirmation was lost, the answer still follows. A refusal rules out only that attempt. When a turn ends, its questions end too. In OpenCode 1 the plugin waits for idle because a command error alone need not end the turn.
 
-Reloading in the same OpenCode 2 process keeps the queues and running turns. An unfinished post can repeat. Starts, endings and errors expire after 30 seconds. Quiet updates use at most four slots outside the queues. The plugin tracks up to 256 open requests, 512 open and closing combined, 256 deletions and 256 short-lived messages. At a full limit it can miss new work. Quit notices are best effort.
+Reloading in the same OpenCode 2 process keeps track of running turns. If the old plugin stops first, the new one also takes over its queues. An unfinished post can repeat. If the copies overlap, the old one keeps its own queues.
+
+Starts, endings and errors expire after 30 seconds. So does a deletion if this copy never announced the session. That gives it a chance to clear a reminder left by a crash. Quiet updates use at most four slots outside the queues. The plugin tracks up to 256 open requests, 512 open and closing combined, 256 deletions and 256 short-lived messages. At a full limit it can miss new work. Quit notices are best effort.
 
 The fixtures in `fixtures/wp06/opencode/plugin-v2/` are sanitized OpenCode 2.6.7 events. See the WP-06 entry in `contracts/CHANGES.md`.
 
@@ -41,7 +43,7 @@ The fixtures in `fixtures/wp06/opencode/plugin-v2/` are sanitized OpenCode 2.6.7
 
 `type` is one of `session.created`, `session.deleted`, `session.busy`, `session.idle`, `session.error`, `permission.asked`, `permission.replied`, `question.asked`, `question.replied`, `tool.after`, `tokens`. `sid`, `psid`, `rid` are SHA-256 hex of the session, parent session and request ids: the raw ids never leave OpenCode. `activity` and `error` are classes derived from a tool or error NAME. `tok` is a count. `et` is the machine clock in ms. The mapper refuses any other key, a raw id, a body over 4 KiB, or a key that does not belong to the type.
 
-What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` on every later event once their parent was seen (`session.created`; `session.updated` too in OpenCode 1). Nothing is written anywhere: what the plugin knows about open permissions, undelivered closes, sessions and deleted sessions lives only in the memory of the running OpenCode process, as one-way fingerprints. A reload in that same process adopts the memory; a process end takes it away.
+What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` when their parent is known. Session and request IDs are kept as one-way fingerprints in memory only. They disappear when the process ends.
 
 ## How the OpenCode poll stays out of the big tables
 

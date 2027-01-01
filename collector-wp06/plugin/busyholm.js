@@ -172,6 +172,11 @@ function askRequest(state, type, session, id) {
 
 const sessionWasDeleted = (state, id) => Boolean(id) && state.deletedSessions.has(digest(id));
 
+function endWaits(state, sid) {
+  state.requestEvents += 1; // Discard a scan that still saw the stopped turn's questions.
+  for (const [key, row] of state.waits) if (row.sid === sid) state.waits.delete(key);
+}
+
 function closeRow(state, row) {
   const key = requestKey(row);
   state.waits.delete(key);
@@ -246,13 +251,8 @@ function fromEvent(event, state) {
       const id = str(props.sessionID) ?? (isObj(props.info) ? str(props.info.id) : null);
       if (!id) return null;
       if (sessionWasDeleted(state, id)) return null;
-      state.requestEvents = (state.requestEvents ?? 0) + 1;
-      // A deleted session can never answer again. Its waits end here in memory only: the
-      // deletion itself is what Busyholm needs, and nothing about the session goes out after it.
       const key = digest(id);
-      for (const [rid, row] of state.waits) {
-        if (row.sid === key) state.waits.delete(rid);
-      }
+      endWaits(state, key);
       const gone = ids(state, id);
       state.parents.delete(key);
       state.tokensBySession.delete(id);
@@ -268,24 +268,18 @@ function fromEvent(event, state) {
       return kind === "busy" ? wire("session.busy", ids(state, id)) : null;
     }
     case "session.execution.succeeded":
-    case "session.idle": {
-      const id = str(props.sessionID);
-      return id && !sessionWasDeleted(state, id) ? wire("session.idle", ids(state, id)) : null;
-    }
-    case "session.execution.failed": {
-      const id = str(props.sessionID);
-      if (!id || sessionWasDeleted(state, id)) return null;
-      return wire("session.error", { ...ids(state, id), error: errorClassOf(props.error) });
-    }
-    case "session.execution.interrupted": {
-      const id = str(props.sessionID);
-      return id && !sessionWasDeleted(state, id) ? wire("session.error", { ...ids(state, id), error: "aborted" }) : null;
-    }
+    case "session.idle":
+    case "session.execution.failed":
+    case "session.execution.interrupted":
     case "session.error": {
-      // OpenCode 1 only; OpenCode 2 publishes session.execution.failed/interrupted instead.
       const id = str(props.sessionID);
       if (!id || sessionWasDeleted(state, id)) return null;
-      return wire("session.error", { ...ids(state, id), error: errorClassOf(props.error) });
+      const session = ids(state, id);
+      // OpenCode 1 can report a bad command during another tool's wait. Only idle ends it.
+      if (event.type !== "session.error") endWaits(state, session.sid);
+      if (event.type === "session.idle" || event.type === "session.execution.succeeded") return wire("session.idle", session);
+      const error = event.type === "session.execution.interrupted" ? "aborted" : errorClassOf(props.error);
+      return wire("session.error", { ...session, error });
     }
     case "permission.asked":
     case "permission.updated":
@@ -412,7 +406,7 @@ function startRuntime(options, onRecovery, previous) {
   const transport = typeof opts.transport === "function" ? opts.transport : (url, init) => fetch(url, init);
   // Only fingerprinted state crosses a reload. Timers, transports and ownership of
   // in-flight requests belong to this instance, not to the lane.
-  const state = previous ?? {
+  const state = previous?.state ?? {
     parents: new Map(), sessions: new Map(), deletedSessions: new Map(),
     waits: new Map(), closing: new Map(), closedRequests: new Map(), requestEvents: 0,
     lanes: new Map(), running: new Map(), temporary: 0, deletions: 0,
@@ -421,6 +415,7 @@ function startRuntime(options, onRecovery, previous) {
   state.tokensByMessage = new Map();
   const tasks = new Set();
   const { lanes, running } = state;
+  if (previous?.running) for (const [sid, turn] of previous.running) running.set(sid, { ...turn });
   const active = new Set();
   const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
   let aliveTimer = null, aliveNext = null, stopping = false;
@@ -453,7 +448,7 @@ function startRuntime(options, onRecovery, previous) {
   function obsolete({ body, row, session, at, attempts, turn }, now) {
     if (isAsk(body)) return state.waits.get(requestKey(row)) !== row;
     if (isReply(body)) return !row.sent;
-    if (isDeletion(body)) return !session.sent;
+    if (isDeletion(body)) return !session.sent && now - at >= PENDING_MAX_AGE_MS;
     return now - at >= PENDING_MAX_AGE_MS || (attempts && isEnding(body) && session.turn > turn);
   }
   function removeHead(lane) {
@@ -468,7 +463,7 @@ function startRuntime(options, onRecovery, previous) {
     const lane = lanes.get(body.sid) ?? [];
     const row = isAsk(body) ? state.waits.get(requestKey(body)) : isReply(body) ? state.closing.get(requestKey(body)) : null;
     // A blocked head must not accumulate obsolete asks behind it.
-    if (isReply(body) || isDeletion(body)) {
+    if (isReply(body) || isDeletion(body) || isEnding(body)) {
       for (let i = lane.length - 1; i >= (active.has(lane) ? 1 : 0); i--) {
         const queued = lane[i];
         if (isAsk(queued.body) && state.waits.get(requestKey(queued.row)) !== queued.row) lane.splice(i, 1);
@@ -483,6 +478,7 @@ function startRuntime(options, onRecovery, previous) {
       if (row.queued) return;
       row.queued = true;
     } else if (!row) {
+      if (state.temporary >= SEEN_CAP) pumpLanes();
       if (state.temporary >= SEEN_CAP) return;
       state.temporary += 1;
     }
@@ -505,13 +501,16 @@ function startRuntime(options, onRecovery, previous) {
       if (ask && outcome !== "accepted" && outcome !== "unknown") row.sent = wasSent;
       if (outcome === "accepted" || outcome === "permanent") removeHead(lane);
       else item.notBefore = mono() + Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(item.attempts - 1, 5));
-    }, session);
+    }, isDeletion(body) ? null : session); // A deletion cannot announce its own session.
   }
   function pumpLanes() {
     if (stopping) return;
     const now = mono();
     let nextAt = Infinity;
     for (const lane of lanes.values()) {
+      if (state.temporary >= SEEN_CAP) for (let i = lane.length - 1; i > 0; i--) {
+        if (isEphemeral(lane[i].body) && obsolete(lane[i], now)) { lane.splice(i, 1); state.temporary -= 1; }
+      }
       if (active.has(lane)) continue;
       while (lane.length && obsolete(lane[0], now)) removeHead(lane);
       if (!lane.length || !runtime) continue;
@@ -996,7 +995,7 @@ async function setup(ctx) {
         }
         if (closed) return;
         if (runtime.state.requestEvents !== eventsBefore) continue;
-        for (const session of listed.sessions) {
+        for (const session of [...listed.sessions].reverse()) {
           if (!sessionWasDeleted(runtime.state, str(session?.id))) learnParent(runtime.state, str(session?.id), str(session?.parentID));
         }
         for (const [key, raw] of listed.open) {
@@ -1054,12 +1053,11 @@ async function setup(ctx) {
     void scanOpenRequests();
     updateLight();
   }
-  // The same process can move the queues intact. An in-flight head is still at
-  // the front, but its old transport no longer owns it.
-  const handoffs = globalThis.__busyholmLanes ??= new Map();
-  const previous = handoffs.get(locationKey);
-  handoffs.delete(locationKey);
-  runtime = startRuntime(ctx?.options, recovered, previous);
+  // A live copy still owns its queues. Only a stopped copy can pass them on intact.
+  const handoffs = globalThis.__busyholmLanesV1 ??= new Map();
+  runtime = startRuntime(ctx?.options, recovered, handoffs.get(locationKey));
+  const live = { running: runtime.state.running };
+  remember(handoffs, locationKey, live);
   const inherited = new WeakSet(runtime.state.waits.values());
   if (isObj(ctx) && isObj(ctx.tool) && typeof ctx.tool.hook === "function") {
     try {
@@ -1111,7 +1109,10 @@ async function setup(ctx) {
     // Hand the memory to the next instance of this plugin in this process. Only fingerprints
     // ever live in it, and a process end takes it away with everything else.
     const ending = unwatchEnd();
-    if (!ending) remember(handoffs, locationKey, runtime.state);
+    if (handoffs.get(locationKey) === live) {
+      if (ending) handoffs.delete(locationKey);
+      else remember(handoffs, locationKey, { state: runtime.state });
+    }
     try {
       // A plugin unload is not the end of the OpenCode sessions, so a reload says nothing. When
       // OpenCode itself ends, its sessions and their questions are over. The app cannot see that

@@ -257,7 +257,10 @@ function fromEvent(event, state) {
     case "session.created": {
       const info = isObj(props.info) ? props.info : null;
       const id = info ? str(info.id) : str(props.sessionID);
-      if (!id || sessionWasDeleted(state, id)) return null;
+      if (!id) return null;
+      // A host that uses the id again after deletion starts speaking again. The lane still keeps
+      // the old deletion before this creation when both were reported.
+      state.deletedSessions.delete(digest(id));
       learnParent(state, id, info ? str(info.parentID) : str(props.parentID));
       return wire("session.created", ids(state, id));
     }
@@ -460,6 +463,8 @@ function startRuntime(options, onRecovery) {
     waits: new Map(),
     closedRequests: new Map(),
     deletedSessions: new Map(),
+    acceptedSessions: new Map(), // sessions Busyholm has accepted at least one message for
+    acceptedRequests: new Map(), // keyed asks Busyholm accepted
     requestEvents: 0,
   };
   const turnMarks = new WeakMap();
@@ -472,7 +477,7 @@ function startRuntime(options, onRecovery) {
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null;
   let runtimeAt = 0;
-  let lostRuntime = false; // a missing file or dropped runtime makes the next good read a recovery
+  let lostRuntime = false; // a missing file or failed runtime; the first accepted POST after it is the recovery
   let generation = 0; // bumps when the cached runtime is replaced or dropped
   let failures = 0; // consecutive failed generations; reset by a 2xx
   let nextAttemptAt = 0; // monotonic ms before which no new file read starts
@@ -480,23 +485,214 @@ function startRuntime(options, onRecovery) {
   let retryTimer = null;
   let inFlight = 0;
   let quietInFlight = 0;
-  const pending = []; // ordinary and volume bodies held only while there is no usable runtime
-  const criticalQueue = []; // important bodies in order, each with the earliest time it may be tried
-  const criticalInFlight = new Set(); // one important POST per session at a time
-  const criticalActive = new Set(); // type/session/request keys of those POSTs
-  const closeAttempts = new Map();
-  let criticalTimer = null;
-  let criticalAt = 0;
+  const volumePending = []; // token and tool bodies, held at most thirty seconds while there is no runtime
+  const lanes = new Map(); // session fingerprint -> ordered lane of lifecycle and request bodies
+  const laneTimerState = { timer: null, at: 0 };
+  let laneItems = 0;
 
   const backoff = () => Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.max(0, Math.min(failures, 10) - 1));
   const lowPriority = (body) => body?.type === "tokens" && body.tok === 0;
-  const criticalKey = (body) => `${body?.type ?? ""}:${body?.sid ?? ""}:${body?.rid ?? ""}`;
-  const acceptedClose = (body) => isObj(body)
-    && (body.type === "permission.replied" || body.type === "question.replied")
-    && typeof body.rid === "string"
-    && state.closedRequests.get(body.rid)?.done === true;
-  const sessionGone = (body) => isObj(body) && body.type !== "session.deleted"
-    && typeof body.sid === "string" && state.deletedSessions.has(body.sid);
+  const laneKey = (body) => (typeof body?.sid === "string" ? body.sid : "");
+  const isAsk = (body) => body?.type === "permission.asked" || body?.type === "question.asked";
+  const isReply = (body) => body?.type === "permission.replied" || body?.type === "question.replied";
+  const isDeletion = (body) => body?.type === "session.deleted";
+  const isEnding = (body) => body?.type === "session.idle" || body?.type === "session.error";
+  const isEphemeral = (body) => body?.type === "session.created" || body?.type === "session.busy" || isEnding(body);
+  const isLaneBody = (body) => isAsk(body) || isReply(body) || isDeletion(body) || isEphemeral(body);
+  const sameKeyed = (a, b) => isObj(a) && isObj(b) && a.type === b.type && a.sid === b.sid && (a.rid ?? "") === (b.rid ?? "");
+
+  function boundedSet(map, key, value, cap) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > cap) map.delete(map.keys().next().value);
+  }
+
+  function laneOf(sid, make = false) {
+    let lane = lanes.get(sid);
+    if (!lane && make) {
+      lane = { items: [], active: null };
+      lanes.set(sid, lane);
+    }
+    return lane;
+  }
+
+  function trimLane(lane, sid) {
+    if (lane && lane.items.length === 0 && !lane.active) lanes.delete(sid);
+  }
+
+  function removeAt(lane, sid, index) {
+    if (!lane || index < 0 || index >= lane.items.length) return null;
+    const [item] = lane.items.splice(index, 1);
+    laneItems -= 1;
+    trimLane(lane, sid);
+    return item;
+  }
+
+  function findLaneItem(match) {
+    for (const [sid, lane] of lanes) {
+      for (let index = 0; index < lane.items.length; index += 1) {
+        if (match(lane.items[index])) return { sid, lane, index, item: lane.items[index] };
+      }
+    }
+    return null;
+  }
+
+  function findAsk(rid) {
+    return typeof rid === "string" ? findLaneItem((item) => isAsk(item.body) && item.body.rid === rid) : null;
+  }
+
+  function hasKeyedBody(body) {
+    if (!body?.rid && !isDeletion(body)) return false;
+    return Boolean(findLaneItem((item) => sameKeyed(item.body, body)));
+  }
+
+  function laneRank(item) {
+    if (isAsk(item.body) && item.body.rid && state.waits.has(item.body.rid)) return 3;
+    if (isReply(item.body) || isDeletion(item.body)) return 2;
+    return 1;
+  }
+
+  function makeLaneRoom() {
+    while (laneItems >= CRITICAL_CAP) {
+      let choice = null;
+      for (const [sid, lane] of lanes) {
+        for (let index = lane.active ? 1 : 0; index < lane.items.length; index += 1) {
+          const item = lane.items[index];
+          const rank = laneRank(item);
+          if (!choice || rank < choice.rank || (rank === choice.rank && item.at < choice.item.at)) {
+            choice = { sid, lane, index, item, rank };
+          }
+        }
+      }
+      if (!choice) return false;
+      removeAt(choice.lane, choice.sid, choice.index);
+    }
+    return true;
+  }
+
+  function rememberAccepted(body) {
+    if (!isObj(body)) return;
+    if (typeof body.sid === "string") boundedSet(state.acceptedSessions, body.sid, true, SEEN_CAP);
+    if (isAsk(body) && typeof body.rid === "string") boundedSet(state.acceptedRequests, body.rid, true, SEEN_CAP);
+    markCloseDone(state, body);
+  }
+
+  function scheduleLanePump(delay = 0) {
+    if (stopping) return;
+    if (delay <= 0) {
+      pumpLanes();
+      return;
+    }
+    const at = mono() + delay;
+    if (laneTimerState.timer && laneTimerState.at <= at) return;
+    if (laneTimerState.timer) clearTimeout(laneTimerState.timer);
+    laneTimerState.at = at;
+    laneTimerState.timer = setTimeout(() => {
+      laneTimerState.timer = null;
+      pumpLanes();
+    }, delay);
+    if (typeof laneTimerState.timer?.unref === "function") laneTimerState.timer.unref();
+  }
+
+  function staleRetriedFinish(body) {
+    if (!isEnding(body) || typeof body.sid !== "string") return false;
+    const mark = turnMarks.get(body);
+    return typeof mark === "number" && (state.busyBySession.get(body.sid) ?? 0) > mark;
+  }
+
+  function laneItemUseless(item) {
+    const body = item.body;
+    if (!isObj(body)) return true;
+    if (isEphemeral(body) && mono() - item.at > PENDING_MAX_AGE_MS) return true;
+    if (item.retried && staleRetriedFinish(body)) return true;
+    if (isAsk(body)) {
+      if (typeof body.rid === "string" && state.acceptedRequests.has(body.rid)) return true;
+      if (typeof body.rid === "string" && !state.waits.has(body.rid)) return true;
+    }
+    if (isReply(body)) {
+      const entry = typeof body.rid === "string" ? state.closedRequests.get(body.rid) : null;
+      if (typeof body.rid === "string" && (!entry || entry.done)) return true;
+      if (typeof body.rid === "string" && !state.acceptedRequests.has(body.rid)) {
+        const ask = findAsk(body.rid);
+        if (!ask || !ask.item.active) return true;
+      }
+      if (typeof body.rid !== "string" && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid)) return true;
+    }
+    if (isDeletion(body) && typeof body.sid === "string" && !state.acceptedSessions.has(body.sid)) return true;
+    return false;
+  }
+
+  function retryDelay(item) {
+    return Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(Math.max(0, item.attempts - 1), 5));
+  }
+
+  function enqueueLane(body) {
+    if (stopping || !makeLaneRoom()) return false;
+    const sid = laneKey(body);
+    const lane = laneOf(sid, true);
+    lane.items.push({ body, at: mono(), notBefore: 0, attempts: 0, retried: false, active: false });
+    laneItems += 1;
+    pumpLanes();
+    return true;
+  }
+
+  function finishLaneItem(lane, sid, outcome) {
+    const item = lane.items[0];
+    if (!item) return;
+    item.active = false;
+    lane.active = null;
+    const drop = () => removeAt(lane, sid, 0);
+    if (outcome === "permanent") {
+      // A permanent refusal cannot become an acceptance. Do not let close memory repeat it forever.
+      if (isReply(item.body) || isDeletion(item.body)) markCloseDone(state, item.body);
+      drop();
+    } else if (outcome === "accepted" || laneItemUseless(item)) {
+      drop();
+    } else {
+      item.retried = true;
+      item.attempts += 1;
+      const wait = retryDelay(item);
+      item.notBefore = mono() + wait;
+      scheduleLanePump(wait);
+    }
+    pumpLanes();
+  }
+
+  function startLaneItem(lane, sid, item) {
+    item.active = true;
+    lane.active = item;
+    const started = transmit(item.body, false, (outcome) => finishLaneItem(lane, sid, outcome));
+    if (!started) {
+      item.active = false;
+      lane.active = null;
+    }
+  }
+
+  function pumpLanes() {
+    if (stopping || !runtime) return;
+    const now = mono();
+    let nextAt = Infinity;
+    let roomSweep = true;
+    while (roomSweep) {
+      roomSweep = false;
+      for (const [sid, lane] of lanes) {
+        if (lane.active) continue;
+        while (lane.items.length > 0 && laneItemUseless(lane.items[0])) {
+          removeAt(lane, sid, 0);
+          roomSweep = true;
+        }
+        const item = lane.items[0];
+        if (!item) continue;
+        if (item.notBefore > now) {
+          nextAt = Math.min(nextAt, item.notBefore);
+          continue;
+        }
+        if (inFlight >= MAX_URGENT_IN_FLIGHT) return;
+        startLaneItem(lane, sid, item);
+      }
+    }
+    if (Number.isFinite(nextAt)) scheduleLanePump(Math.max(1, nextAt - mono()));
+  }
 
   function refresh() {
     if (refreshing) return refreshing;
@@ -509,17 +705,13 @@ function startRuntime(options, onRecovery) {
           failures += 1;
           lostRuntime = true;
           nextAttemptAt = mono() + backoff();
-        } else if (lostRuntime && typeof onRecovery === "function") {
-          // A first successful read at startup is not a recovery: nothing was ever lost.
-          // Only a return after a missing file or a failed runtime is one.
-          lostRuntime = false;
-          try { onRecovery(); } catch { /* recovery is best effort */ }
         }
       })
       .catch(() => { runtime = null; })
       .finally(() => {
         refreshing = null;
-        flush();
+        flushVolume();
+        pumpLanes();
         scheduleRetry();
       });
     return refreshing;
@@ -534,177 +726,45 @@ function startRuntime(options, onRecovery) {
     failures += 1;
     lostRuntime = true;
     nextAttemptAt = mono() + backoff();
+    scheduleRetry();
   }
 
   function scheduleRetry(delay) {
-    if (retryTimer || (pending.length === 0 && criticalQueue.length === 0)) return;
+    if (stopping || retryTimer || (volumePending.length === 0 && laneItems === 0)) return;
     const wait = delay ?? Math.max(0, nextAttemptAt - mono());
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      if (runtime) flush();
-      else if (!refreshing) void refresh();
+      if (stopping) return;
+      if (runtime) {
+        flushVolume();
+        pumpLanes();
+      } else if (!refreshing) void refresh();
     }, wait);
     if (typeof retryTimer?.unref === "function") retryTimer.unref();
   }
 
-  function enqueue(body, retried) {
-    pending.push({ body, at: mono(), retried });
-    while (pending.length > PENDING_CAP) pending.shift();
-  }
-
-  function scheduleCritical(delay = 0) {
-    if (criticalQueue.length === 0) return;
-    const at = mono() + Math.max(0, delay);
-    if (criticalTimer && criticalAt <= at) return;
-    if (criticalTimer) clearTimeout(criticalTimer);
-    criticalAt = at;
-    criticalTimer = setTimeout(() => {
-      criticalTimer = null;
-      drainCritical();
-    }, Math.max(0, at - mono()));
-    if (typeof criticalTimer?.unref === "function") criticalTimer.unref();
-  }
-
-  function queueCritical(body, retried, notBefore = mono()) {
-    if (acceptedClose(body) || sessionGone(body) || staleRetriedFinish(body)) return;
-    const key = criticalKey(body);
-    // Only a keyed request or answer is the same fact when its key repeats. Session endings and
-    // errors of one session can happen more than once and must each keep their place.
-    const dedupable = typeof body.rid === "string" || body.type === "session.deleted";
-    if (dedupable && (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key))) return;
-    criticalQueue.push({ body, retried, notBefore });
-    while (criticalQueue.length > CRITICAL_CAP) criticalQueue.shift();
-    scheduleCritical(Math.max(0, notBefore - mono()));
-  }
-
-  // A finished or failed turn body is marked with the busy count of its session when it was
-  // first posted. If a newer busy of the same session has since been seen, sending that old end
-  // would close or fail the new turn. A kept copy is dropped instead, whether it has been tried or not.
-  function staleRetriedFinish(body) {
-    if (!isObj(body) || (body.type !== "session.idle" && body.type !== "session.error") || typeof body.sid !== "string") return false;
-    const mark = turnMarks.get(body);
-    return typeof mark === "number" && (state.busyBySession.get(body.sid) ?? 0) > mark;
-  }
-
-  function closeRetryDelay(body, base) {
-    if (!CLOSING.has(body.type)) return base;
-    const key = criticalKey(body);
-    const attempt = (closeAttempts.get(key) ?? 0) + 1;
-    closeAttempts.delete(key);
-    closeAttempts.set(key, attempt);
-    if (closeAttempts.size > CLOSE_CAP) closeAttempts.delete(closeAttempts.keys().next().value);
-    return Math.max(base, Math.min(MAX_RETRY_MS, MIN_RETRY_MS * 2 ** Math.min(attempt - 1, 5)));
-  }
-
-  function requeue(body, retried, delay) {
-    if (NO_RETRY.has(body.type) || staleRetriedFinish(body) || acceptedClose(body) || sessionGone(body)) return;
-    if (URGENT.has(body.type)) {
-      // Alerts and starts of their answers are retried once, as before. A close stays known
-      // until the receiver takes it; every try is spaced by the growing pause above.
-      if (retried && !CLOSING.has(body.type)) return;
-      const wait = closeRetryDelay(body, delay);
-      queueCritical(body, true, mono() + wait);
-      scheduleRetry(wait);
-      return;
-    }
-    if (retried) return;
-    enqueue(body, true);
-    scheduleRetry(delay);
-  }
-
-  function drainCritical() {
-    if (!runtime || stopping) return;
-    const now = mono();
-    for (let index = criticalQueue.length - 1; index >= 0; index -= 1) {
-      const item = criticalQueue[index];
-      if (acceptedClose(item.body) || staleRetriedFinish(item.body)) criticalQueue.splice(index, 1);
-    }
-    let nextAt = Infinity;
-    while (inFlight < MAX_URGENT_IN_FLIGHT) {
-      let chosen = -1;
-      const seen = new Set();
-      for (let index = 0; index < criticalQueue.length; index += 1) {
-        const item = criticalQueue[index];
-        const sid = typeof item.body.sid === "string" ? item.body.sid : "";
-        if (seen.has(sid)) continue;
-        seen.add(sid);
-        if (criticalInFlight.has(sid)) continue;
-        if (item.notBefore <= now) {
-          chosen = index;
-          break;
-        }
-        nextAt = Math.min(nextAt, item.notBefore);
-      }
-      if (chosen < 0) break;
-      const [item] = criticalQueue.splice(chosen, 1);
-      sendNow(item.body, item.retried);
-    }
-    if (criticalQueue.length > 0) {
-      for (const item of criticalQueue) {
-        if (!criticalInFlight.has(typeof item.body.sid === "string" ? item.body.sid : "")) nextAt = Math.min(nextAt, item.notBefore);
-      }
-      if (Number.isFinite(nextAt)) scheduleCritical(Math.max(0, nextAt - mono()));
-    }
-  }
-
-  function flush() {
-    if (!runtime) return;
-    const now = mono();
-    const batch = pending.splice(0, pending.length);
-    for (const item of batch) {
-      if (now - item.at > PENDING_MAX_AGE_MS) continue;
-      if (item.retried && staleRetriedFinish(item.body)) continue;
-      send(item.body, item.retried);
-    }
-    drainCritical();
-  }
-
-  function send(body, retried) {
-    if (!runtime || !body || stopping) return false;
-    if (URGENT.has(body.type)) {
-      if (acceptedClose(body) || sessionGone(body)) return false;
-      const sid = typeof body.sid === "string" ? body.sid : "";
-      const queuedAhead = criticalQueue.some((item) => (typeof item.body.sid === "string" ? item.body.sid : "") === sid);
-      if (criticalInFlight.has(sid) || queuedAhead || inFlight >= MAX_URGENT_IN_FLIGHT) {
-        queueCritical(body, retried);
-        return false;
-      }
-      return sendNow(body, retried);
-    }
-    if (lowPriority(body) && quietInFlight >= MAX_QUIET_IN_FLIGHT) return false;
-    if (inFlight >= MAX_IN_FLIGHT) return false;
-    return sendNow(body, retried);
-  }
-
-  function sendNow(body, retried) {
+  function transmit(body, low, finish, force = false) {
+    if (!runtime || (stopping && !force)) return false;
     const rt = runtime;
-    if (!rt) return false;
     const gen = generation;
-    const low = lowPriority(body);
-    const urgent = URGENT.has(body.type);
-    const sid = typeof body.sid === "string" ? body.sid : "";
-    const key = criticalKey(body);
     inFlight += 1;
     if (low) quietInFlight += 1;
-    if (urgent) {
-      criticalInFlight.add(sid);
-      criticalActive.add(key);
-    }
-    let freed = false;
-    const free = (drain = true) => {
-      if (freed) return;
-      freed = true;
+    let completed = false;
+    let timer;
+    const complete = (outcome) => {
+      if (completed) return;
+      completed = true;
       inFlight -= 1;
       if (low) quietInFlight -= 1;
-      if (urgent) {
-        criticalInFlight.delete(sid);
-        criticalActive.delete(key);
-      }
-      clearTimeout(timer);
-      if (drain) drainCritical();
+      if (timer) clearTimeout(timer);
+      try { finish(outcome); } catch { /* transport repair is best effort */ }
+      pumpLanes();
     };
-    // A transport that ignores the abort signal must not pin the slot forever.
-    const timer = setTimeout(free, REQUEST_TIMEOUT_MS * 2);
+    // A transport that ignores the abort signal must not pin the lane forever.
+    timer = setTimeout(() => {
+      invalidate(gen);
+      complete("transient");
+    }, REQUEST_TIMEOUT_MS * 2);
     if (typeof timer?.unref === "function") timer.unref();
     const init = {
       method: "POST",
@@ -718,46 +778,79 @@ function startRuntime(options, onRecovery) {
       redirect: "error",
       signal: typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(REQUEST_TIMEOUT_MS) : undefined,
     };
-    const failed = () => { invalidate(gen); requeue(body, retried, Math.max(0, nextAttemptAt - mono())); };
+    const networkFailed = () => {
+      invalidate(gen);
+      complete("transient");
+    };
     const handle = (res) => {
-      free(false);
       const status = isObj(res) && typeof res.status === "number" ? res.status : 204;
       try { const c = res?.body?.cancel?.(); if (c && typeof c.catch === "function") c.catch(() => {}); } catch { /* ignore */ }
       if (status >= 200 && status < 300) {
         failures = 0;
-        markCloseDone(state, body);
-        if (CLOSING.has(body.type)) closeAttempts.delete(key);
+        rememberAccepted(body);
+        if (lostRuntime) {
+          // A dead or missing runtime is not recovery evidence. The first message the replacement
+          // actually accepts is, and it causes exactly one recovery scan.
+          lostRuntime = false;
+          if (typeof onRecovery === "function") {
+            try { onRecovery(); } catch { /* recovery is best effort */ }
+          }
+        }
+        complete("accepted");
       } else if (status === 401 || status === 403 || status === 404 || status === 410) {
-        // Not our receiver any more (wrong or stale secret or token): look for fresh runtime details.
-        failed();
+        networkFailed();
       } else if (status === 408 || status === 429 || status >= 500) {
-        // Transient: keep the runtime and retry the event shortly.
-        requeue(body, retried, MIN_RETRY_MS);
+        complete("transient");
+      } else {
+        complete("permanent");
       }
-      // Any other status means this event was refused; nothing to repair.
-      drainCritical();
     };
     let pendingResponse;
     try {
       pendingResponse = transport(`http://127.0.0.1:${rt.port}/e/${rt.secret}`, init);
     } catch {
-      free(false);
-      failed();
-      drainCritical();
-      return false;
+      networkFailed();
+      return true;
     }
-    const task = Promise.resolve(pendingResponse).then(handle, () => { free(false); failed(); drainCritical(); }).catch(() => {});
+    const task = Promise.resolve(pendingResponse).then(handle, networkFailed).catch(() => {});
     tasks.add(task);
     void task.finally(() => tasks.delete(task));
     return true;
   }
 
+  function sendVolume(body) {
+    if (!runtime || stopping) return false;
+    const low = lowPriority(body);
+    if (low && quietInFlight >= MAX_QUIET_IN_FLIGHT) return false;
+    if (inFlight >= MAX_IN_FLIGHT) return false;
+    return transmit(body, low, () => {});
+  }
+
+  function enqueueVolume(body) {
+    volumePending.push({ body, at: mono() });
+    while (volumePending.length > PENDING_CAP) volumePending.shift();
+    scheduleRetry();
+  }
+
+  function flushVolume() {
+    if (!runtime || stopping) return;
+    const now = mono();
+    const batch = volumePending.splice(0, volumePending.length);
+    for (const item of batch) {
+      if (now - item.at <= PENDING_MAX_AGE_MS) sendVolume(item.body);
+    }
+  }
+
   function poke() {
-    if (!runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
+    if (!stopping && !runtime && !refreshing && mono() >= nextAttemptAt) void refresh();
   }
 
   function available() {
     return runtime !== null;
+  }
+
+  function hasWork() {
+    return laneItems > 0 || volumePending.length > 0;
   }
 
   function stayAlive() {
@@ -769,6 +862,7 @@ function startRuntime(options, onRecovery) {
       if (now - turn.at > ALIVE_MAX_MS) running.delete(sid);
       else entries.push([sid, turn]);
     }
+    poke();
     let more = false;
     if (entries.length > 0) {
       const found = aliveNext === null ? -1 : entries.findIndex(([sid]) => sid === aliveNext);
@@ -786,7 +880,7 @@ function startRuntime(options, onRecovery) {
         // A question is no work, and a turn heard of a moment ago needs no second word.
         if (!runtime || waiting.has(sid) || now - heard < aliveMs / 2) continue;
         const body = { ...wire("tokens", { sid, psid: turn.psid }), tok: 0 };
-        if (!send(body, false)) {
+        if (!sendVolume(body)) {
           aliveNext = sid;
           more = true;
           break;
@@ -795,12 +889,12 @@ function startRuntime(options, onRecovery) {
         sent += 1;
       }
     }
-    watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : aliveMs);
+    watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
   }
 
   // One unref'd timer, and only while a turn runs.
   function watchTurns(delay = aliveMs) {
-    if (running.size === 0) { clearTimeout(aliveTimer); aliveTimer = null; return; }
+    if (stopping || running.size === 0) { clearTimeout(aliveTimer); aliveTimer = null; return; }
     if (aliveTimer) return;
     aliveTimer = setTimeout(stayAlive, delay);
     if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
@@ -811,36 +905,30 @@ function startRuntime(options, onRecovery) {
       const prior = running.get(body.sid);
       running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0 });
     }
-    if (body.type === "session.idle" || body.type === "session.error" || body.type === "session.deleted") running.delete(body.sid);
+    if (isEnding(body) || body.type === "session.deleted") running.delete(body.sid);
     if (running.size > SEEN_CAP) running.delete(running.keys().next().value);
     watchTurns();
   }
 
   function retryCloses() {
-    const now = mono();
-    const bodies = [];
+    if (stopping) return;
+    for (const row of state.waits.values()) {
+      post(wire(row.type === "permission" ? "permission.asked" : "question.asked", {
+        sid: row.sid,
+        psid: row.psid,
+        rid: row.rid,
+      }));
+    }
     for (const entry of state.closedRequests.values()) {
-      if (entry.done || (typeof entry.nextAt === "number" && entry.nextAt > now)) continue;
-      entry.nextAt = now + MAX_RETRY_MS;
-      bodies.push(wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", {
+      if (entry.done) continue;
+      post(wire(entry.row.type === "permission" ? "permission.replied" : "question.replied", {
         sid: entry.row.sid,
         psid: entry.row.psid,
         rid: entry.row.rid,
       }));
     }
-    // A session id is never reused, so an undelivered deletion stays true and safe across a
-    // reload. It is regenerated from memory here; the deletion itself is what clears its waits.
     for (const [sid, gone] of state.deletedSessions) {
-      if (!gone.done) bodies.push(wire("session.deleted", gone.psid ? { sid, psid: gone.psid } : { sid }));
-    }
-    for (const body of bodies) {
-      const key = criticalKey(body);
-      if (criticalActive.has(key) || criticalQueue.some((item) => criticalKey(item.body) === key)) continue;
-      if (!runtime) {
-        queueCritical(body, true);
-        continue;
-      }
-      send(body, true);
+      if (!gone.done) post(wire("session.deleted", gone.psid ? { sid, psid: gone.psid } : { sid }));
     }
   }
 
@@ -848,25 +936,36 @@ function startRuntime(options, onRecovery) {
   // queued retry: after cleanup there must be no timer that can start it later.
   function postFinal(body) {
     if (!body || !runtime) return false;
-    return sendNow(body, false);
+    return transmit(body, false, () => {}, true);
   }
 
   function stop() {
     stopping = true;
     running.clear();
-    pending.length = 0;
-    criticalQueue.length = 0;
+    volumePending.length = 0;
+    lanes.clear();
+    laneItems = 0;
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
-    if (criticalTimer) clearTimeout(criticalTimer);
-    criticalTimer = null;
+    if (laneTimerState.timer) clearTimeout(laneTimerState.timer);
+    laneTimerState.timer = null;
     watchTurns();
+  }
+
+  function suppressIfAnsweredBeforeAsk(body) {
+    if (!isReply(body) || typeof body.rid !== "string" || state.acceptedRequests.has(body.rid)) return false;
+    const ask = findAsk(body.rid);
+    if (ask?.item.active) return false;
+    if (ask && !ask.item.active) removeAt(ask.lane, ask.sid, ask.index);
+    const entry = state.closedRequests.get(body.rid);
+    if (entry) entry.done = true;
+    return true;
   }
 
   // Fire and forget. Never throws, never awaits, never logs, never reads a file.
   function post(body) {
     try {
-      if (!body) return;
+      if (!body || stopping) return;
       if (typeof body.sid === "string") {
         noteTurn(body);
         state.sessions.delete(body.sid);
@@ -881,12 +980,20 @@ function startRuntime(options, onRecovery) {
         turnMarks.set(body, state.busyBySession.get(body.sid) ?? 0);
       }
       if (runtime && mono() - runtimeAt > RUNTIME_TTL_MS && !refreshing) void refresh();
-      if (runtime) {
-        send(body, false);
+      if (isLaneBody(body)) {
+        if (isAsk(body) && typeof body.rid === "string") {
+          if (state.acceptedRequests.has(body.rid) || !state.waits.has(body.rid) || findAsk(body.rid)) return;
+        }
+        if ((isReply(body) || isDeletion(body)) && hasKeyedBody(body)) return;
+        if (suppressIfAnsweredBeforeAsk(body)) return;
+        enqueueLane(body);
         return;
       }
-      if (URGENT.has(body.type)) queueCritical(body, false);
-      else enqueue(body, false);
+      if (runtime) {
+        sendVolume(body);
+        return;
+      }
+      enqueueVolume(body);
       if (!refreshing && mono() >= nextAttemptAt) void refresh();
       else scheduleRetry();
     } catch {
@@ -910,13 +1017,65 @@ function startRuntime(options, onRecovery) {
     return true;
   }
 
+  function lanesSnapshot() {
+    return [...lanes].map(([sid, lane]) => ({
+      sid,
+      items: lane.items.map((item) => ({
+        body: item.body,
+        at: item.at,
+        notBefore: item.notBefore,
+        attempts: item.attempts,
+        retried: item.retried === true,
+      })),
+    }));
+  }
+
+  function adoptLanes(saved) {
+    if (!Array.isArray(saved)) return;
+    for (const savedLane of saved) {
+      const sid = typeof savedLane?.sid === "string" ? savedLane.sid : "";
+      for (const savedItem of Array.isArray(savedLane?.items) ? savedLane.items : []) {
+        const body = savedItem?.body;
+        if (!isLaneBody(body) || laneItems >= CRITICAL_CAP) continue;
+        const lane = laneOf(sid, true);
+        lane.items.push({
+          body,
+          at: typeof savedItem.at === "number" ? savedItem.at : mono(),
+          notBefore: typeof savedItem.notBefore === "number" ? savedItem.notBefore : 0,
+          attempts: Number.isFinite(savedItem.attempts) ? savedItem.attempts : 0,
+          retried: savedItem.retried === true,
+          active: false,
+        });
+        laneItems += 1;
+      }
+    }
+    pumpLanes();
+  }
+
+  function runningSnapshot() {
+    return [...running].map(([sid, turn]) => ({ sid, psid: turn.psid, at: turn.at, aliveAt: turn.aliveAt ?? 0 }));
+  }
+
+  function adoptRunning(saved) {
+    if (!Array.isArray(saved)) return;
+    for (const row of saved) {
+      if (typeof row?.sid !== "string") continue;
+      running.set(row.sid, {
+        psid: typeof row.psid === "string" ? row.psid : undefined,
+        at: typeof row.at === "number" ? row.at : mono(),
+        aliveAt: typeof row.aliveAt === "number" ? row.aliveAt : 0,
+      });
+      if (running.size > SEEN_CAP) running.delete(running.keys().next().value);
+    }
+    watchTurns();
+  }
+
   // Start one bounded read in the background. Events that arrive before it finishes are held
-  // in the small pending queue, so plugin activation and every hook return without waiting.
+  // in their lane or the small volume queue, so plugin activation and every hook return without waiting.
   void refresh();
 
-  return { post, state, settle, poke, available, stop, retryCloses, postFinal };
+  return { post, state, settle, poke, available, stop, retryCloses, postFinal, hasWork, lanesSnapshot, adoptLanes, runningSnapshot, adoptRunning };
 }
-
 function dataRows(value) {
   // A list answer that is not the list shape (HTML, null, an object without data) is no evidence at all.
   if (Array.isArray(value)) return value;
@@ -948,7 +1107,11 @@ async function listOpenRequests(ctx, kinds = { permission: true, question: true 
         if (!rows) { complete[kind] = false; continue; }
         for (const row of rows) {
           const id = str(row?.id);
-          if (id) open.set(digest(id), { type: kind, session, id });
+          if (!id) {
+            complete[kind] = false;
+            continue;
+          }
+          open.set(digest(id), { type: kind, session, id });
         }
       } catch {
         complete[kind] = false;
@@ -1071,6 +1234,8 @@ async function setup(ctx) {
     let need = !closed && scanDue;
     if (!closed) {
       for (const entry of runtime.state.closedRequests.values()) need = need || !entry.done;
+      for (const gone of runtime.state.deletedSessions.values()) need = need || !gone.done;
+      need = need || runtime.hasWork();
       if (!runtime.available()) need = need || runtime.state.waits.size > 0;
     }
     if (!need) {
@@ -1223,7 +1388,17 @@ async function setup(ctx) {
         });
       }
     }
+    for (const sid of Array.isArray(handoff.acceptedSessions) ? handoff.acceptedSessions : []) {
+      if (hex64(sid)) runtime.state.acceptedSessions.set(sid, true);
+    }
+    for (const rid of Array.isArray(handoff.acceptedRequests) ? handoff.acceptedRequests : []) {
+      if (hex64(rid)) runtime.state.acceptedRequests.set(rid, true);
+    }
     while (runtime.state.deletedSessions.size > SEEN_CAP) runtime.state.deletedSessions.delete(runtime.state.deletedSessions.keys().next().value);
+    while (runtime.state.acceptedSessions.size > SEEN_CAP) runtime.state.acceptedSessions.delete(runtime.state.acceptedSessions.keys().next().value);
+    while (runtime.state.acceptedRequests.size > SEEN_CAP) runtime.state.acceptedRequests.delete(runtime.state.acceptedRequests.keys().next().value);
+    runtime.adoptLanes(handoff.lanes);
+    runtime.adoptRunning(handoff.running);
   }
   runtime.retryCloses();
 
@@ -1265,6 +1440,8 @@ async function setup(ctx) {
 
   return async () => {
     closed = true;
+    const handedLanes = runtime.lanesSnapshot();
+    const handedRunning = runtime.runningSnapshot();
     runtime.stop();
     if (lightTimer) clearTimeout(lightTimer);
     lightTimer = null;
@@ -1280,13 +1457,17 @@ async function setup(ctx) {
     // Hand the memory to the next instance of this plugin in this process. Only fingerprints
     // ever live in it, and a process end takes it away with everything else.
     const ending = unwatchEnd();
-    if (!ending && (runtime.state.sessions.size > 0 || runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0 || runtime.state.deletedSessions.size > 0)) {
+    if (!ending && (runtime.state.sessions.size > 0 || runtime.state.waits.size > 0 || runtime.state.closedRequests.size > 0 || runtime.state.deletedSessions.size > 0 || handedLanes.length > 0 || handedRunning.length > 0)) {
       const root = isObj(globalThis.__busyholmHandoff) ? globalThis.__busyholmHandoff : (globalThis.__busyholmHandoff = {});
       root[locationKey] = {
         waits: [...runtime.state.waits.values()],
         closes: [...runtime.state.closedRequests.values()],
         sessions: [...runtime.state.sessions],
         deleted: [...runtime.state.deletedSessions].map(([sid, gone]) => ({ sid, psid: gone.psid, done: gone.done === true })),
+        acceptedSessions: [...runtime.state.acceptedSessions.keys()],
+        acceptedRequests: [...runtime.state.acceptedRequests.keys()],
+        lanes: handedLanes,
+        running: handedRunning,
       };
     }
     try {

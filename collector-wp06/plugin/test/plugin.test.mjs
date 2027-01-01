@@ -46,7 +46,7 @@ function recorder({ withRuntime = true, hang = false, fail = false } = {}) {
     if (fail) return Promise.reject(new Error("connect ECONNREFUSED BHCANARY_should_not_print"));
     return Promise.resolve({ ok: true, status: 204 });
   };
-  return { posts, options: { runtimeFile, transport } };
+  return { posts, options: { runtimeFile, transport }, runtimeFile };
 }
 const tick = () => new Promise((r) => setTimeout(r, 30));
 async function waitForPosts(posts, count) {
@@ -308,7 +308,10 @@ test("OpenCode 2 tells Busyholm that its sessions are over when it ends, also af
     await tick();
     process.emit("SIGTERM", "SIGTERM");
     await second();
-    assert.deepEqual(posts.slice(3).map((p) => [p.body.type, p.body.sid]), [["session.deleted", sha(SID)], ["session.deleted", sha("ses_invented_working")]]);
+    assert.deepEqual(
+      [...posts.slice(3).map((p) => [p.body.type, p.body.sid])].sort(),
+      [["session.deleted", sha(SID)], ["session.deleted", sha("ses_invented_working")]].sort(),
+    );
     assert.deepEqual(process.listeners("SIGTERM"), [host], "no listener is left behind");
   } finally {
     process.off("SIGTERM", host);
@@ -595,18 +598,21 @@ test("OpenCode 2 a close that failed twice is delivered after a healthy reload",
     return Promise.resolve({ ok: true, status: 204 });
   };
   const directory = "/invented/reload-close-project";
+  const openForms = new Set();
   const ctx = (event) => emptyScanCtx(options, {
     location: { directory },
     event: { subscribe: () => event.iterable },
     session: {
       async list() { return { data: [{ id: SID }], cursor: {} }; },
-      form: { async list() { return []; } },
+      form: { async list() { return [...openForms].map((id) => ({ id, sessionID: SID })); } },
     },
   });
   const stream = eventStream();
   const first = await mod.default.setup(ctx(stream));
+  openForms.add("frm_reload_close");
   stream.push({ type: "form.created", data: { form: { id: "frm_reload_close", sessionID: SID } } });
   await waitForPosts(posts, 1);
+  openForms.delete("frm_reload_close");
   stream.push({ type: "form.replied", data: { sessionID: SID, id: "frm_reload_close" } });
   await new Promise((r) => setTimeout(r, 450));
   await first?.();
@@ -773,10 +779,10 @@ test("OpenCode 2 a scan never closes a request asked while that scan was listing
   stream.push({ type: "permission.asked", data: { sessionID: SID, id: midscanID, action: "proof", resources: ["proof"] } });
   await new Promise((r) => setTimeout(r, 30));
   releaseHangingList();
-  await waitForPosts(posts, 3);
+  await waitForPosts(posts, 2);
   assert.equal(posts.some((p) => p.body.type === "permission.replied"), false, "nothing was closed by a raced round");
   const asks = posts.filter((p) => p.body.type === "permission.asked").map((p) => p.body.rid);
-  assert.ok(asks.includes(sha(firstID)) && asks.includes(sha(midscanID)), "the retried scan rediscovered both open requests");
+  assert.ok(asks.includes(sha(firstID)) && asks.includes(sha(midscanID)), "the event and the retried scan cover both open requests");
   await cleanup?.();
 });
 
@@ -950,15 +956,15 @@ test("captured OpenCode 2 lifecycle events map to the closed wire names and keep
   await send("session-deleted-v2.json");
   await send("session-deleted-parent-v2.json");
   await waitForPosts(posts, 6);
-  assert.deepEqual(posts.map((p) => p.body.type), [
-    "session.created", "session.created", "session.busy", "session.idle", "session.deleted", "session.deleted",
-  ]);
-  assert.equal(posts[0].body.sid, sha(SID));
-  assert.equal(posts[0].body.psid, undefined);
-  assert.equal(posts[1].body.sid, sha("bca1a700-0000-4000-8000-000000000080"));
-  assert.equal(posts[1].body.psid, sha(SID));
-  assert.equal(posts[4].body.psid, sha(SID));
-  assert.equal(posts[5].body.psid, undefined);
+  assert.deepEqual([...posts.map((p) => p.body.type)].sort(), [
+    "session.busy", "session.created", "session.created", "session.deleted", "session.deleted", "session.idle",
+  ].sort());
+  const parentRows = posts.filter((p) => p.body.sid === sha(SID)).map((p) => p.body.type);
+  const childRows = posts.filter((p) => p.body.sid === sha("bca1a700-0000-4000-8000-000000000080")).map((p) => p.body.type);
+  assert.deepEqual(parentRows, ["session.created", "session.busy", "session.idle", "session.deleted"], "the parent lane kept its order");
+  assert.deepEqual(childRows, ["session.created", "session.deleted"], "the child lane kept its order");
+  assert.equal(posts.find((p) => p.body.sid === sha(SID)).body.psid, undefined);
+  assert.equal(posts.find((p) => p.body.sid === sha("bca1a700-0000-4000-8000-000000000080")).body.psid, sha(SID));
 });
 
 test("noise is dropped: retry status, part updates, file edits, session.updated, tool.execute.before", async () => {
@@ -981,10 +987,14 @@ test("permission and question events, both payload shapes, are deduplicated by r
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-asked.json") });   // v1 shape
   await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-asked.json") });   // duplicate delivery
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/permission-asked-v2.json") });     // v2 shape, other id
-  await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-replied.json") }); // v1 reply
-  await hooks.event({ event: fixture("agent-inputs/opencode/plugin/permission-replied.json") }); // duplicate reply delivery
+  await waitForPosts(posts, 2);
+  const v1reply = fixture("agent-inputs/opencode/plugin/permission-replied.json");
+  v1reply.properties.permissionID = "bca1a700-0000-4000-8000-000000000086";
+  await hooks.event({ event: v1reply }); // v1 reply
+  await hooks.event({ event: v1reply }); // duplicate reply delivery
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/permission-replied-v2.json") });   // v2 reply
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-asked.json") });
+  await waitForPosts(posts, 5);
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/question-replied.json") });
   await waitForPosts(posts, 6);
   assert.deepEqual(posts.map((p) => p.body.type), [
@@ -1000,10 +1010,11 @@ test("OpenCode v2 form events ask and answer questions (form.created/replied/can
   const hooks = await start(options);
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-created.json") }); // duplicate delivery
+  await waitForPosts(posts, 1);
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-replied.json") });
   await hooks.event({ event: fixture("wp06/opencode/plugin-v2/form-cancelled.json") });
-  await waitForPosts(posts, 3);
-  assert.deepEqual(posts.map((p) => p.body.type), ["question.asked", "question.replied", "question.replied"]);
+  await waitForPosts(posts, 2);
+  assert.deepEqual(posts.map((p) => p.body.type), ["question.asked", "question.replied"]);
   assert.equal(posts[0].body.rid, sha("bca1a700-0000-4000-8000-0000000000c1"));
   assert.equal(posts[0].body.sid, sha(SID));
 });
@@ -1143,10 +1154,12 @@ test("a subagent session keeps its parent link on every later event; session.upd
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: LATE } } });
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
   await waitForPosts(posts, 6);
-  assert.deepEqual(posts.map((p) => p.body.type), ["session.created", "session.busy", "tool.after", "session.idle", "session.idle", "session.idle"]);
-  for (const p of posts.slice(0, 4)) assert.equal(p.body.psid, sha(PSID));
-  assert.equal(posts[4].body.psid, sha(SID));
-  assert.equal(posts[5].body.psid, undefined);
+  assert.deepEqual([...posts.map((p) => p.body.type)].sort(), ["session.created", "session.busy", "session.idle", "session.idle", "session.idle", "tool.after"].sort());
+  const childLifecycle = posts.filter((p) => p.body.sid === sha(CHILD) && p.body.type !== "tool.after").map((p) => p.body.type);
+  assert.deepEqual(childLifecycle, ["session.created", "session.busy", "session.idle"], "the child lane kept its order");
+  for (const p of posts.filter((p) => p.body.sid === sha(CHILD))) assert.equal(p.body.psid, sha(PSID));
+  assert.equal(posts.find((p) => p.body.sid === sha(LATE)).body.psid, sha(SID));
+  assert.equal(posts.find((p) => p.body.sid === sha(SID)).body.psid, undefined);
 });
 
 test("OpenCode 2 a malformed list answer is failed evidence, never proof that nothing is open", async () => {
@@ -1286,3 +1299,292 @@ test("OpenCode 2 a scan round that never settles is given up after ten minutes, 
   await cleanup?.();
 });
 
+
+function fixedScanCtx(options, stream, extra = {}) {
+  return emptyScanCtx(options, {
+    location: { directory: "/invented/project/round2-fixed" },
+    event: { subscribe: () => stream.iterable },
+    ...extra,
+  });
+}
+
+function pushHostEvent(stream, type, sessionID = "round2-session", id = undefined) {
+  stream.push({
+    type,
+    data: type === "form.created"
+      ? { form: { id, sessionID } }
+      : type === "session.created"
+        ? { info: { id: sessionID, parentID: id } }
+        : type === "session.execution.failed"
+          ? { sessionID, error: { name: "APIError" } }
+          : { sessionID, id },
+  });
+}
+
+test("round2 offline endings and resolved questions stay gone after hours", async () => {
+  const realHrtime = process.hrtime.bigint;
+  const realNow = Date.now;
+  let shiftMs = 0;
+  process.hrtime.bigint = () => realHrtime() + BigInt(shiftMs) * 1000000n;
+  Date.now = () => realNow() + shiftMs;
+  const { posts, options, runtimeFile } = recorder({ withRuntime: false });
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(options, stream));
+  try {
+    pushHostEvent(stream, "session.execution.started", "s-one");
+    pushHostEvent(stream, "form.created", "s-one", "answered-hours-ago");
+    pushHostEvent(stream, "form.replied", "s-one", "answered-hours-ago");
+    pushHostEvent(stream, "session.execution.succeeded", "s-one");
+    pushHostEvent(stream, "session.execution.started", "s-failed");
+    pushHostEvent(stream, "session.execution.failed", "s-failed");
+    pushHostEvent(stream, "form.created", "s-gone", "deleted-hours-ago");
+    pushHostEvent(stream, "session.deleted", "s-gone");
+    pushHostEvent(stream, "form.created", "s-open", "still-open-hours-later");
+    await tick();
+    shiftMs += 3 * 60 * 60 * 1000;
+    writeFileSync(runtimeFile, JSON.stringify({ v: 1, port: 48123, secret: "s3cretpath_0123456789", token: "t0ken_value_0123456789" }), { mode: 0o600 });
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    assert.deepEqual(posts.map((post) => post.body.type), ["question.asked"], "only the still-open question may live for hours");
+    assert.equal(posts[0].body.rid, sha("still-open-hours-later"));
+  } finally {
+    process.hrtime.bigint = realHrtime;
+    Date.now = realNow;
+    await cleanup?.();
+  }
+});
+
+test("round2 an ending behind a slow answer is delivered before the newer start", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const slow = { ...options, transport: async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.replied") await new Promise((resolve) => setTimeout(resolve, 200));
+    posts.push({ url, headers: init.headers, body, raw: init.body });
+    return { status: 204 };
+  } };
+  const cleanup = await mod.default.setup(fixedScanCtx(slow, stream));
+  pushHostEvent(stream, "session.execution.started", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  pushHostEvent(stream, "form.created", "quick", "quick-form");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  pushHostEvent(stream, "form.replied", "quick", "quick-form");
+  pushHostEvent(stream, "session.execution.succeeded", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  pushHostEvent(stream, "session.execution.started", "quick");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const types = posts.map((post) => post.body.type);
+  assert.equal(types.filter((type) => type === "session.idle").length, 1, `ending was lost: ${types.join(",")}`);
+  assert.ok(types.indexOf("session.idle") < types.lastIndexOf("session.busy"), `ending overtaken by newer start: ${types.join(",")}`);
+  await cleanup?.();
+});
+
+test("round2 an open question is retried after two brief refusals", async () => {
+  const { options } = recorder();
+  const accepted = [];
+  let asks = 0;
+  const retrying = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.asked") {
+      asks += 1;
+      if (asks <= 2) return { status: 503 };
+    }
+    accepted.push(body);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(retrying, stream));
+  pushHostEvent(stream, "form.created", "still-open", "open-form");
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.ok(accepted.some((body) => body.type === "question.asked"), "an open question stopped after two refusals");
+  await cleanup?.();
+});
+
+test("round2 one failed quiet heartbeat does not end later heartbeats", async () => {
+  const { options } = recorder();
+  let tokenAttempts = 0;
+  const acceptedTokens = [];
+  const flaky = { ...options, aliveMs: 180, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "tokens") {
+      tokenAttempts += 1;
+      if (tokenAttempts === 1) throw new Error("simulated connection reset");
+      acceptedTokens.push(body);
+    }
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(flaky, stream));
+  pushHostEvent(stream, "session.execution.started", "quiet-again");
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.ok(tokenAttempts >= 2, `only ${tokenAttempts} heartbeat attempt after one connection failure`);
+  assert.ok(acceptedTokens.length >= 1, "no later heartbeat reached the receiver");
+  await cleanup?.();
+});
+
+test("round2 a reload hands over which quiet turn is running", async () => {
+  const { posts, options } = recorder();
+  const firstStream = eventStream();
+  const first = await mod.default.setup(fixedScanCtx({ ...options, aliveMs: 180 }, firstStream));
+  pushHostEvent(firstStream, "session.execution.started", "running-over-reload");
+  await new Promise((resolve) => setTimeout(resolve, 55));
+  await first?.();
+  const secondStream = eventStream();
+  const second = await mod.default.setup(fixedScanCtx({ ...options, aliveMs: 180 }, secondStream));
+  await new Promise((resolve) => setTimeout(resolve, 550));
+  assert.ok(posts.some((post) => post.body.type === "tokens"), "the reloaded plugin forgot the running quiet turn");
+  await second?.();
+});
+
+test("round2 malformed scan rows close no question", async () => {
+  const { posts, options } = recorder();
+  const firstStream = eventStream();
+  const first = await mod.default.setup(fixedScanCtx(options, firstStream));
+  pushHostEvent(firstStream, "form.created", "malformed-scan", "real-open-form");
+  await waitForBody(posts, "the first open form", (body) => body.type === "question.asked");
+  await first?.();
+  const secondStream = eventStream();
+  const malformedCtx = fixedScanCtx(options, secondStream, {
+    session: {
+      async list() { return { data: [{ id: "malformed-scan" }], cursor: {} }; },
+      form: { async list() { return [{}]; } },
+    },
+  });
+  const second = await mod.default.setup(malformedCtx);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(posts.filter((post) => post.body.type === "question.replied").length, 0, "a row without an id invented an answer");
+  await second?.();
+});
+
+test("round2 a delayed start cannot follow its own ending", async () => {
+  const { options } = recorder();
+  const accepted = [];
+  let starts = 0;
+  const flaky = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "session.busy") {
+      starts += 1;
+      if (starts === 1) return { status: 503 };
+    }
+    accepted.push(body);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(flaky, stream));
+  pushHostEvent(stream, "session.execution.started", "delayed-start");
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  pushHostEvent(stream, "session.execution.succeeded", "delayed-start");
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  const types = accepted.map((body) => body.type);
+  if (types.includes("session.busy") && types.includes("session.idle")) {
+    assert.ok(types.indexOf("session.busy") < types.indexOf("session.idle"), `stale start followed its ending: ${types.join(",")}`);
+  }
+  assert.ok(types.length > 0, "nothing reached the receiver");
+  await cleanup?.();
+});
+
+test("round2 a session created again after deletion speaks again", async () => {
+  const { posts, options } = recorder();
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(options, stream));
+  pushHostEvent(stream, "session.deleted", "reused-id");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  pushHostEvent(stream, "session.created", "reused-id");
+  pushHostEvent(stream, "session.execution.started", "reused-id");
+  pushHostEvent(stream, "form.created", "reused-id", "new-question");
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const types = posts.map((post) => post.body.type);
+  assert.ok(types.includes("session.created"), `recreated session stayed silent: ${types.join(",")}`);
+  assert.ok(types.includes("session.busy"), `recreated turn stayed silent: ${types.join(",")}`);
+  assert.ok(types.includes("question.asked"), `recreated question stayed silent: ${types.join(",")}`);
+  await cleanup?.();
+});
+
+
+test("round2 a dead runtime file does not scan OpenCode again until a post is accepted", async () => {
+  const { options } = recorder();
+  const sessions = Array.from({ length: 51 }, (_, index) => ({ id: `scan-session-${index}` }));
+  let offline = true;
+  let sessionLists = 0;
+  let requestLists = 0;
+  const acceptedTypes = [];
+  const openForms = new Set();
+  const counting = { ...options, transport: async (_url, init) => {
+    if (offline) throw new Error("dead receiver port");
+    acceptedTypes.push(JSON.parse(init.body).type);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const ctx = fixedScanCtx(counting, stream, {
+    session: {
+      async list() {
+        sessionLists += 1;
+        return { data: sessions, cursor: {} };
+      },
+      form: { async list({ sessionID } = {}) { requestLists += 1; return [...openForms].filter((row) => row.sessionID === sessionID); } },
+    },
+    permission: { async list() { requestLists += 1; return []; } },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  const baseline = [sessionLists, requestLists];
+  openForms.add({ id: "dead-runtime-form", sessionID: "scan-session-0" });
+  stream.push({ type: "form.created", data: { form: { id: "dead-runtime-form", sessionID: "scan-session-0" } } });
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.deepEqual([sessionLists, requestLists], baseline, "the same dead runtime address was treated as a new recovery");
+  offline = false;
+  const recoveryDeadline = Date.now() + 3000;
+  while (sessionLists < baseline[0] + 1 && Date.now() < recoveryDeadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(sessionLists, baseline[0] + 1, `the first accepted post ran exactly one recovery scan (accepted ${acceptedTypes.join(",")}, baseline ${baseline.join("/")}, now ${sessionLists}/${requestLists})`);
+  const callsPerMinute = (requestLists - baseline[1]) * (60000 / 1000);
+  assert.ok(callsPerMinute <= 7000, `51 sessions cost too many OpenCode calls after recovery: ${callsPerMinute}/min`);
+  await cleanup?.();
+});
+
+test("round2 a slow first heartbeat does not starve later quiet turns", async () => {
+  const { options } = recorder();
+  let tokenAttempts = 0;
+  const acceptedTokens = [];
+  const slow = { ...options, aliveMs: 160, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type !== "tokens") return { status: 204 };
+    tokenAttempts += 1;
+    if (tokenAttempts === 1) {
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve({ status: 204 }), 1500);
+        init.signal?.addEventListener?.("abort", () => { clearTimeout(timer); reject(new Error("slow heartbeat aborted")); }, { once: true });
+      });
+      return { status: 204 };
+    }
+    acceptedTokens.push(body);
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(slow, stream));
+  for (let index = 0; index < 17; index += 1) pushHostEvent(stream, "session.execution.started", `slow-quiet-${index}`);
+  await new Promise((resolve) => setTimeout(resolve, 2400));
+  assert.ok(tokenAttempts >= 5, `slow first heartbeat stopped the round at ${tokenAttempts}`);
+  assert.ok(acceptedTokens.length >= 1, "no quiet turn was named after the slow first heartbeat");
+  await cleanup?.();
+});
+
+test("round2 a close refused with 400 is not retried forever", async () => {
+  const { options } = recorder();
+  let closeAttempts = 0;
+  const refusing = { ...options, transport: async (_url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "question.replied") {
+      closeAttempts += 1;
+      return { status: 400 };
+    }
+    return { status: 204 };
+  } };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(fixedScanCtx(refusing, stream));
+  pushHostEvent(stream, "form.created", "refused-close", "refused-form");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  pushHostEvent(stream, "form.replied", "refused-close", "refused-form");
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  assert.equal(closeAttempts, 1, `a permanent refusal was retried ${closeAttempts - 1} extra times`);
+  await cleanup?.();
+});

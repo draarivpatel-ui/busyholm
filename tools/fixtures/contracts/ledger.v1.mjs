@@ -41,6 +41,15 @@ function backfillDays(n, over = {}) {
 
 const backfill = (over = {}) => ({ imported_at: T0 - 30 * DAY_MS, days: backfillDays(1), ...over });
 
+/** A live day with two overlapping tool totals plus the optional wall-clock union for that day. */
+function totalsLedger(totals) {
+  const D = day(-1);
+  return ledger({
+    days: { [D]: { claude: counts(), codex: counts({ turns: 3 }) } },
+    day_totals: totals,
+  });
+}
+
 export function valid() {
   const allTools = Object.fromEntries(TOOLS.map((t) => [t, counts()]));
   return [
@@ -89,6 +98,14 @@ export function valid() {
     fx("subagent-turns-only", "A day whose only activity is subagent turns with no main-session turns.", ledger({ days: { [day(-1)]: { claude: counts({ turns: 0, subagent_turns: 5 }) } } })),
     fx("interrupted-turns-at-max", "interrupted_turns at its 1000000 maximum with everything else ordinary.", ledger({ days: { [day(-1)]: { codex: counts({ interrupted_turns: 1000000 }) } } })),
     fx("backfill-imported-at-mid-range", "A backfill imported at an ordinary mid-range timestamp, 400 days before the reference day.", ledger({ backfill: backfill({ imported_at: T0 - 400 * DAY_MS }) })),
+    fx("day-totals-union", "Optional day_totals holds the wall-clock union across tools for a day, which can be less than the per-tool sum.", totalsLedger({ [day(-1)]: { working_seconds: 10800 } })),
+    fx("day-totals-max", "day_totals working_seconds may be 90000 (a 25-hour daylight-saving day).", totalsLedger({ [day(-1)]: { working_seconds: 90000 } })),
+    fx("day-totals-zero", "day_totals working_seconds may be 0.", totalsLedger({ [day(-1)]: { working_seconds: 0 } })),
+    fx("day-totals-empty", "day_totals may be an empty object.", totalsLedger({})),
+    fx("day-totals-extra-day", "day_totals is independent of days: it may list a day that has no per-tool counts (no cross-field rule).", totalsLedger({
+      "2026-10-05": { working_seconds: 600 },
+      [day(-1)]: { working_seconds: 7200 },
+    })),
   ];
 }
 
@@ -146,5 +163,15 @@ export function invalid() {
     fx("backfill-bad-day-key", "Backfill day keys follow the same day pattern as live days.", edit(wb, { "backfill.days": { today: { claude: counts() } } }), "/backfill/days"),
     fx("backfill-counter-over-max", "Backfill counters obey the same 1000000 maximum.", edit(wb, { [`backfill.days.${day(-40)}.claude.turns`]: 1000001 }), `/backfill/days/${day(-40)}/claude/turns`),
     fx("backfill-not-object", "backfill is an object or null, not a string.", edit(base, { backfill: "none" }), "/backfill"),
+    fx("day-totals-over-max", "day_totals working_seconds may not exceed 90000, so 90001 is rejected.", totalsLedger({ [day(-1)]: { working_seconds: 90001 } }), `/day_totals/${day(-1)}/working_seconds`),
+    fx("day-totals-key-month-13", "A day_totals key with month 13 breaks the day pattern.", totalsLedger({ "2026-13-01": { working_seconds: 600 } }), "/day_totals"),
+    fx("day-totals-extra-property", "The day_totals value is closed: only working_seconds is allowed.", totalsLedger({ [day(-1)]: { working_seconds: 600, turns: 3 } }), `/day_totals/${day(-1)}`),
+    fx("day-totals-negative", "day_totals working_seconds may not be negative.", totalsLedger({ [day(-1)]: { working_seconds: -1 } }), `/day_totals/${day(-1)}/working_seconds`),
+    fx("day-totals-fractional", "day_totals working_seconds is a whole number, so 1.5 is rejected.", totalsLedger({ [day(-1)]: { working_seconds: 1.5 } }), `/day_totals/${day(-1)}/working_seconds`),
+    fx("day-totals-missing-working-seconds", "day_totals working_seconds is required.", totalsLedger({ [day(-1)]: {} }), `/day_totals/${day(-1)}`),
+    fx("day-totals-value-not-object", "A day_totals value must be an object, not a number.", totalsLedger({ [day(-1)]: 600 }), `/day_totals/${day(-1)}`),
+    fx("day-totals-is-array", "day_totals must be an object keyed by day, not an array.", totalsLedger([]), "/day_totals"),
+    fx("day-totals-null", "day_totals is optional but never null: leave it out instead.", totalsLedger(null), "/day_totals"),
+    fx("day-totals-string-seconds", "day_totals working_seconds is a number, not a string.", totalsLedger({ [day(-1)]: { working_seconds: "600" } }), `/day_totals/${day(-1)}/working_seconds`),
   ];
 }

@@ -177,6 +177,10 @@ try {
       for (const section of settingsSections) {
         await sp.click(`[data-section="${section}"]`);
         await sp.waitForTimeout(170);
+        if (width === 320 && section === 'agents') {
+          await sp.evaluate(() => document.querySelector('#c-agents-species-other').scrollIntoView({ block: 'center' }));
+          await sp.waitForTimeout(80);
+        }
         if (width === 320) await measurePage(sp, 'settings', width, 'nav-' + section, records);
         const name = `r3-settings-${width}-${section}`;
         await shot(sp, name);

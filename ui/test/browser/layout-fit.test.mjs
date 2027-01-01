@@ -15,6 +15,119 @@ function stressSnapshot() {
   return s;
 }
 
+
+function measureTextCards() {
+  const cardSelector = 'dialog.dialog, .group, .ob-promise, .ob-check, .ob-choice label, .ob-file, .ob-coverage li, .ob-status';
+  const regionSelector = '.pane, .ob-main, .ob-foot';
+  const hidden = (el) => !el || !!el.closest('[hidden], .sr-only') || getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility !== 'visible';
+  const path = (el) => {
+    const parts = [];
+    for (let n = el; n && n !== document.body && parts.length < 5; n = n.parentElement) {
+      let p = n.tagName.toLowerCase();
+      if (n.id) p += '#' + n.id;
+      else if (n.classList.length) p += '.' + [...n.classList].slice(0, 2).join('.');
+      parts.unshift(p);
+    }
+    return parts.join('>');
+  };
+  const contentBox = (el) => {
+    if (el === document.body) return { left: 0, right: innerWidth, label: 'window' };
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      left: r.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft),
+      right: r.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight),
+      label: path(el),
+    };
+  };
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (![...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim()) || hidden(el)) continue;
+    const card = el.closest(cardSelector) || el.closest(regionSelector) || document.body;
+    if (hidden(card)) continue;
+    const box = contentBox(card);
+    let r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (cs.display === 'inline') {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rr = range.getBoundingClientRect();
+      if (rr.width) r = rr;
+    }
+    if (!r.width) continue;
+    const overLeft = box.left - r.left;
+    const overRight = r.right - box.right;
+    const scrollOver = el.clientWidth > 0 && (cs.overflowX === 'visible' || cs.overflowX === 'clip') ? el.scrollWidth - el.clientWidth : 0;
+    if (overLeft > 1.5 || overRight > 1.5 || scrollOver > 1.5) {
+      out.push({
+        text: el.textContent.trim().replace(/\s+/g, ' ').slice(0, 90), element: path(el), card: box.label,
+        overLeft: +overLeft.toFixed(2), overRight: +overRight.toFixed(2), scrollOver: +scrollOver.toFixed(2),
+      });
+    }
+  }
+  return out;
+}
+
+async function onboardingThroughSteps(p, width, check) {
+  await p.goto(h.base + 'onboarding.html');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
+  for (let i = 0; i < 7; i++) {
+    const step = await p.evaluate(() => document.documentElement.dataset.obStep);
+    await p.waitForTimeout(120);
+    await check(step, width);
+    if (i === 6) break;
+    await p.click('#ob-next');
+    await p.waitForFunction((old) => document.documentElement.dataset.obStep !== old, step, { timeout: 8000 });
+  }
+}
+
+test('settings text stays inside its card at narrow boundary widths', async () => {
+  for (const width of [320, 360, 420, 421, 560]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
+    await p.goto(h.base + 'settings.html?noredirect=1');
+    await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    const bad = await p.evaluate(measureTextCards);
+    assert.deepEqual(bad, [], 'settings text overflow at ' + width + ' px');
+    assert.deepEqual(p.errors, []);
+    await p.ctx.close();
+  }
+});
+
+test('onboarding text stays inside its card at narrow boundary widths', async () => {
+  for (const width of [320, 360, 420, 421, 560]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, onboarded: false, surface: 'settings' }, { viewport: { width, height: 640 } });
+    const failures = [];
+    await onboardingThroughSteps(p, width, async (step) => {
+      const bad = await p.evaluate(measureTextCards);
+      if (bad.length) failures.push({ step, bad });
+    });
+    assert.deepEqual(failures, [], 'onboarding text overflow at ' + width + ' px');
+    assert.deepEqual(p.errors, []);
+    await p.ctx.close();
+  }
+});
+
+test('small switches stay beside their row text below 420 px', async () => {
+  for (const width of [320, 360, 420]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
+    await p.goto(h.base + 'settings.html?noredirect=1');
+    await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    const rows = await p.evaluate(() =>
+      [...document.querySelectorAll('.row')].flatMap((row) => {
+        const text = row.querySelector(':scope > .row-text');
+        const control = row.querySelector(':scope > .row-control');
+        if (!text || !control || !control.querySelector('.switch') || row.closest('[hidden]')) return [];
+        const a = text.getBoundingClientRect();
+        const b = control.getBoundingClientRect();
+        return [{ title: text.textContent.trim().replace(/\s+/g, ' ').slice(0, 70), sameLine: Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2, textTop: a.top, controlTop: b.top }];
+      }),
+    );
+    assert.ok(rows.length >= 8, 'switch rows are present');
+    for (const row of rows) assert.ok(row.sameLine, width + ' px switch row moved under its text: ' + JSON.stringify(row));
+    await p.ctx.close();
+  }
+});
+
 test('details wraps long names and detail text instead of cutting them off', async () => {
   const s = stressSnapshot();
   const settings = { ...DEFAULT_SETTINGS, privacy: { ...DEFAULT_SETTINGS.privacy, project_names: true } };

@@ -429,6 +429,7 @@ function startRuntime(options, onRecovery, previous) {
   if (previous?.running) for (const [sid, turn] of previous.running) running.set(sid, { ...turn });
   const active = new Set();
   const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
+  const aliveRoundGapMs = Number.isFinite(options?.aliveRoundGapMs) ? options.aliveRoundGapMs : ALIVE_ROUND_GAP_MS;
   let aliveTimer = null, aliveNext = null, stopping = false;
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null, runtimeAt = 0, refreshing = null, retryTimer = null, inFlight = 0, quietInFlight = 0;
@@ -717,7 +718,9 @@ function startRuntime(options, onRecovery, previous) {
         sent += 1;
       }
     }
-    watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
+    clearTimeout(aliveTimer);
+    aliveTimer = null;
+    watchTurns(more ? Math.min(aliveRoundGapMs, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
   }
   // One unref'd timer, and only while a turn runs.
   function watchTurns(delay = aliveMs) {

@@ -6,6 +6,8 @@
 - OpenCode 1 shows a used-up OpenCode plan, or a limit the provider calls a usage limit, as limited instead of working.
 - Claude Code questions are labelled as questions and counted once.
 - OpenCode 2 workspaces that share a folder keep their running turns separate.
+- On a Mac, a Claude Code permission or question that is already waiting when Busyholm starts is now shown. The Claude Code hooks must be connected.
+- Codex: the first turn after you trust the hooks no longer stays on "working" when it is done.
 
 Reconnect OpenCode in Settings, then restart OpenCode 1.
 

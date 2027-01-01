@@ -415,6 +415,42 @@ test("an OpenCode 1 usage-limit wait is named again after its permission is answ
   await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
 });
 
+test("a repeated limit does not slow the quiet signs of nine working turns", async () => {
+  const { options } = recorder();
+  options.aliveMs = 400;
+  options.aliveRoundGapMs = 1;
+  const now = () => Number(process.hrtime.bigint() / 1000000n);
+  const signs = new Map();
+  const transport = options.transport;
+  options.transport = (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "session.busy" || (body.type === "tokens" && body.tok === 0)) {
+      const rows = signs.get(body.sid) ?? [];
+      rows.push(now());
+      signs.set(body.sid, rows);
+    }
+    return transport(url, init);
+  };
+  const hooks = await start(options);
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const say = (sessionID, status) => hooks.event({ event: { type: "session.status", properties: { sessionID, status } } });
+  await tick();
+  const limitedSession = "ses_limit_timer";
+  await say(limitedSession, { type: "busy" });
+  await say(limitedSession, { type: "retry", attempt: 1, message: "The usage limit has been reached", next: 1 });
+  await pause(210);
+  const workers = Array.from({ length: 9 }, (_, i) => `ses_limit_timer_work_${i}`);
+  for (const sessionID of workers) await say(sessionID, { type: "busy" });
+  await pause(1600);
+  for (const sessionID of workers) {
+    const rows = signs.get(sha(sessionID)) ?? [];
+    assert.ok(rows.length >= 2, `${sessionID} was never named again`);
+    assert.ok(rows[1] - rows[0] <= 900, `${sessionID} waited ${rows[1] - rows[0]} ms for its first quiet sign`);
+  }
+  await say(limitedSession, { type: "idle" });
+  for (const sessionID of workers) await say(sessionID, { type: "idle" });
+});
+
 for (const version of [1, 2]) {
   test(`OpenCode ${version} names a turn that runs quietly again, not while it asks, and not after its end`, async () => {
     const { posts, options } = recorder();

@@ -565,11 +565,11 @@ function startRuntime(options, onRecovery) {
     scheduleCritical(Math.max(0, notBefore - mono()));
   }
 
-  // A finished-turn body is marked with the busy count of its session when it was first posted.
-  // If a newer busy of the same session has since been seen, sending that old finish would close
-  // the new turn. A kept copy is dropped instead, whether it has been tried or not.
+  // A finished or failed turn body is marked with the busy count of its session when it was
+  // first posted. If a newer busy of the same session has since been seen, sending that old end
+  // would close or fail the new turn. A kept copy is dropped instead, whether it has been tried or not.
   function staleRetriedFinish(body) {
-    if (!isObj(body) || body.type !== "session.idle" || typeof body.sid !== "string") return false;
+    if (!isObj(body) || (body.type !== "session.idle" && body.type !== "session.error") || typeof body.sid !== "string") return false;
     const mark = turnMarks.get(body);
     return typeof mark === "number" && (state.busyBySession.get(body.sid) ?? 0) > mark;
   }

@@ -314,3 +314,66 @@ fn a_keyed_question_still_needs_its_own_answer_after_a_restart() {
     r.hook("PostToolUse",json!({"tool_name":"AskUserQuestion","tool_use_id":"question"}));
     assert_eq!(r.agent().state,AgentState::Working);
 }
+
+/// Control of the fault hunt: three ordinary starts. The first delivery is exact, what a restart
+/// restores is inferred and silent, and the one reminder of the still open wait adds no moment.
+#[test]
+fn the_first_start_is_exact_and_later_starts_inferred() {
+    let mut r = Run::new();
+    r.registry(waiting("input needed"));
+    r.restart(500, claude("a"));
+    let mut seen = vec![(r.agent().state, r.agent().confidence)];
+    for _ in 0..2 {
+        r.restart(500, claude("a"));
+        seen.push((r.agent().state, r.agent().confidence));
+    }
+    r.hook("Notification", json!({"notification_type":"permission_prompt"}));
+    let extra = r.told;
+    r.registry(json!({"status":"busy"}));
+    r.poll();
+    assert_eq!(seen, vec![
+        (AgentState::NeedsYou, Confidence::Exact),
+        (AgentState::NeedsYou, Confidence::Inferred),
+        (AgentState::NeedsYou, Confidence::Inferred),
+    ]);
+    assert_eq!((extra, r.agent().state), (0, AgentState::Working));
+}
+
+/// Control of the fault hunt: two sessions wait in two files, one is answered and the other's
+/// process goes away; the count of alerts falls one at a time.
+#[test]
+fn two_waiting_sessions_end_one_by_one() {
+    let mut r = Run::new();
+    r.registry(waiting("permission prompt"));
+    let other = json!({"pid":41002,"sessionId":"worktree-session","startedAt":NOW,"procStart":"b","kind":"interactive","entrypoint":"cli","cwd":"/tmp/project/worktree","statusUpdatedAt":r.clock.now_ms(),"status":"waiting","waitingFor":"input needed"});
+    std::fs::write(r.scratch.path().join("sessions/41002.json"), other.to_string()).unwrap();
+    let mut procs = claude("a").unwrap();
+    procs.push(ProcInfo { pid: 41002, start: "b".into(), exe: "/usr/local/bin/claude".into() });
+    r.restart(500, Some(procs));
+    let count = |r: &Run| r.collector.pending_alerts().alerts.len();
+    let both = count(&r);
+    r.registry(json!({"status":"busy"}));
+    r.poll();
+    let one = count(&r);
+    r.adapter.core_mut().set_processes(claude("a").unwrap());
+    for _ in 0..8 { r.poll(); }
+    assert_eq!((both, one, count(&r)), (2, 1, 0));
+}
+
+/// Control of the fault hunt: a question, a plan and a plain permission are three different
+/// requests, each told once, each with its own reason.
+#[test]
+fn a_question_a_plan_and_a_permission_are_told_once_each() {
+    let mut r = Run::new();
+    let mut causes = vec![];
+    for (tool, id) in [("AskUserQuestion", "ask"), ("ExitPlanMode", "plan"), ("Bash", "run")] {
+        r.hook("PreToolUse", json!({"tool_name":tool,"tool_use_id":id}));
+        r.hook("PermissionRequest", json!({"tool_name":tool}));
+        r.clock.advance(6_000);
+        r.hook("Notification", json!({"notification_type":"permission_prompt"}));
+        causes.push(r.agent().reason);
+        r.hook("PostToolUse", json!({"tool_name":tool,"tool_use_id":id}));
+    }
+    assert_eq!(causes, vec![Some(NeedsYouReason::Question), Some(NeedsYouReason::Permission), Some(NeedsYouReason::Permission)]);
+    assert_eq!((r.told, r.agent().state), (3, AgentState::Working));
+}

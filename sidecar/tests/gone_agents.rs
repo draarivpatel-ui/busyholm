@@ -364,3 +364,44 @@ fn a_codex_killed_soon_after_a_second_wait_began_loses_its_alert() {
     *w.procs.0.lock().unwrap() = Ok(vec![]);
     assert_eq!(w.wait(30), 0, "it was seen in this wait, and is gone");
 }
+
+/// Control of the fault hunt: one stop is one end, however often it arrives; a stop of a finished
+/// turn never ends the turn that runs now.
+#[test]
+fn a_duplicate_codex_stop_counts_once_and_never_ends_the_next_turn() {
+    let mut w = World::new(vec![process("codex", 7), process("codex", 8)], |source| sidecar::codex_adapter(CodexAdapter::new(), Some(Box::new(source))));
+    w.hook("Stop", json!({"turn_id": "first"}));
+    w.hook("Stop", json!({"turn_id": "first"}));
+    w.hook("UserPromptSubmit", json!({"turn_id": "first"}));
+    w.wait(6);
+    let ended = w.core.snapshot().agents[0].state;
+    w.hook("UserPromptSubmit", json!({"turn_id": "next"}));
+    w.hook("Stop", json!({"turn_id": "first"}));
+    let running = w.core.snapshot().agents[0].state;
+    w.hook("Stop", json!({"turn_id": "next"}));
+    let last = w.core.snapshot().agents[0].state;
+    assert_eq!((ended, running, last), (AgentState::YourTurn, AgentState::Working, AgentState::YourTurn));
+}
+
+/// Control of the fault hunt: the copied history of a fork starts nothing, and a stop of
+/// yesterday's turn arriving a day late does not end today's work.
+#[test]
+fn copied_codex_history_and_a_day_old_stop_do_not_end_new_work() {
+    let mut w = World::new(vec![], |_| CodexAdapter::new());
+    let mut stream = collector_codex::RolloutStream::default();
+    let meta = json!({"type":"session_meta","timestamp":NOW,"payload":{"id":"session","timestamp":NOW,"source":"cli"}});
+    assert_eq!(record_rollout(&mut w, &mut stream, meta), 1);
+    let copied = |ty: &str| json!({"type":"event_msg","timestamp":NOW,"payload":{"type":ty,"turn_id":"copied","started_at":NOW/1000-60}});
+    assert_eq!(record_rollout(&mut w, &mut stream, copied("task_started")), 0);
+    w.hook("UserPromptSubmit", json!({"turn_id": "current"}));
+    assert_eq!(record_rollout(&mut w, &mut stream, copied("task_complete")), 0);
+    w.wait(4);
+    let first = w.core.snapshot().agents[0].state;
+    w.hook("Stop", json!({"turn_id": "current"}));
+    w.clock.advance(86_401_000);
+    w.core.tick();
+    w.hook("UserPromptSubmit", json!({"turn_id": "tomorrow"}));
+    w.hook("Stop", json!({"turn_id": "current"}));
+    let after = w.core.snapshot().agents[0].state;
+    assert_eq!((first, after), (AgentState::Working, AgentState::Working));
+}

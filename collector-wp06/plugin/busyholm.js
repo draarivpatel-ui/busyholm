@@ -145,10 +145,10 @@ function remember(map, key, value, cap = SEEN_CAP) {
   if (map.size > cap) map.delete(map.keys().next().value);
 }
 
-// Every project location of one OpenCode server receives the same terminal step event. The
-// message identity is process-wide, so only the first copy to see that message counts its tokens.
-function countedTokenMessages() {
-  return globalThis.__busyholmCountedTokenMessagesV1 ??= new Map();
+// Every project location of one OpenCode server receives the same server-wide usage total.
+// The cumulative baseline is process-wide, so only the first copy to see new growth posts it.
+function sessionTokenTotals() {
+  return globalThis.__busyholmSessionTokenTotalsV1 ??= new Map();
 }
 
 function learnParent(state, id, parent) {
@@ -331,22 +331,21 @@ function fromEvent(event, state) {
       if (!id || sessionWasDeleted(state, id)) return null;
       return closeRequest(state, event.type.startsWith("question") ? "question" : "permission", id, req);
     }
-    case "session.step.ended":
-    case "session.step.failed": {
-      // OpenCode 2 names the assistant message whose model call ended here. Count that message
-      // once in this process, no matter how many project plugin copies receive its event.
+    case "session.usage.updated": {
+      // OpenCode 2 sends one cumulative session total to every project copy. A shared baseline
+      // makes the growth a process-wide count while still counting title, compaction and generate calls.
       const sid = str(props.sessionID);
-      const mid = str(props.assistantMessageID);
       const t = isObj(props.tokens) ? props.tokens : null;
-      if (!sid || !mid || !t || sessionWasDeleted(state, sid)) return null;
+      if (!sid || !t || sessionWasDeleted(state, sid)) return null;
       const cache = isObj(t.cache) ? t.cache : {};
       const total = count(t.input) + count(t.output) + count(t.reasoning) + count(cache.read) + count(cache.write);
       if (total <= 0) return null;
-      const key = digest(`${sid}\0${mid}`);
-      const counted = countedTokenMessages();
-      if (counted.has(key)) return null;
-      remember(counted, key, true, SEEN_CAP * 2);
-      return wire("tokens", { ...ids(state, sid), tok: total });
+      const key = digest(sid);
+      const totals = sessionTokenTotals();
+      const last = totals.get(key) ?? 0;
+      remember(totals, key, Math.max(total, last), SEEN_CAP);
+      const delta = total - last;
+      return delta > 0 ? wire("tokens", { ...ids(state, sid), tok: Math.min(delta, 1e9) }) : null;
     }
     case "message.updated": {
       // OpenCode 1 token accounting, kept for the legacy server() hook.
@@ -870,8 +869,7 @@ const OPENCODE2_EVENTS = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
-  "session.step.ended",
-  "session.step.failed",
+  "session.usage.updated",
   "permission.asked",
   "permission.replied",
   "form.created",

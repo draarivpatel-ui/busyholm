@@ -159,7 +159,7 @@ test("OpenCode 2 setup subscribes only to real v2 events, registers execute.afte
   const cleanup = await mod.default.setup(ctx);
   assert.deepEqual(subscribed.types, [
     "session.created", "session.deleted", "session.execution.started", "session.execution.succeeded",
-    "session.execution.failed", "session.execution.interrupted", "session.step.ended", "session.step.failed",
+    "session.execution.failed", "session.execution.interrupted", "session.usage.updated",
     "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled",
   ]);
   assert.equal(typeof subscribed.signal?.aborted, "boolean");
@@ -1174,31 +1174,30 @@ test("token deltas: first sight counts the message total, repeats add nothing, g
   assert.deepEqual(posts.map((p) => [p.body.type, p.body.tok]), [["tokens", 1590], ["tokens", 500]]);
 });
 
-test("OpenCode 2 terminal message tokens count once across project plugin copies", async (t) => {
+test("OpenCode 2 cumulative session tokens count growth once across project plugin copies", async (t) => {
   const { posts, options } = recorder();
   const streamA = eventStream();
   const streamB = eventStream();
   const cleanupA = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => streamA.iterable } }));
   const cleanupB = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => streamB.iterable } }));
   t.after(async () => { await cleanupA?.(); await cleanupB?.(); });
-  const step = (mid) => ({
-    type: "session.step.ended",
+  const usage = (total) => ({
+    type: "session.usage.updated",
     data: {
-      sessionID: SID,
-      assistantMessageID: mid,
-      tokens: { input: 10, output: 3, reasoning: 0, cache: { read: 0, write: 0 } },
+      sessionID: "usage-proof-session",
+      tokens: { input: total, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
     },
   });
   const broadcast = (event) => {
     streamA.push(event);
     streamB.push(event);
   };
-  broadcast(step("proof-message-one"));
+  broadcast(usage(13));
   await waitForPosts(posts, 1);
   await tick();
   assert.deepEqual(posts.filter((p) => p.body.type === "tokens").map((p) => p.body.tok), [13]);
-  // Equal usage is not evidence of a duplicate: the second real message has its own identity.
-  broadcast(step("proof-message-two"));
+  // Equal growth from a second real call still counts; only the repeated cumulative view is ignored.
+  broadcast(usage(26));
   await waitForPosts(posts, 2);
   await tick();
   assert.deepEqual(posts.filter((p) => p.body.type === "tokens").map((p) => p.body.tok), [13, 13]);

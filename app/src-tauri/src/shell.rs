@@ -1394,7 +1394,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             bh_get_snapshot, bh_get_runouts, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
-            wp11_glue::bh_connect_status, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
+            wp11_glue::bh_connect_status, wp11_glue::bh_set_statusline_usage, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

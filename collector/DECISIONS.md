@@ -141,13 +141,20 @@ later, unrelated tool results go on as activity. For Claude Code the transcript'
 registry's waiting to busy heals it as well (with a transcript both heal, also for a subagent); only when neither is
 there does the alert stay until the turn ends. No redesign: the alert errs on the side of telling you.
 
+# Status-line runout handoff (2026-12-31)
+
+`usage-runout.json` in the data folder is a small internal handoff for the optional Claude Code status-line usage text. It is written only from the collector's already validated snapshot limits and runout answers, with numbers, timestamps and one stale flag only. It never carries paths, prompts, cost, account ids, session ids or text. When more than one Claude account or data root has the same window, that window is left out because the status-line invocation cannot tell them apart.
+
+The file is not a contract and not an input to the state machine. The shim treats it as absent when it is malformed, older than five minutes, or more than half a minute in the future after a clock change, and uses it only when its percentage and reset time match the JSON of the current invocation. WP-14's data folder inventory and Delete everything include it.
+
 # Known limits
 
 - Codex: calls of one step are assumed to start within 2 s of each other (`WENT_ON_MS`). A call that starts more
   than 2 s after a request and then ends can close an alert whose own call still waits; the other side is that a
   refusal answered within 2 s keeps `needs_you` until a later call ends (review of pro-busyholm-2, finding 8).
   Another call never closes a question of Codex whose call id is known.
-- The open-request counting of `Waits` is in memory only: after an app restart, answering one of two open
-  requests shows the agent as working although the other still waits (review of pro-busyholm-2, restart note).
+- The open-request counting of `Waits` is in memory only. After an app restart, the end of a parallel tool
+  can close a restored alert whose own call still waits; pending alerts do not store how many calls were open.
+- `Waits` remembers 256 agents. When all of them wait and one more comes, one of the waiting is forgotten.
 - One session open in two terminals: a prompt typed in the other terminal still closes the alert (review of
   pro-busyholm-2, two-terminal note).

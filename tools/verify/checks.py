@@ -353,7 +353,7 @@ def performance_violations(s):
 
 DATA_FILES = {'ledger.json', 'choices.json', 'settings.json', 'install-manifest.json', 'salt',
               'backups', 'demo-ledger.json', 'pending-alerts.json', 'codex-resumed.json', 'coverage.json', 'onboarding.json',
-              'runtime.json', 'receiver-keys.json', 'bell.wav', '.sound-bell-migrated-v1'}
+              'runtime.json', 'receiver-keys.json', 'usage-runout.json', 'statusline-setting.json', 'bell.wav', '.sound-bell-migrated-v1'}
 
 
 def inventory(data):

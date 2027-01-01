@@ -48,6 +48,11 @@
       case 'bh_go_to_agent': return (init.apps ?? {})[args.agent] !== undefined;
       case 'bh_open': case 'bh_close': case 'bh_page_event': return null;
       case 'bh_connect_status': return clone(state.connect);
+      case 'bh_set_statusline_usage': {
+        state.connect.statusline_usage = !!args.enabled;
+        setTimeout(() => emit('bh:connect-status', state.connect), 0);
+        return state.connect.statusline_usage;
+      }
       case 'bh_connect_preview': return preview(args.parts || [], false);
       case 'bh_disconnect_preview': return preview(args.parts || [], true);
       case 'bh_connect_apply': {

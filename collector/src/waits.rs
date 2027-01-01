@@ -107,7 +107,7 @@ impl Waits {
                     }
                 }
                 // The log also brings the last results of a helper that has ended. They must not fill the memory with
-                // agents that are gone: when it is full, the open requests of everybody are forgotten.
+                // agents that are gone: when it is full, another agent is forgotten.
                 if !hook&&!self.agents.contains_key(&e.instance) {return;}
                 let went_on_ms=self.went_on_ms;
                 let agent=self.agent(&e.instance);
@@ -129,7 +129,39 @@ impl Waits {
     /// The agents with an open request.
     pub fn waiting(&self)->impl Iterator<Item=&String> {self.agents.iter().filter(|(_,a)|!a.asks.is_empty()).map(|(id,_)|id)}
     fn agent(&mut self,instance:&str)->&mut Agent {
-        if self.agents.len()>=MAX_INSTANCES&&!self.agents.contains_key(instance) {self.agents.clear();}
+        if self.agents.len()>=MAX_INSTANCES&&!self.agents.contains_key(instance) {
+            // Forget a quiet agent first, then one with an open call, and one that waits only when all of them wait.
+            let victim=self.agents.iter().min_by_key(|(_,a)|(!a.asks.is_empty(),a.tools.iter().any(|t|!t.ended))).map(|(id,_)|id.clone());
+            if let Some(id)=victim {self.agents.remove(&id);}
+        }
         self.agents.entry(instance.to_owned()).or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use busyholm_contracts::common::{Host,Version};
+
+    fn event(instance:&str,kind:E)->AgentEvent {
+        AgentEvent{v:Version,agent:AgentTool::Codex,instance:instance.into(),parent:None,root_id:"root".into(),account_id:None,
+            session_id:None,turn_id:None,request_id:None,host:Host::Cli,kind,source:EventSource::Hook,confidence:Confidence::Exact,
+            t:0,et:None,detail:None,usage:None,limit:None,tokens_delta:None}
+    }
+    fn hook(waits:&mut Waits,instance:&str,kind:E,id:Option<String>,mono:u64) {
+        let mut e=event(instance,kind);
+        waits.observe(&mut e,Some(Call{name:Some("Bash"),id}),mono);
+    }
+
+    #[test]
+    fn a_full_memory_forgets_a_quiet_agent_before_one_that_waits() {
+        let mut waits=Waits::new(None);
+        hook(&mut waits,"waiter",E::Heartbeat,Some("permissioned".into()),0);
+        hook(&mut waits,"waiter",E::NeedsPermission,None,1);
+        for n in 0..255 {hook(&mut waits,&format!("quiet-{n}"),E::Heartbeat,Some(format!("call-{n}")),2+n as u64);}
+        assert_eq!(waits.agents.len(),MAX_INSTANCES);
+        hook(&mut waits,"newcomer",E::Heartbeat,Some("new-call".into()),300);
+        assert_eq!(waits.agents.len(),MAX_INSTANCES);
+        assert!(waits.waiting().any(|id|id=="waiter"),"the open request was forgotten");
     }
 }

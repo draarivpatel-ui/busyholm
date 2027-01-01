@@ -462,6 +462,13 @@ impl Collector {
             if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
         }
+        // An OpenCode answer is only a close for a resident the collector already knows. After a
+        // session deletion, and after any loss of the ask, the answer itself is no reason to create
+        // a personless Unknown resident. Remembering a keyed answer still stops a late copy of its ask.
+        if new&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
+            if let Some(r)=e.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}
+            self.rejected+=1;return Ok(self.emit(Vec::new()));
+        }
         // The log is read up to a second after the hook that ended a session or a helper (a new file up to five seconds),
         // and Codex writes the end of a turn after its Stop hook. Only a turn that began later brings the agent back, or
         // the failure it ended with: often nothing but the log tells of that (`codex exec` at a limit is gone at once).
@@ -471,6 +478,12 @@ impl Collector {
         // When the clock was set back since, the end was earlier by as much.
         let ended_at=self.ended.get(&e.instance).map(|(t,end,_)|(*end).min(wall.saturating_sub(mono.saturating_sub(*t))));
         if new&&e.source==EventSource::Log&&!late_failure&&ended_at.is_some_and(|end|e.kind!=E::TurnStart||e.et.is_some_and(|at|at<=end)) {
+            self.rejected+=1;return Ok(self.emit(Vec::new()));
+        }
+        // A keyed OpenCode ask that only arrives after its answer is stale too: it must not
+        // create the resident that the answer was not allowed to create.
+        if new&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
+            &&e.request_id.as_ref().is_some_and(|r|self.answered.contains_key(&(e.root_id.clone(),e.instance.clone(),r.clone()))) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.
@@ -588,17 +601,18 @@ impl Collector {
         let answering=i.view.state==S::NeedsYou&&matches!(e.kind,E::Answered|E::ToolEnd|E::TurnStart);
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
-        // without an id still close it.
+        // without an id still close it. A plugin answer that cannot name its request still takes one open
+        // request off the session: the agent keeps waiting while another stays open, and the last answer ends the wait.
         let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
                 i.opencode_pending.retain(|(other,_)|other!=id);
-                if matched_request {
-                    if let Some((request,reason))=i.opencode_pending.pop() {
-                        // It already rang when it opened. Keep the agent waiting silently.
-                        i.view.request_id=Some(request);i.view.reason=Some(reason);
-                        self.dirty=true;return Ok(self.emit(moments));
-                    }
+            }
+            if matched_request {
+                if let Some((request,reason))=i.opencode_pending.pop() {
+                    // It already rang when it opened. Keep the agent waiting silently.
+                    i.view.request_id=Some(request);i.view.reason=Some(reason);
+                    self.dirty=true;return Ok(self.emit(moments));
                 }
             }
         }

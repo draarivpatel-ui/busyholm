@@ -192,3 +192,32 @@ test("M10: a retried session.idle is not sent after a newer busy of the same ses
   await sleep(600);
   assert.equal(bodies.filter((b) => b.type === "session.idle").length, 1, "the stale finished event was not resent");
 });
+
+
+test("M10: a retried session.error is not sent after a newer busy of the same session", async () => {
+  const { runtimeFile } = setup(48123);
+  const bodies = [];
+  let releaseFirst;
+  let firstError = true;
+  const hooks = await start({
+    runtimeFile,
+    transport: (u, i) => {
+      const body = JSON.parse(i.body);
+      bodies.push(body);
+      if (body.type === "session.error" && firstError) {
+        firstError = false;
+        return new Promise((resolve) => { releaseFirst = () => resolve({ ok: false, status: 503 }); });
+      }
+      return Promise.resolve({ ok: true, status: 204 });
+    },
+  });
+  const sessionID = IDLE().properties.sessionID;
+  const event = { type: "session.error", properties: { sessionID, error: { name: "provider.internal", status: 500 } } };
+  await hooks.event({ event });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.error")), "the first error was attempted");
+  await hooks.event({ event: { type: "session.status", properties: { sessionID, status: { type: "busy" } } } });
+  assert.ok(await waitFor(() => bodies.some((b) => b.type === "session.busy")), "the newer busy was posted");
+  releaseFirst();
+  await sleep(600);
+  assert.equal(bodies.filter((b) => b.type === "session.error").length, 1, "the stale error event was not resent");
+});

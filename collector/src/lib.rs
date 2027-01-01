@@ -7,6 +7,7 @@ pub mod coverage;
 pub mod origin;
 pub mod receiver;
 pub mod usage;
+pub mod usage_runout;
 pub mod waits;
 pub mod ledger;
 pub mod history;

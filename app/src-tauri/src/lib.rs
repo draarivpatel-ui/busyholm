@@ -24,6 +24,7 @@ pub mod settings;
 pub mod shell;
 pub mod shell_env;
 pub mod sound;
+pub mod statusline;
 pub mod testlog;
 pub mod world_inputs;
 

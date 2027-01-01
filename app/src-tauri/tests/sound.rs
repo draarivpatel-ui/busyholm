@@ -152,7 +152,7 @@ fn off_zero_volume_and_quiet_hours_are_silent_and_do_not_open_a_grouping_window(
 }
 
 #[test]
-fn grouping_uses_monotonic_time_while_quiet_hours_use_the_fresh_wall_clock() {
+fn grouping_reads_both_clocks_while_quiet_hours_use_the_fresh_wall_clock() {
     let (mut bell, played) = fake_bell();
     let night = Some(quiet("22:00", "07:00"));
     let on = settings(true, 0.7, night);
@@ -161,7 +161,7 @@ fn grouping_uses_monotonic_time_while_quiet_hours_use_the_fresh_wall_clock() {
         RingOutcome::Played
     );
     assert_eq!(wait_for_volumes(&played, 1).len(), 1);
-    // The wall clock being moved does not reopen the two-second window.
+    // A wall clock set back does not reopen the two-second window: the monotonic leg still groups.
     assert_eq!(
         bell.ring(1, &on, minute("18:00"), 1_500).unwrap(),
         RingOutcome::Grouped
@@ -178,6 +178,25 @@ fn grouping_uses_monotonic_time_while_quiet_hours_use_the_fresh_wall_clock() {
     assert_eq!(wait_for_volumes(&played, 2).len(), 2);
 }
 
+
+#[test]
+fn a_wait_right_after_wake_is_not_grouped_with_a_ring_from_before_sleep() {
+    let (mut bell, played) = fake_bell();
+    let on = settings(true, 0.7, None);
+    assert_eq!(
+        bell.ring(1, &on, minute("12:00"), 10_000).unwrap(),
+        RingOutcome::Played
+    );
+    assert_eq!(wait_for_volumes(&played, 1), vec![0.7]);
+    // While the Mac sleeps its monotonic clock stands nearly still, but wall time goes on.
+    std::thread::sleep(std::time::Duration::from_millis(2_100));
+    assert_eq!(
+        ring_when_free(&mut bell, &on, minute("12:00"), 10_100),
+        RingOutcome::Played,
+        "the first wait after wake was silent"
+    );
+    assert_eq!(wait_for_volumes(&played, 2), vec![0.7, 0.7]);
+}
 
 #[test]
 fn a_blocking_player_does_not_block_ring() {

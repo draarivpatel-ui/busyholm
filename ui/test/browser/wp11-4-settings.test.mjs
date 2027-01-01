@@ -77,6 +77,31 @@ test('the form shows every stored value', async () => {
   await p.ctx.close();
 });
 
+
+test('the status line usage switch stands alone and saves its own preference', async () => {
+  const p = await open(START);
+  await p.waitForSelector('#statusline-usage');
+  const shape = await p.evaluate(() => {
+    const input = document.querySelector('#statusline-usage');
+    const row = input.closest('.row');
+    return {
+      describedBy: input.getAttribute('aria-describedby'),
+      helper: !!row.querySelector('.row-desc'),
+      eyebrow: !!row.querySelector('.eyebrow, .kicker'),
+    };
+  });
+  assert.deepEqual(shape, { describedBy: null, helper: false, eyebrow: false });
+  const settingsSaves = (await saves(p)).length;
+  await p.click('#statusline-usage');
+  await p.waitForFunction(() => window.__fake.calls.some((c) => c.cmd === 'bh_set_statusline_usage'));
+  const call = await p.evaluate(() => window.__fake.calls.find((c) => c.cmd === 'bh_set_statusline_usage'));
+  assert.equal(call.args.enabled, true);
+  await p.waitForFunction(() => document.querySelector('#statusline-usage').checked === true);
+  assert.equal((await saves(p)).length, settingsSaves, 'not a Settings v1 field');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
 // Every switch that can be used, in page order.
 const USABLE_SWITCHES = [
   'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',

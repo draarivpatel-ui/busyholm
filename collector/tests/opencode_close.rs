@@ -1,0 +1,81 @@
+//! OpenCode closes after deletion and unknown answers. The events here use the same source and
+//! confidence the OpenCode adapter emits, with invented ids.
+
+use collector::contracts::snapshot::AgentState;
+use collector::contracts::{AgentEvent, Validate};
+use collector::{Clock, Collector, FakeClock};
+use serde_json::json;
+use std::sync::Arc;
+
+const NOW: u64 = 1_791_806_400_000;
+
+fn hex(n: u64) -> String {
+    format!("{n:032x}")
+}
+
+fn event(kind: &str, instance: u64, request: Option<u64>, t: u64) -> AgentEvent {
+    serde_json::from_value(json!({
+        "v": 1,
+        "agent": "opencode",
+        "instance": hex(instance),
+        "parent": null,
+        "root_id": hex(9),
+        "account_id": null,
+        "session_id": null,
+        "turn_id": null,
+        "request_id": request.map(hex),
+        "host": "cli",
+        "kind": kind,
+        "source": "plugin",
+        "confidence": "exact",
+        "t": t,
+    }))
+    .expect("event shape")
+}
+
+#[test]
+fn deleting_an_opencode_session_clears_its_open_wait() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.ingest(event("session_start", 1, None, NOW)).unwrap();
+    clock.advance(3000);
+    c.ingest(event("turn_start", 1, None, NOW)).unwrap();
+    c.ingest(event("needs_permission", 1, Some(77), NOW)).unwrap();
+    assert_eq!(c.snapshot().attention.needs_you, 1);
+    c.ingest(event("session_end", 1, None, NOW)).unwrap();
+    let snap = c.snapshot();
+    snap.validate().unwrap();
+    assert_eq!(snap.attention.needs_you, 0, "deletion must clear the alert");
+    assert!(snap.agents.is_empty(), "a deleted session must not stay listed: {:?}", snap.agents.iter().map(|a| a.state).collect::<Vec<_>>());
+}
+
+#[test]
+fn an_answer_for_a_session_the_collector_does_not_know_creates_nobody() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.ingest(event("answered", 1, Some(77), NOW)).unwrap();
+    let snap = c.snapshot();
+    snap.validate().unwrap();
+    assert!(snap.agents.is_empty(), "the late answer created a resident: {:?}", snap.agents.iter().map(|a| a.state).collect::<Vec<_>>());
+    assert_eq!(snap.attention.needs_you, 0);
+
+    c.ingest(event("needs_permission", 1, Some(77), NOW)).unwrap();
+    let snap = c.snapshot();
+    assert!(snap.agents.is_empty(), "the matching late ask created a resident: {:?}", snap.agents.iter().map(|a| a.state).collect::<Vec<_>>());
+    assert_eq!(snap.attention.needs_you, 0);
+}
+
+#[test]
+fn an_answer_for_a_known_opencode_session_still_clears_its_alert() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.ingest(event("session_start", 1, None, NOW)).unwrap();
+    clock.advance(3000);
+    c.ingest(event("turn_start", 1, None, NOW)).unwrap();
+    c.ingest(event("needs_permission", 1, Some(77), NOW)).unwrap();
+    assert_eq!(c.snapshot().attention.needs_you, 1);
+    c.ingest(event("answered", 1, Some(77), NOW)).unwrap();
+    let snap = c.snapshot();
+    assert_eq!(snap.attention.needs_you, 0);
+    assert_eq!(snap.agents[0].state, AgentState::Working, "the turn itself continues after its question closes");
+}

@@ -111,6 +111,8 @@ pub struct Status {
     pub any_connected: bool,
     /// The hook helper that connecting would copy is present.
     pub shim_available: bool,
+    /// The independent Claude status-line usage switch (off unless its private file says true).
+    pub statusline_usage: bool,
 }
 
 /// Holds a [`Layout`] rather than an [`Installer`]: the installer's clock is not `Send`, and the shell
@@ -200,7 +202,8 @@ impl Connector {
             .collect();
         let any_connected = parts.iter().any(|p| p.connected);
         let shim_available = self.sources.as_ref().is_some_and(|s| s.shim_binary.is_file());
-        Ok(Status { parts, any_connected, shim_available })
+        let statusline_usage = crate::statusline::enabled(&self.layout.data_dir);
+        Ok(Status { parts, any_connected, shim_available, statusline_usage })
     }
 
     /// Plan connecting `parts`. Writes nothing. Keeps the plan under a fresh token, replacing any older one.

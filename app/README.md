@@ -87,7 +87,8 @@ WP-11 commands (implemented in `src/shell/wp11_glue.rs` over `src/connect.rs`, `
 
 | Command | Arguments | Returns | Notes |
 |---|---|---|---|
-| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path, elsewhere? }], any_connected, shim_available }` | Settings, popover, details. `path` shows the home folder as `~`. `elsewhere` is a sentence for the user, there when the part is connected in another folder than the one used now. |
+| `bh_connect_status` | none | `{ parts: [{ part, connected, pending_review, available, path, elsewhere? }], any_connected, shim_available, statusline_usage }` | Settings, popover, details. `path` shows the home folder as `~`. `elsewhere` is a sentence for the user, there when the part is connected in another folder than the one used now. `statusline_usage` is the independent Claude status-line usage switch. |
+| `bh_set_statusline_usage` | `{ enabled }` | `enabled` or error | Settings window only. Writes `statusline-setting.json` atomically and broadcasts the fresh connect status. |
 | `bh_connect_preview` | `{ parts }` | `{ token, files: [{ path, diff, note, creates, deletes }], notes, noop }` | Settings window only (onboarding runs there). Writes nothing. Parts: `claude_hooks`, `claude_statusline`, `codex_hooks`, `opencode_plugin`. |
 | `bh_disconnect_preview` | `{ parts }` (empty = everything Busyholm installed) | same as above | Settings window only. |
 | `bh_connect_apply` | `{ token }` | the new status, or an error string | Applies exactly the previewed plan, once; refuses if a file changed since the preview or an agent file to change is read-only. A file that changes while the plan is applied is left alone, but earlier files of the plan may already be saved. Emits `bh:connect-status`. |
@@ -178,7 +179,7 @@ Command-line flags (debug and test use; none is needed in normal use):
 
 ## Collector
 
-The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds without `--features collector`), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json` and `pending-alerts.json` itself; the shell writes `settings.json` and records completed onboarding in `onboarding.json`.
+The hub runs any `Collector` (trait in `src/hub.rs`): it restarts a failed or panicked collector with exponential backoff, validates everything against the contracts, coalesces Snapshot v2 to at most 4 per second and relays Moment v1 at once. Implementations: the fixture mock (`--mock-collector`, the default in debug builds without `--features collector`), and the real WP-03 crate through `collector::run_service` with `--features collector` (`src/collector_link.rs`). The collector writes `ledger.json`, `pending-alerts.json` and the numeric `usage-runout.json` handoff itself; the shell writes `settings.json`, the independent status-line switch in `statusline-setting.json` and records completed onboarding in `onboarding.json`.
 
 ## Acceptance tests (SPEC 9.1 WP-02)
 

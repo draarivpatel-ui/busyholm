@@ -1737,11 +1737,13 @@ fn is_symlink_entry(path: &Path) -> bool {
 ///   `pending-alerts.json.corrupt`, `coverage.json`, `coverage.json.corrupt`, `codex-resumed.json`,
 ///   `codex-resumed.json.corrupt`, `runtime.json`
 /// - `collector/src/receiver.rs`: `receiver-keys.json`
+/// - `collector/src/usage_runout.rs`: `usage-runout.json`
 /// - `collector/src/private_io.rs`: `salt`, `.busyholm-<pid>-<hex>.tmp`
 /// - `installer/src/lib.rs` & `fsio.rs`: `install-manifest.json`, `.<name>.busyholm-<hex>.tmp`
 /// - `app/src-tauri/src/settings.rs`: `settings.json`, `settings.json.corrupt-<ts>`, `.settings.json.tmp-<pid>`,
 ///   `.sound-bell-migrated-v1`
 /// - `app/src-tauri/src/sound.rs`: `bell.wav`
+/// - `app/src-tauri/src/statusline.rs`: `statusline-setting.json`
 /// - `app/src-tauri/src/onboarding.rs`: `onboarding.json`, `.onboarding.json.tmp-<pid>`
 /// - `app/src-tauri/src/world_inputs.rs` & `SPEC.md` 6.8: `choices.json`, `choices.json.corrupt`,
 ///   `demo-ledger.json`, `demo-ledger.json.corrupt`
@@ -1756,6 +1758,8 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "codex-resumed.json.corrupt",
     "runtime.json",
     "receiver-keys.json",
+    "usage-runout.json",
+    "statusline-setting.json",
     "salt",
     "install-manifest.json",
     "settings.json",

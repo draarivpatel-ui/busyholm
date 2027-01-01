@@ -62,6 +62,39 @@ fn answering_the_newer_request_leaves_the_first_one_open() {
     assert_eq!(run.state(), AgentState::Working);
 }
 
+
+#[test]
+fn an_idless_opencode_reply_closes_the_only_open_request() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::Working);
+}
+
+// An answer without a request id cannot say which request it closed, but it did close one:
+// the session keeps waiting on the other, and the next such answer ends the wait.
+#[test]
+fn two_idless_opencode_replies_close_two_open_requests_one_at_a_time() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    run.post("permission.asked", Some("b"));
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::Working);
+}
+
+#[test]
+fn two_idless_opencode_replies_close_mixed_kinds_one_at_a_time() {
+    let mut run = Run::new();
+    run.post("permission.asked", Some("a"));
+    run.post("question.asked", Some("b"));
+    run.post("question.replied", None);
+    assert_eq!(run.state(), AgentState::NeedsYou);
+    run.post("permission.replied", None);
+    assert_eq!(run.state(), AgentState::Working);
+}
+
 // The start of the turn can land after the first request of that turn. A start after the request is a new prompt.
 #[test]
 fn a_delayed_start_does_not_answer_the_request() {

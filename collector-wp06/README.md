@@ -23,7 +23,17 @@ agy.set_live_processes(scanner.live(Tool::Antigravity));
 
 `ProcessScanner::run_loop` is a ready-made blocking loop for a thread. Paths: `paths::opencode_db_candidates` (honours `OPENCODE_DB`, `XDG_DATA_HOME`) and `paths::agy_root`.
 
-Installing the OpenCode plugin is one file copy: `plugin/busyholm.js` to `~/.config/opencode/plugins/busyholm.js` (OpenCode scans `{plugin,plugins}/*.{ts,js}`), with `null` in the `RUNTIME_FILE_OVERRIDE` line replaced by the real runtime file path as a JSON string. Uninstall is deleting that file. One plugin file serves OpenCode 1 through its legacy `server()` hook and OpenCode 2 through `setup(ctx)`; the OpenCode 2 event fixtures under `fixtures/wp06/opencode/plugin-v2/` are sanitized copies of events captured from OpenCode 2.6.7. See `contracts/CHANGES.md` (WP-06 entry) for the open questions this raises.
+Copy `plugin/busyholm.js` to `~/.config/opencode/plugins/busyholm.js`. Replace `null` on the `RUNTIME_FILE_OVERRIDE` line with the runtime file path as a JSON string. Remove that file to uninstall. To update through Busyholm, reconnect OpenCode in Settings.
+
+Both versions retry open questions after a temporary failure. OpenCode 1 uses `server()` and cannot look up older waits. OpenCode 2 uses `setup(ctx)` and checks permissions and forms at startup and after the first successful post on recovery. It retries a failed lookup separately. If two questions are open in one session across a Busyholm restart, the first can ring again.
+
+Each session sends starts, questions, answers, endings, errors and deletions in order. Other sessions can send independently. An answer cancels an unsent question. If the question went out but its confirmation was lost, the answer still follows. A refusal rules out only that attempt. When a turn ends, its questions end too. In OpenCode 1 the plugin waits for idle because a command error alone need not end the turn.
+
+Reloading in the same OpenCode 2 process keeps track of running turns. If the old plugin stops first, the new one also takes over its queues. An unfinished post can repeat. If the copies overlap, the old one keeps its own queues.
+
+Starts, endings and errors expire after 30 seconds. So does a deletion if this copy never announced the session. That gives it a chance to clear a reminder left by a crash. Quiet updates use at most four slots outside the queues. The plugin tracks up to 256 open requests, 512 open and closing combined, 256 deletions and 256 short-lived messages. At a full limit it can miss new work. Quit notices are best effort.
+
+The fixtures in `fixtures/wp06/opencode/plugin-v2/` are sanitized OpenCode 2.6.7 events. See the WP-06 entry in `contracts/CHANGES.md`.
 
 ## Wire format (plugin to receiver)
 
@@ -33,7 +43,7 @@ Installing the OpenCode plugin is one file copy: `plugin/busyholm.js` to `~/.con
 
 `type` is one of `session.created`, `session.deleted`, `session.busy`, `session.idle`, `session.error`, `permission.asked`, `permission.replied`, `question.asked`, `question.replied`, `tool.after`, `tokens`. `sid`, `psid`, `rid` are SHA-256 hex of the session, parent session and request ids: the raw ids never leave OpenCode. `activity` and `error` are classes derived from a tool or error NAME. `tok` is a count. `et` is the machine clock in ms. The mapper refuses any other key, a raw id, a body over 4 KiB, or a key that does not belong to the type.
 
-What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` on every later event once their parent was seen (`session.created`; `session.updated` too in OpenCode 1).
+What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` when their parent is known. Nothing is written to disk. Session and request IDs are kept as one-way fingerprints in memory only. They disappear when the process ends.
 
 ## How the OpenCode poll stays out of the big tables
 
@@ -51,6 +61,6 @@ What the plugin never reads into the posted object: prompts, replies, tool argum
 ## Tests
 
 - `cargo test -p busyholm-collector-wp06` (Rust, includes a real-process timing test that takes about 10 s and a Node end-to-end test through the real receiver; skips Node tests if `node` is missing).
-- `npm run test:wp06` (plugin simulated run, 27 tests; also passes under `bun test`, OpenCode's runtime).
+- `npm run test:wp06` (plugin simulated run; also passes under `bun test`, OpenCode's runtime).
 - `node collector-wp06/plugin/test/opencode2-live.mjs --mode capture --plugin collector-wp06/plugin/busyholm.js --opencode /path/to/opencode` is the disposable-environment live proof harness; it needs an OpenCode 2.6.7 binary and writes its evidence under `--out`.
 - Optional smoke runs against real data, printing only counts and timings: `BUSYHOLM_REAL_OPENCODE_DB=... cargo test -p busyholm-collector-wp06 -- --ignored real_database`, `BUSYHOLM_REAL_AGY_ROOT=... ... real_agy`.

@@ -444,6 +444,23 @@ fn a_five_hour_runout_across_midnight_names_the_weekday_but_the_reset_does_not()
     assert!(!weekday_after(s, "5h 42% to "), "a five-hour reset clock time stays bare: {s:?}");
 }
 
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_preference_means_off_and_the_prior_line_is_byte_exact() {
+    let c = case("damaged-preference", true);
+    let prev = write_prev(&c.dir, "printf 'x'");
+    for damaged in [
+        r#"{"v":1,"enabled":true,"other":0}"#,
+        r#"{"v":1,"enabled":false,"enabled":true}"#,
+        "{",
+    ] {
+        private_write(&c.dir.join("statusline-setting.json"), damaged.to_string());
+        let o = run_status(&c, &prev, &doc(42.0, Some(18.0)), &[]);
+        assert_eq!(o.stdout, b"x", "damaged switch printed usage: {damaged}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn the_opt_in_read_adds_less_than_twenty_milliseconds() {

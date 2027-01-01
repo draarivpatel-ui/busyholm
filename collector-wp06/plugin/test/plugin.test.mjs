@@ -499,14 +499,149 @@ test("OpenCode 2 session.deleted closes the waits of that session for good", asy
   stream.push({ type: "form.created", data: { form: { id: "frm_deleted_session", sessionID: SID, fields: [] } } });
   await waitForPosts(posts, 2);
   stream.push({ type: "session.deleted", data: { sessionID: SID } });
-  await waitForPosts(posts, 5);
+  await waitForPosts(posts, 3);
   const types = posts.map((p) => p.body.type);
-  assert.deepEqual(types, ["permission.asked", "question.asked", "session.deleted", "permission.replied", "question.replied"]);
-  assert.equal(posts[3].body.rid, sha("per_deleted_session"));
-  assert.equal(posts[4].body.rid, sha("frm_deleted_session"));
+  assert.deepEqual(types, ["permission.asked", "question.asked", "session.deleted"]);
+  stream.push({ type: "permission.replied", data: { sessionID: SID, requestID: "per_deleted_session", reply: "once" } });
+  stream.push({ type: "form.replied", data: { sessionID: SID, id: "frm_deleted_session" } });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(posts.length, 3, "nothing about a deleted session goes out after its deletion");
   await cleanup?.();
   // A deleted session can never come back: after unload nothing may be posted any more.
-  assert.equal(posts.length, 5);
+  assert.equal(posts.length, 3);
+});
+
+
+test("OpenCode 2 quiet-turn updates cannot take the place of an answer", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const record = options.transport;
+  const held = [];
+  options.transport = (url, init) => {
+    record(url, init);
+    const body = JSON.parse(init.body);
+    if (body.type === "tokens") return new Promise((resolve) => held.push(resolve));
+    return Promise.resolve({ ok: true, status: 204 });
+  };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } }));
+  for (let i = 0; i < 16; i++) stream.push({ type: "session.execution.started", data: { sessionID: `ses_quiet_slot_${i}` } });
+  await waitForPosts(posts, 4);
+  stream.push({ type: "permission.asked", data: { sessionID: "ses_quiet_answer", id: "per_quiet_slot" } });
+  await waitForPosts(posts, 5);
+  stream.push({ type: "permission.replied", data: { sessionID: "ses_quiet_answer", requestID: "per_quiet_slot", reply: "once" } });
+  await waitForPosts(posts, 6);
+  assert.equal(posts[5].body.type, "permission.replied", "the answer was not starved by quiet-turn updates");
+  for (const release of held.splice(0)) release({ ok: true, status: 204 });
+  await cleanup?.();
+});
+
+test("OpenCode 2 quiet turns go round: all 64 are named again", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } }));
+  const sessions = Array.from({ length: 64 }, (_, i) => `ses_quiet_round_${i}`);
+  for (const sessionID of sessions) stream.push({ type: "session.execution.started", data: { sessionID } });
+  await new Promise((r) => setTimeout(r, 500));
+  const missing = sessions.filter((sessionID) => !posts.some((p) => p.body.type === "tokens" && p.body.tok === 0 && p.body.sid === sha(sessionID)));
+  assert.deepEqual(missing, [], "every quiet turn was named again");
+  await cleanup?.();
+});
+
+test("OpenCode 2 a newer request waits behind a close of its session", async () => {
+  const { posts, options } = recorder();
+  const record = options.transport;
+  let releaseClose;
+  options.transport = (url, init) => {
+    record(url, init);
+    const body = JSON.parse(init.body);
+    if (body.type === "permission.replied" && body.rid === sha("per_order_old")) {
+      return new Promise((resolve) => { releaseClose = () => resolve({ ok: true, status: 204 }); });
+    }
+    return Promise.resolve({ ok: true, status: 204 });
+  };
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(emptyScanCtx(options, { event: { subscribe: () => stream.iterable } }));
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_order_old" } });
+  await waitForPosts(posts, 1);
+  stream.push({ type: "permission.replied", data: { sessionID: SID, requestID: "per_order_old", reply: "once" } });
+  await waitForPosts(posts, 2);
+  stream.push({ type: "permission.asked", data: { sessionID: SID, id: "per_order_new" } });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(posts.some((p) => p.body.type === "permission.asked" && p.body.rid === sha("per_order_new")), false, "the newer request must not pass the close");
+  releaseClose();
+  await waitForPosts(posts, 3);
+  assert.equal(posts[2].body.type, "permission.asked");
+  assert.equal(posts[2].body.rid, sha("per_order_new"));
+  await cleanup?.();
+});
+
+test("OpenCode 2 a close that failed twice is delivered after a healthy reload", async () => {
+  const { posts, options } = recorder();
+  const record = options.transport;
+  let failCloses = true;
+  const acceptedCloses = [];
+  options.transport = (url, init) => {
+    record(url, init);
+    const body = JSON.parse(init.body);
+    if (failCloses && body.type === "question.replied") return Promise.resolve({ ok: false, status: 503 });
+    if (body.type === "question.replied") acceptedCloses.push(body);
+    return Promise.resolve({ ok: true, status: 204 });
+  };
+  const directory = "/invented/reload-close-project";
+  const ctx = () => emptyScanCtx(options, {
+    location: { directory },
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: { async list() { return []; } },
+    },
+  });
+  const stream = eventStream();
+  const first = await mod.default.setup(ctx());
+  stream.push({ type: "form.created", data: { form: { id: "frm_reload_close", sessionID: SID } } });
+  await waitForPosts(posts, 1);
+  stream.push({ type: "form.replied", data: { sessionID: SID, id: "frm_reload_close" } });
+  await new Promise((r) => setTimeout(r, 450));
+  await first?.();
+  const secondStream = eventStream();
+  const secondCtx = ctx();
+  secondCtx.event = { subscribe: () => secondStream.iterable };
+  const second = await mod.default.setup(secondCtx);
+  await tick();
+  failCloses = false;
+  const deadline = Date.now() + 3000;
+  while (!acceptedCloses.some((body) => body.rid === sha("frm_reload_close")) && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(acceptedCloses.some((body) => body.rid === sha("frm_reload_close")), "the close was accepted after the healthy reload");
+  await second?.();
+});
+
+test("OpenCode 2 one failed scan kind is retried and the complete kind is not repeated", async () => {
+  const { posts, options } = recorder();
+  options.scanTiming = { roundMs: 50, retryMinMs: 5, retryMaxMs: 20, orphanMs: 100 };
+  let formCalls = 0;
+  const ctx = emptyScanCtx(options, {
+    session: {
+      async list() { return { data: [{ id: SID }], cursor: {} }; },
+      form: {
+        async list() {
+          formCalls += 1;
+          if (formCalls === 1) throw new Error("invented transient form list failure");
+          return [{ id: "frm_partial_scan" }];
+        },
+      },
+    },
+    permission: { async list() { return [{ id: "per_partial_scan", sessionID: SID }]; } },
+  });
+  const cleanup = await mod.default.setup(ctx);
+  await waitForPosts(posts, 2);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.ok(formCalls >= 2, "the failed form list was tried again");
+  assert.equal(posts.filter((p) => p.body.type === "permission.asked" && p.body.rid === sha("per_partial_scan")).length, 1, "the complete permission list was told once");
+  assert.equal(posts.filter((p) => p.body.type === "question.asked" && p.body.rid === sha("frm_partial_scan")).length, 1, "the recovered form was told once");
+  await cleanup?.();
 });
 
 test("OpenCode 2 nothing scans on a timer: after the start scan the OpenCode API is left alone", async () => {

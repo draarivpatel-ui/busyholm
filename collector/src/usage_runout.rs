@@ -5,15 +5,24 @@
 
 use crate::UsageRunout;
 use busyholm_contracts::{common::{Provider, Window}, snapshot::SnapshotLimit};
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 pub const FILE_NAME: &str = "usage-runout.json";
 const SETTING_FILE_NAME: &str = "statusline-setting.json";
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatuslinePreference {
+    v: u8,
+    enabled: bool,
+}
+
 /// Whether the app switch allows this handoff to be written. Anything missing or malformed means off.
+/// This is exactly the closed shape Settings accepts: an extra or repeated key is damage, not a true switch.
 pub fn enabled(data_dir: &std::path::Path) -> bool {
-    let Ok(v) = crate::private_io::read_json::<Value>(&data_dir.join(SETTING_FILE_NAME), 4096) else { return false };
-    v.get("v").and_then(Value::as_u64) == Some(1) && v.get("enabled").and_then(Value::as_bool) == Some(true)
+    let Ok(p) = crate::private_io::read_json::<StatuslinePreference>(&data_dir.join(SETTING_FILE_NAME), 4096) else { return false };
+    p.v == 1 && p.enabled
 }
 
 fn entry(limit: &SnapshotLimit, runout: Option<&UsageRunout>) -> Value {

@@ -64,3 +64,28 @@ fn the_write_comparison_leaves_out_the_changing_observation_clock() {
     assert!(compare["claude"]["five_hour"].get("observed_at").is_none());
     assert_eq!(compare["claude"]["five_hour"]["runout_at"], 1_791_810_000_000u64);
 }
+
+fn scratch_dir(name: &str) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-output").join(format!("{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn a_damaged_statusline_switch_means_off_to_the_collector() {
+    let dir = scratch_dir("usage-runout-switch");
+    let path = dir.join("statusline-setting.json");
+    std::fs::write(&path, br#"{"v":1,"enabled":true}"#).unwrap();
+    assert!(usage_runout::enabled(&dir), "the exact written shape is on");
+    for damaged in [
+        r#"{"v":1,"enabled":true,"other":0}"#,
+        r#"{"v":1,"enabled":false,"enabled":true}"#,
+        "{",
+    ] {
+        std::fs::write(&path, damaged).unwrap();
+        assert!(!usage_runout::enabled(&dir), "damaged switch was on: {damaged}");
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert!(!usage_runout::enabled(&dir), "a missing switch is off");
+}

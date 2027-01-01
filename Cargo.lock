@@ -91,6 +91,7 @@ dependencies = [
  "busyholm-installer",
  "busyholm-sidecar",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
 ]

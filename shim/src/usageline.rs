@@ -5,6 +5,7 @@
 //! Every problem is silent: the person's own status line must never be delayed or broken.
 
 use crate::runtime;
+use serde::Deserialize;
 use serde_json::{value::RawValue, Value};
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,6 +13,13 @@ use std::path::Path;
 pub const SETTING_FILE: &str = "statusline-setting.json";
 pub const RUNOUT_FILE: &str = "usage-runout.json";
 const MAX_SMALL_FILE: u64 = 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatuslinePreference {
+    v: u8,
+    enabled: bool,
+}
 const FRESH_MS: u64 = 5 * 60_000;
 const FUTURE_TOLERANCE_MS: u64 = 30_000;
 
@@ -60,8 +68,9 @@ fn current_readings(input: &[u8]) -> (Option<Reading>, Option<Reading>) {
 fn setting_enabled(runtime_path: &Path) -> bool {
     let Some(dir) = runtime_path.parent() else { return false };
     let Some(bytes) = runtime::read_trusted(&dir.join(SETTING_FILE), MAX_SMALL_FILE) else { return false };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else { return false };
-    v.get("v").and_then(Value::as_u64) == Some(1) && v.get("enabled").and_then(Value::as_bool) == Some(true)
+    // Exactly the closed shape Settings accepts: an extra or repeated key is damage and means off.
+    let Ok(p) = serde_json::from_slice::<StatuslinePreference>(&bytes) else { return false };
+    p.v == 1 && p.enabled
 }
 
 fn fresh_enough(t: u64, now: u64) -> bool {

@@ -212,3 +212,34 @@ fn the_first_startup_snapshot_is_saved_before_it_is_announced() {
     }
     assert!(announced.iter().all(|&(waiting,saved)| waiting as usize==saved),"{announced:?}");
 }
+
+#[test]
+fn a_registry_wait_from_before_the_boot_does_not_count() {
+    let mut results=vec![];
+    for (index,now) in ["Tue Oct 13 12:01:41 2026","Tue Oct 13 12:01:40 2026"].into_iter().enumerate() {
+        let r=Run::new();
+        r.registry(json!({"status":"waiting","waitingFor":"permission prompt","procStart":"Mon Oct 12 12:01:40 2026"}));
+        r.clock.advance(86_410_000);
+        let data=r.scratch.path().join(format!("service-boot-{index}"));
+        collector::private_io::private_dir(&data).unwrap();
+        collector::private_io::atomic_json(&data.join("coverage.json"),&r.collector.coverage_record()).unwrap();
+        let ctx=AdapterContext {clock:r.clock.clone(),identities:r.ctx.identities.clone()};
+        let mut router=AdapterRouter::new(ctx);
+        let mut adapter=ClaudeAdapter::new(ClaudeConfig{root:r.scratch.path().into()},Fsx::real());
+        adapter.core_mut().set_processes(vec![ProcInfo{pid:41001,start:now.into(),exe:"/usr/local/bin/node".into()}]);
+        router.register(Box::new(adapter)).unwrap();
+        let router=Arc::new(router);
+        let mut cfg=ServiceConfig::new(data);
+        cfg.router=Some(router.clone());
+        cfg.booted_at=Some(NOW+86_000_000);
+        let bus=EventBus::bounded(32);
+        bus.sender().shutdown().unwrap();
+        let mut waiting=0;
+        run_service(cfg,bus,r.clock.clone(),router,|out| {
+            if let CollectorOutput::Snapshot(s)=out {waiting=waiting.max(s.attention.needs_you);}
+            Ok(())
+        }).unwrap();
+        results.push(waiting);
+    }
+    assert_eq!(results,vec![0,0]);
+}

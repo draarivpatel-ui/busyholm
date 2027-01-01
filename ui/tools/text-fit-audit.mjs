@@ -177,6 +177,7 @@ try {
       for (const section of settingsSections) {
         await sp.click(`[data-section="${section}"]`);
         await sp.waitForTimeout(170);
+        if (width === 320) await measurePage(sp, 'settings', width, 'nav-' + section, records);
         const name = `r3-settings-${width}-${section}`;
         await shot(sp, name);
         shots.push(name);
@@ -216,7 +217,7 @@ try {
 
   const longConnect = structuredClone(CONNECT);
   const longBase = 'C:\\Users\\Aariv Patel\\AppData\\Roaming\\Busyholm\\agent-configuration\\';
-  const longNames = ['claude-code-hooks-with-a-very-long-settings-file-name.json', 'claude-code-statusline-with-a-very-long-settings-file-name.json', 'codex-hooks-with-a-very-long-settings-file-name.json', 'opencode-plugin-with-a-very-long-settings-file-name.json'];
+  const longNames = ['claudecodehookswithaveryverylongunbrokenfilename.json', 'claudecodestatuslinewithaveryverylongunbrokenfilename.json', 'codexhookswithaveryverylongunbrokenfilename.json', 'opencodepluginwithaveryverylongunbrokenfilename.json'];
   longConnect.parts.forEach((part, i) => { part.path = longBase + longNames[i % longNames.length]; });
   const lp = await h.page({ settings: DEFAULT_SETTINGS, connect: longConnect, onboarded: false, surface: 'settings' }, { viewport: { width: 320, height: 640 }, locale: 'en-US' });
   await lp.goto(h.base + 'onboarding.html');

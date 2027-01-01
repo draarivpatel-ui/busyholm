@@ -166,6 +166,7 @@ test('narrow settings menus and sidebar labels remain readable', async () => {
     const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
     await p.goto(h.base + 'settings.html?noredirect=1');
     await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    await p.click('[data-section="notifications"]');
     const m = await p.evaluate(measureSelectsAndSidebar);
     assert.deepEqual(m.selects.filter((x) => !x.fits), [], 'selected menu text does not fit at ' + width + ' px');
     assert.deepEqual(m.sidebar.filter((x) => !x.fits), [], 'sidebar label does not fit at ' + width + ' px');

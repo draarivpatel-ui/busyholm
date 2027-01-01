@@ -161,13 +161,13 @@ pub fn run_service(
         }
         if !events.is_empty() {rebuild_outputs=core.rebuild(events).unwrap_or_default();}
     }
+    rebuild_outputs.extend(core.tick());
     // What is on disk; `None` when it could not be saved. As in the live loop, saving comes before announcing.
     let first=core.pending_alerts();first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
     let mut pending=save(&pending_path,&first,&mut failing).then_some(first.alerts);
     let first=core.coverage_record();
     let mut coverage=save(&coverage_path,&first,&mut failing).then_some(first);
     for o in rebuild_outputs{output(o)?;}
-    for o in core.tick(){output(o)?;}
     // The loaded ledger goes out at once, so a window does not wait for the first flush.
     output(CollectorOutput::Ledger(core.ledger().clone()))?;
     let sender=bus.sender();

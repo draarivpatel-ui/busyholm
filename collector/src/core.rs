@@ -809,7 +809,11 @@ impl Collector {
                 let last=latest.entry(e.instance.clone()).or_insert(0);
                 at=if at>wall {*last}else{at.max(*last)};*last=at;
             }
-            ((at,rank(&e)),e)
+            // The file's request is true now, so it comes after everything the transcripts tell, however
+            // late their lines are stamped: a parallel tool that finished before the start is no answer to
+            // it. Its own et stays, for the boot filter and the alert time.
+            let request=e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer);
+            ((if request {u64::MAX} else {at},rank(&e)),e)
         }).collect();
         ordered.sort_by_key(|(key,_)|*key);
         let mut started=BTreeSet::new();let mut unsure=BTreeSet::new();

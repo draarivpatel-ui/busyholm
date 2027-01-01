@@ -578,7 +578,8 @@ impl Collector {
         // A hook of the next turn can be there before that line is read. It is newer, so the line must not undo it.
         let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn&&i.authority_turn==e.turn_id
             &&(i.view.state!=S::NeedsYou||i.asked_turn==e.turn_id);
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped {
+        let codex_log_end=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnEnd&&same_turn;
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped&&!codex_log_end {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {

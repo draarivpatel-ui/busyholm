@@ -1,7 +1,7 @@
 //! The alert of an agent that is gone goes too: Codex killed while it waits, and an agent that ended while Busyholm
 //! was not running. Synthetic files and a fake process source only.
 use std::{path::PathBuf, sync::{Arc, Mutex}};
-use collector::{Adapter, AdapterContext, AdapterError, Collector, FakeClock, IdentityHasher};
+use collector::{Adapter, AdapterContext, AdapterError, Collector, FakeClock, IdentityHasher, contracts::snapshot::AgentState};
 use collector_claude::ClaudeConfig;
 use collector_codex::CodexAdapter;
 use collector_wp06::{sha256_hex, OpenCodeAdapter, ProcInfo, ProcessSource};
@@ -232,6 +232,37 @@ fn a_stale_codex_stop_does_not_make_the_real_answer_stale() {
     assert_eq!(w.wait(2), 1);
     w.hook("PostToolUse", json!({"turn_id": "new", "tool_use_id": "live", "tool_name": "request_user_input"}));
     assert_eq!(w.wait(7), 0, "the answer to the current request counts");
+}
+
+fn record_rollout(w:&mut World<CodexAdapter>, stream:&mut collector_codex::RolloutStream, item:serde_json::Value)->usize {
+    let events=w.adapter.decode_record(stream,item.to_string().as_bytes(),&w.ctx).unwrap();
+    let count=events.len();
+    for event in events {w.core.ingest(event).unwrap();}
+    count
+}
+
+#[test]
+fn a_resumed_codex_chat_still_finishes_when_its_stop_came_first() {
+    let mut w=World::new(vec![],|_|CodexAdapter::new());
+    let mut stream=collector_codex::RolloutStream::default();
+    let meta=json!({"type":"session_meta","timestamp":NOW,"payload":{"id":"session","timestamp":NOW,"source":"cli"}});
+    assert_eq!(record_rollout(&mut w,&mut stream,meta),1);
+    for ty in ["task_started","task_complete"] {
+        let line=json!({"type":"event_msg","timestamp":NOW,"payload":{"type":ty,"turn_id":"old"}});
+        assert_eq!(record_rollout(&mut w,&mut stream,line),1);
+    }
+    w.wait(6);
+    assert_eq!(w.core.snapshot().agents[0].state,AgentState::YourTurn);
+    w.hook("SessionStart",json!({"source":"resume"}));
+    w.hook("Stop",json!({"turn_id":"next"}));
+    w.hook("UserPromptSubmit",json!({"turn_id":"next"}));
+    w.wait(1);
+    for ty in ["task_started","task_complete"] {
+        let line=json!({"type":"event_msg","timestamp":NOW+6000,"payload":{"type":ty,"turn_id":"next"}});
+        assert_eq!(record_rollout(&mut w,&mut stream,line),1);
+    }
+    w.wait(119);
+    assert_eq!(w.core.snapshot().agents[0].state,AgentState::YourTurn);
 }
 
 #[test]

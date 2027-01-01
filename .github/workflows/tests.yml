@@ -83,8 +83,7 @@ jobs:
         run: |
           changed="$(git status --porcelain)"
           if [ -n "$changed" ]; then
-            printf '%s
-' "fixture generation changed the clean tree:" "$changed"
+            printf "%s\n" "fixture generation changed the clean tree:" "$changed"
             git diff --stat
             git diff -- fixtures/contracts/ledger.v1 | sed -n '1,160p'
             exit 1

@@ -698,10 +698,8 @@ impl Collector {
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
                     // Claude's reminder names every request a permission and carries no call id. When an
                     // alert is already open it can be the copy of that request, so it must not replace what
-                    // was saved. That holds only where the wait was already told: one the registry merely
-                    // hints at was never announced, so its first reminder is the news itself and goes through
-                    // as new below.
-                    let weak_copy=e.request_id.is_none()&&i.view.state==S::NeedsYou&&(i.restored||i.view.confidence==Confidence::Exact)
+                    // was saved. A request with no open alert still goes through as new below.
+                    let weak_copy=e.request_id.is_none()&&i.view.state==S::NeedsYou
                         &&matches!(e.detail.as_ref().and_then(|d|d.notification),Some(Notification::PermissionPrompt|Notification::ElicitationDialog|Notification::ElicitationUrlDialog|Notification::AgentNeedsInput));
                     let same=same||weak_copy;
                     if !same {

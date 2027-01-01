@@ -413,7 +413,7 @@ impl ClaudeCore {
                 && (start.is_empty() || p.start.is_empty() || same_process_start(start, &p.start))),
             None => true,
         };
-        let mut reg = {
+        let reg = {
             let dir = self.dir.clone();
             let host_of = |i: &InstanceId| dir.host.get(i).copied();
             let account_of = |i: &InstanceId| dir.account.get(i).cloned();
@@ -428,12 +428,6 @@ impl ClaudeCore {
         }
         for inst in reg.left_busy {
             self.left_busy.entry(inst).or_insert((now_ms, mono_ms));
-        }
-        // What the registry says about a wait is live knowledge only. At a rebuild it is not admitted:
-        // a request that was already open when Busyholm started is told by its reminder, as in 0.1.12,
-        // and a cancelled one must not stay behind as a silent stale wait.
-        if rebuild {
-            reg.events.retain(|e| !matches!(e.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer));
         }
         self.admit_all(reg.events, &mut out, mono_ms);
 

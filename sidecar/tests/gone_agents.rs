@@ -242,6 +242,25 @@ fn record_rollout(w:&mut World<CodexAdapter>, stream:&mut collector_codex::Rollo
 }
 
 #[test]
+fn an_ended_codex_chat_still_finishes_when_its_stop_came_first() {
+    let mut w=World::new(vec![],|_|CodexAdapter::new());
+    w.hook("UserPromptSubmit",json!({"turn_id":"old"}));
+    w.clock.advance(10_000);
+    w.hook("Stop",json!({"turn_id":"old"}));
+    w.hook("SessionEnd",json!({"reason":"exit"}));
+    w.wait(7);
+    assert!(w.core.snapshot().agents.is_empty(),"the ended chat is gone");
+    // The resumed chat sends its stop before everything else, five milliseconds ahead of the rest.
+    w.hook("Stop",json!({"turn_id":"next"}));
+    w.hook("SessionStart",json!({"source":"resume"}));
+    w.hook("UserPromptSubmit",json!({"turn_id":"next"}));
+    w.wait(1);
+    assert_eq!(w.core.snapshot().agents[0].state,AgentState::YourTurn,"the stop of the resumed turn counts, its late prompt does not reopen it");
+    w.wait(119);
+    assert_eq!(w.core.snapshot().agents[0].state,AgentState::YourTurn);
+}
+
+#[test]
 fn a_resumed_codex_chat_still_finishes_when_its_stop_came_first() {
     let mut w=World::new(vec![],|_|CodexAdapter::new());
     let mut stream=collector_codex::RolloutStream::default();

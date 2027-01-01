@@ -141,6 +141,34 @@ fn the_late_transcripts_of_many_short_helpers_leave_an_open_request_alone() {
     assert_eq!(run.tool("PostToolUse", "Bash", "asks"), AgentState::Working);
 }
 
+/// After a restart the reminder of a question that is still open is its copy: it must not be
+/// announced again and it must not replace the saved reason or the saved request.
+#[test]
+fn the_reminder_of_a_restored_question_is_its_copy() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "AskUserQuestion", "tool-a");
+    run.asks("AskUserQuestion");
+    assert_eq!(run.collector.snapshot().agents[0].reason, Some(NeedsYouReason::Question));
+    let saved = run.collector.pending_alerts();
+    // The restart: a fresh collector and a fresh adapter, only the saved alert carried over.
+    let mut collector = Collector::new(run.clock.clone(), 17);
+    collector.restore_pending(saved).unwrap();
+    let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: run.scratch.path().into() }, Fsx::real());
+    run.clock.advance(6_000);
+    let body = json!({"session_id":"synthetic-session","hook_event_name":"Notification","notification_type":"permission_prompt"});
+    let events = adapter.map_hook(body.to_string().as_bytes(), &run.ctx).unwrap();
+    let mut announcements = 0;
+    for e in events {
+        for out in collector.ingest(e).unwrap() {
+            if let CollectorOutput::Moment(m) = out {
+                if serde_json::to_value(&m).unwrap()["kind"] == "needs_you" { announcements += 1; }
+            }
+        }
+    }
+    assert_eq!(announcements, 0, "the reminder is the copy of the restored wait");
+    assert_eq!(collector.snapshot().agents[0].reason, Some(NeedsYouReason::Question));
+}
+
 /// Claude Code 2.1.358 tells three times of one question: the tool, a permission request in the same moment and a
 /// permission notification six seconds later.
 #[test]

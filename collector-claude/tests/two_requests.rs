@@ -5,10 +5,11 @@ use common::*;
 
 use std::sync::Arc;
 
-use busyholm_contracts::{common::NeedsYouReason, snapshot::AgentState};
-use collector::{Adapter, AdapterContext, Clock, Collector, CollectorOutput, FakeClock, IdentityHasher};
+use busyholm_contracts::{common::{Confidence, NeedsYouReason}, snapshot::AgentState};
+use collector::{Adapter, AdapterContext, AdapterRouter, Clock, Collector, CollectorOutput, EventBus, FakeClock, IdentityHasher, ServiceConfig, run_service};
 use collector_claude::{ClaudeAdapter, ClaudeConfig};
 use collector_claude::fsx::Fsx;
+use collector_claude::process::ProcInfo;
 use serde_json::{json, Value};
 
 struct Run {
@@ -139,6 +140,66 @@ fn the_late_transcripts_of_many_short_helpers_leave_an_open_request_alone() {
     run.poll();
     assert_eq!(run.tool("PostToolUse", "Read", "parallel"), AgentState::NeedsYou, "only the parallel tool ended");
     assert_eq!(run.tool("PostToolUse", "Bash", "asks"), AgentState::Working);
+}
+
+/// The first output at a start is saved before it is announced: when the callback breaks the
+/// pipe after the first snapshot, what the disk holds and what was announced are the same.
+#[test]
+fn the_first_startup_snapshot_is_saved_before_it_is_announced() {
+    let run = Run::new();
+    let entry = json!({"pid":41001,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"a","kind":"interactive","entrypoint":"cli","status":"waiting","waitingFor":"permission","statusUpdatedAt":run.clock.now_ms()});
+    std::fs::write(run.scratch.path().join("sessions/41001.json"), entry.to_string()).unwrap();
+    let data = run.scratch.path().join("service");
+    collector::private_io::private_dir(&data).unwrap();
+    collector::private_io::atomic_json(&data.join("coverage.json"), &run.collector.coverage_record()).unwrap();
+    collector::private_io::atomic_json(&data.join("pending-alerts.json"), &run.collector.pending_alerts()).unwrap();
+    let mut announced = vec![];
+    for _ in 0..2 {
+        run.clock.advance(500);
+        let ctx = AdapterContext { clock: run.clock.clone(), identities: run.ctx.identities.clone() };
+        let mut router = AdapterRouter::new(ctx);
+        let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: run.scratch.path().into() }, Fsx::real());
+        adapter.core_mut().set_processes(vec![ProcInfo { pid: 41001, start: "a".into(), exe: "/usr/local/bin/claude".into() }]);
+        router.register(Box::new(adapter)).unwrap();
+        let router = Arc::new(router);
+        let mut cfg = ServiceConfig::new(data.clone());
+        cfg.router = Some(router.clone());
+        let result = run_service(cfg, EventBus::bounded(32), run.clock.clone(), router, |out| {
+            if let CollectorOutput::Snapshot(s) = out {
+                let disk: Value = serde_json::from_slice(&std::fs::read(data.join("pending-alerts.json"))?).unwrap();
+                announced.push((s.attention.needs_you, disk["alerts"].as_array().unwrap().len()));
+                return Err(std::io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    }
+    assert!(announced.iter().all(|&(waiting, saved)| waiting as usize == saved), "{announced:?}");
+    assert!(announced.iter().any(|&(waiting, _)| waiting > 0), "the file wait is announced, else the test proves nothing: {announced:?}");
+}
+
+/// A wait found in the session file at the start is shown without a sound, as in 0.1.12.
+/// Its reminder is the first exact news of it, and exact is what rings.
+#[test]
+fn the_reminder_of_a_startup_file_wait_makes_it_exact() {
+    let mut run = Run::new();
+    let entry = json!({"pid":41001,"sessionId":"synthetic-session","startedAt":NOW,"procStart":"a","kind":"interactive","entrypoint":"cli","status":"waiting","waitingFor":"permission","statusUpdatedAt":run.clock.now_ms()});
+    std::fs::write(run.scratch.path().join("sessions/41001.json"), entry.to_string()).unwrap();
+    // The start: a fresh adapter and collector, the living process seen.
+    let mut adapter = ClaudeAdapter::new(ClaudeConfig { root: run.scratch.path().into() }, Fsx::real());
+    adapter.core_mut().set_processes(vec![ProcInfo { pid: 41001, start: "a".into(), exe: "/usr/local/bin/claude".into() }]);
+    let mut collector = Collector::new(run.clock.clone(), 17);
+    collector.rebuild(adapter.rebuild(&run.ctx).unwrap()).unwrap();
+    assert_eq!(collector.snapshot().agents[0].state, AgentState::NeedsYou);
+    assert_eq!(collector.snapshot().agents[0].confidence, Confidence::Inferred, "shown without a sound at the start");
+    // The reminder comes, as it does about six seconds after the request.
+    run.clock.advance(6_000);
+    let body = json!({"session_id":"synthetic-session","hook_event_name":"Notification","notification_type":"permission_prompt"});
+    for e in adapter.map_hook(body.to_string().as_bytes(), &run.ctx).unwrap() {
+        collector.ingest(e).unwrap();
+    }
+    assert_eq!(collector.snapshot().agents[0].confidence, Confidence::Exact, "the reminder makes the wait exact");
+    assert_eq!(collector.snapshot().agents[0].state, AgentState::NeedsYou);
 }
 
 /// After a restart the reminder of a question that is still open is its copy: it must not be

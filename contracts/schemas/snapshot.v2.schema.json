@@ -322,7 +322,7 @@
         },
         "limited_until": {
           "$ref": "#/$defs/ms",
-          "description": "Optional, and only when state is limited: the expected reset. The state does not clear on the clock alone, only on a fresh good signal."
+          "description": "Optional, and only when state is limited: the expected reset. The state does not clear on the clock alone, only on a fresh good signal; an OpenCode limit is the exception and turns unknown after three minutes of silence."
         },
         "project_label": {
           "type": "string",

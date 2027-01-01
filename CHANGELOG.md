@@ -7,7 +7,7 @@
 - Claude Code questions are labelled as questions and counted once. A question that was already on screen when you connected Claude or started Busyholm can still be called a permission.
 - OpenCode 2 workspaces that share a folder keep their running turns separate.
 - Codex: a turn now shows as finished even when its stop arrives before its start. A late stop of an earlier turn no longer makes Busyholm ignore your answer.
-- After an update of the OpenCode plugin, an OpenCode question can stay until no OpenCode runs. A question that was waiting when Busyholm restarted can stay even after that, until you use that chat again or restart the computer.
+- After an update of the OpenCode plugin, an OpenCode question can stay until no OpenCode runs. A question that was waiting when Busyholm restarted can stay even after every OpenCode is closed, until you use that chat again or, on a Mac, restart the computer.
 
 Reconnect OpenCode in Settings, then restart OpenCode 1.
 

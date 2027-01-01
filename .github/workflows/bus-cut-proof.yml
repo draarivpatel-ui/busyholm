@@ -53,6 +53,11 @@ jobs:
         run: cd ui && node --test --test-concurrency=1 test/browser/layout-fit.test.mjs
         env:
           BH_BROWSER: ${{ matrix.browser }}
+      - name: Run the existing UI browser tests
+        if: matrix.browser == 'chromium'
+        run: cd ui && npm run test:browser
+        env:
+          BH_BROWSER: chromium
       - name: Keep the evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

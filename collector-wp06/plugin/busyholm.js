@@ -705,6 +705,7 @@ function startRuntime(options, onRecovery, previous) {
         // A question is no work, and a turn heard of a moment ago needs no second word.
         if (!runtime || waiting.has(sid) || now - heard < aliveMs / 2) continue;
         // A turn that waits for a usage limit does not work. Saying so again also tells a Busyholm that came back.
+        // This repeat goes through post, so noteTurn renews the turn and the two-hour border does not end a real limit wait.
         if (turn.limited) { post(wire("session.limited", { sid, psid: turn.psid })); continue; }
         const body = { ...wire("tokens", { sid, psid: turn.psid }), tok: 0 };
         if (!sendVolume(body)) {
@@ -944,7 +945,9 @@ async function setup(ctx) {
   const registrations = [];
   const unwatchEnd = watchEnd();
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const locationKey = digest(`${str(ctx?.location?.directory) ?? ""}\0${str(ctx?.location?.workspaceID) ?? ""}`);
+  const directoryKey = str(ctx?.location?.directory) ?? "";
+  const workspaceKey = str(ctx?.location?.workspaceID);
+  const locationKey = digest(workspaceKey ? `${directoryKey}\0${workspaceKey}` : directoryKey);
   // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {

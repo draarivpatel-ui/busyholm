@@ -1795,6 +1795,34 @@ test("round2 a reload hands over which quiet turn is running", async () => {
   await second?.();
 });
 
+test("a running turn survives a reconnect from the key of 0.1.12", async () => {
+  const { posts, options } = recorder();
+  const directory = "/invented/reconnect-from-0112";
+  const handoffs = globalThis.__busyholmLanesV1 ??= new Map();
+  const key = sha(directory);
+  const sid = sha("running-from-0112");
+  const now = Number(process.hrtime.bigint() / 1000000n);
+  handoffs.set(key, {
+    state: {
+      parents: new Map(), sessions: new Map(), deletedSessions: new Map(),
+      waits: new Map(), closing: new Map(), closedRequests: new Map(), requestEvents: 0,
+      lanes: new Map(), running: new Map([[sid, { psid: undefined, at: now, aliveAt: 0 }]]),
+      temporary: 0, deletions: 0,
+    },
+  });
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(emptyScanCtx({ ...options, aliveMs: 60 }, {
+    location: { directory },
+    event: { subscribe: () => stream.iterable },
+  }));
+  try {
+    await waitForBody(posts, "the quiet turn of the old plugin", (body) => body.type === "tokens" && body.sid === sid);
+  } finally {
+    await cleanup?.();
+    handoffs.delete(key);
+  }
+});
+
 test("a second workspace with the same folder does not take over the running turns of the first", async () => {
   const { posts, options } = recorder();
   const place = (workspaceID, stream) => fixedScanCtx({ ...options, aliveMs: 60 }, stream, { location: { directory: "/invented/twice", workspaceID } });

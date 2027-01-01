@@ -104,3 +104,38 @@ fn a_usage_limit_of_opencode_shows_until_the_model_answers_or_the_turn_is_over()
         }
     }
 }
+
+/// A retry that waits for a limit must not close a permission or question that is still open.
+#[test]
+fn an_opencode_limit_hit_does_not_replace_an_open_wait() {
+    for ask in ["needs_permission", "needs_answer"] {
+        let clock = Arc::new(FakeClock::new(NOW));
+        let mut c = Collector::new(clock.clone(), 7);
+        c.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+        clock.advance(1000);
+        c.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+        clock.advance(1000);
+        c.ingest(event(ask, 1, Some(77), clock.now_ms())).unwrap();
+        assert_eq!(c.snapshot().attention.needs_you, 1);
+        clock.advance(1000);
+        c.ingest(event("limit_hit", 1, None, clock.now_ms())).unwrap();
+        let snap = c.snapshot();
+        snap.validate().unwrap();
+        assert_eq!(snap.agents[0].state, AgentState::NeedsYou, "{ask} must stay visible");
+        assert_eq!(snap.attention.needs_you, 1, "{ask} must still count as open");
+        clock.advance(1000);
+        c.ingest(event("answered", 1, Some(77), clock.now_ms())).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::Working);
+
+        let rebuilt_clock = Arc::new(FakeClock::new(NOW + 2000));
+        let mut rebuilt = Collector::new(rebuilt_clock, 7);
+        rebuilt.rebuild(vec![
+            event("turn_start", 1, None, NOW),
+            event(ask, 1, Some(77), NOW + 1000),
+            event("limit_hit", 1, None, NOW + 2000),
+        ]).unwrap();
+        let snap = rebuilt.snapshot();
+        snap.validate().unwrap();
+        assert_eq!(snap.agents[0].state, AgentState::NeedsYou, "a rebuild must keep the open {ask}");
+    }
+}

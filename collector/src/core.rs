@@ -735,6 +735,7 @@ impl Collector {
                 if i.view.state!=S::Error {moments.push(notice(M::Error,wall,Some(i)));if main{self.ledger.count(e.agent,wall,Counter::Errors);}}
                 i.error_pending=true;i.turn_started=None;i.codex_open=false;i.registry_busy=false;i.state(S::Error,wall,mono,e.confidence);
             }
+            E::LimitHit if e.agent==Tool::Opencode&&i.view.state==S::NeedsYou=> {self.rejected+=1;}
             E::LimitHit=> {
                 if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
                 i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.codex_open=false;i.registry_busy=false;
@@ -822,6 +823,7 @@ impl Collector {
                     &&(e.kind==E::ToolEnd||(e.kind==E::Answered&&e.request_id.is_some()));
                 if at<=i.alert_at||other_request {continue;}
             }
+            if e.agent==Tool::Opencode&&e.kind==E::LimitHit&&i.view.state==S::NeedsYou {continue;}
             // A limit holds until its reset, however old its line is. A prompt before then does not end it (r1 M1).
             let holds=|limit:Option<&EventLimit>|limit.and_then(|l|l.resets_at).is_some_and(|reset|reset>wall);
             let limited=e.kind==E::LimitHit&&holds(e.limit.as_ref())||e.kind==E::TurnStart&&i.view.state==S::Limited&&holds(i.limit.as_ref());

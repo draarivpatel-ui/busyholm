@@ -535,7 +535,8 @@ impl Collector {
         // No hook says that an alert was answered (one comes when the allowed command ends) or that its turn was
         // stopped. The registry says it once, so an answer that is newer than the alert counts right away.
         let closes_alert=i.view.state==S::NeedsYou&&e.source==EventSource::Registry
-            &&matches!(e.kind,E::Answered|E::TurnInterrupted)&&e.et.is_some_and(|at|at>i.alert_at);
+            &&e.et.is_some_and(|at|at>i.alert_at)
+            &&(matches!(e.kind,E::Answered|E::TurnInterrupted)||e.kind==E::TurnStart&&i.registry_wait);
         // A limit from before this resident came: an old session that goes on while the limit still holds. It was announced
         // then, or the person saw it in the terminal, so it is shown and neither rings nor counts. Once a turn began, the
         // answer to that tells.

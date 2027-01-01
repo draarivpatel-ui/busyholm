@@ -4,7 +4,7 @@
 
 - The Details window wraps long project names and status lines instead of cutting them off.
 - A narrow Settings window stacks menus, sliders, fields and buttons under their text, so they no longer run off the side.
-- First run fits a narrow window, including the buttons at the bottom and the three strip sizes.
+- First run fits a narrow window, including the buttons at the bottom and the three strip sizes. Very long file paths wrap instead of running off their cards.
 
 ## 0.1.13
 

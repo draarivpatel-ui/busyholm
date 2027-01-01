@@ -94,6 +94,56 @@ fn one_opencode_left_keeps_every_session() {
     assert_eq!(w.core.snapshot().agents.len(), 2);
 }
 
+/// Two OpenCodes, each with an open permission.
+fn two_opencodes() -> World<sidecar::OpenCodeWithProcesses> {
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    for (session, pid) in [("seven", 7), ("eight", 8)] {
+        w.opencode_wire("session.busy", session, json!({"pid": pid}));
+        w.opencode_wire("permission.asked", session, json!({"pid": pid, "rid": sha256_hex(session)}));
+    }
+    w
+}
+
+#[test]
+fn a_stopped_opencode_takes_only_its_own_alert_with_it() {
+    let mut w = two_opencodes();
+    assert_eq!(w.wait(10), 2);
+    *w.procs.0.lock().unwrap() = Err(AdapterError::Io);
+    assert_eq!(w.wait(10), 2, "a scan that failed proves nothing");
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(11), 1, "the one that is gone asks nothing any more");
+    assert_eq!(w.wait(30), 1, "the other still waits");
+}
+
+#[test]
+fn a_session_open_in_two_opencodes_stays_while_one_of_them_runs() {
+    let mut w = two_opencodes();
+    w.opencode_wire("tokens", "seven", json!({"pid": 8, "tok": 1}));
+    assert_eq!(w.wait(10), 2);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(30), 2);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 9)]);
+    assert_eq!(w.wait(11), 0);
+}
+
+#[test]
+fn an_opencode_never_seen_under_its_number_keeps_its_alert() {
+    let mut w = two_opencodes();
+    *w.procs.0.lock().unwrap() = Ok(vec![process("node", 7), process("opencode", 8)]);
+    assert_eq!(w.wait(30), 2);
+}
+
+#[test]
+fn an_opencode_that_stops_a_moment_after_its_question_was_seen_in_time() {
+    let mut w = two_opencodes();
+    assert_eq!(w.wait(2), 2);
+    w.procs.0.lock().unwrap().as_mut().unwrap().push(process("opencode", 9));
+    w.opencode_wire("permission.asked", "nine", json!({"pid": 9, "rid": sha256_hex("nine")}));
+    assert_eq!(w.wait(1), 3);
+    w.procs.0.lock().unwrap().as_mut().unwrap().pop();
+    assert_eq!(w.wait(11), 2);
+}
+
 #[test]
 fn an_opencode_seen_long_ago_does_not_end_a_later_session_under_an_unknown_name() {
     let mut w = World::new(vec![process("opencode", 7)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));

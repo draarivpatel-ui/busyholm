@@ -39,9 +39,9 @@ The fixtures in `fixtures/wp06/opencode/plugin-v2/` are sanitized OpenCode 2.6.7
 
 `POST http://127.0.0.1:<port>/e/<secret>`, headers `Content-Type: application/json`, `X-Busyholm-Token`, `X-Busyholm-Agent: opencode`. Body, at most 4 KiB, closed key set:
 
-`v` (1), `agent` ("opencode"), `type`, `sid`, `psid?`, `rid?`, `activity?`, `error?`, `tok?`, `et`
+`v` (1), `agent` ("opencode"), `type`, `sid`, `psid?`, `rid?`, `activity?`, `error?`, `tok?`, `et`, `pid`
 
-`type` is one of `session.created`, `session.deleted`, `session.busy`, `session.idle`, `session.error`, `permission.asked`, `permission.replied`, `question.asked`, `question.replied`, `tool.after`, `tokens`. `sid`, `psid`, `rid` are SHA-256 hex of the session, parent session and request ids: the raw ids never leave OpenCode. `activity` and `error` are classes derived from a tool or error NAME. `tok` is a count. `et` is the machine clock in ms. The mapper refuses any other key, a raw id, a body over 4 KiB, or a key that does not belong to the type.
+`type` is one of `session.created`, `session.deleted`, `session.busy`, `session.idle`, `session.error`, `permission.asked`, `permission.replied`, `question.asked`, `question.replied`, `tool.after`, `tokens`. `sid`, `psid`, `rid` are SHA-256 hex of the session, parent session and request ids: the raw ids never leave OpenCode. `activity` and `error` are classes derived from a tool or error NAME. `tok` is a count. `et` is the machine clock in ms. `pid` is the process id of the OpenCode that speaks: when that process is gone its sessions are over, also while another OpenCode runs on. Without it (an older plugin) a session ends only when no OpenCode is left. The mapper refuses any other key, a raw id, a body over 4 KiB, or a key that does not belong to the type.
 
 What the plugin never reads into the posted object: prompts, replies, tool arguments or output, file paths, titles, commands, error messages, the project directory, permission patterns. Subagent sessions carry `psid` when their parent is known. Nothing is written to disk. Session and request IDs are kept as one-way fingerprints in memory only. They disappear when the process ends.
 

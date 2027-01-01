@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
 const mod = await import("../busyholm.js");
 
-const ALLOWED_KEYS = new Set(["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et"]);
+const ALLOWED_KEYS = new Set(["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et", "pid"]);
 const TYPES = new Set([
   "session.created", "session.deleted", "session.busy", "session.idle", "session.error",
   "permission.asked", "permission.replied", "question.asked", "question.replied", "tool.after", "tokens",
@@ -902,6 +902,7 @@ test("every posted body has only allowlisted keys with closed, well-typed values
     }
     assert.equal(p.body.v, 1);
     assert.equal(p.body.agent, "opencode");
+    assert.equal(p.body.pid, process.pid, "every body names the OpenCode process that speaks");
     assert.ok(TYPES.has(p.body.type), p.body.type);
     if ("activity" in p.body) assert.ok(ACTIVITIES.has(p.body.activity));
     if ("error" in p.body) assert.ok(ERRORS.has(p.body.error));

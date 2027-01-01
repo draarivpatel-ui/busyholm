@@ -13,6 +13,7 @@
 //   error     class derived from the error NAME only: aborted | auth | server_error | ...
 //   tok       a token count (integer)
 //   et        this machine's clock in ms
+//   pid       the number of this OpenCode process, so its questions go when it is gone
 //
 // Prompts, replies, tool arguments and output, file paths, titles, commands, error
 // messages and the project directory are never read into the posted object.
@@ -128,6 +129,7 @@ function wire(type, fields) {
   if (fields.error) body.error = fields.error;
   if (fields.tok) body.tok = fields.tok;
   body.et = Date.now();
+  body.pid = process.pid;
   return body;
 }
 

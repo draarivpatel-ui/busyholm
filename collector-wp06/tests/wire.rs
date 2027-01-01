@@ -119,6 +119,8 @@ fn strict_allowlist_unknown_keys_raw_ids_and_bad_shapes_are_refused() {
         ("activity on wrong type", { let mut v = base("session.idle"); v["activity"] = json!("shell"); v }),
         ("activity not an enum", { let mut v = base("tool.after"); v["activity"] = json!("BHCANARY_tool"); v }),
         ("et in seconds", { let mut v = base("session.idle"); v["et"] = json!(1_791_806_400u64); v }),
+        ("pid zero", { let mut v = base("session.idle"); v["pid"] = json!(0); v }),
+        ("pid text", { let mut v = base("session.idle"); v["pid"] = json!("7"); v }),
         ("et float", { let mut v = base("session.idle"); v["et"] = json!(1791806400000.5); v }),
         ("tok negative", { let mut v = base("tokens"); v["tok"] = json!(-1); v }),
         ("rid on a session event", { let mut v = base("session.idle"); v["rid"] = json!(sid(2)); v }),

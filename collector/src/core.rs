@@ -698,6 +698,12 @@ impl Collector {
                     if e.agent==Tool::Codex&&i.view.turn_id.is_none() {i.view.turn_id=e.turn_id.clone();}
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
+                    // Claude's reminder names every request a permission and carries no call id. When an
+                    // alert is already open it can be the copy of that request, so it must not replace what
+                    // was saved. A request with no open alert still goes through as new below.
+                    let weak_copy=e.request_id.is_none()&&i.view.state==S::NeedsYou
+                        &&matches!(e.detail.as_ref().and_then(|d|d.notification),Some(Notification::PermissionPrompt|Notification::ElicitationDialog|Notification::ElicitationUrlDialog|Notification::AgentNeedsInput));
+                    let same=same||weak_copy;
                     if !same {
                         if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
                             if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
@@ -711,7 +717,8 @@ impl Collector {
                         i.view.started_at=i.view.started_at.min(wall);
                         i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
                     if !same||i.view.reason.is_none() {i.view.reason=Some(reason);}
-                    i.view.request_id=e.request_id.clone();i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
+                    if !weak_copy {i.view.request_id=e.request_id.clone();i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;}
+                    i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;
                 }
             }
             E::Answered|E::ToolEnd=> {

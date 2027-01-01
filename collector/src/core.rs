@@ -31,7 +31,7 @@ struct Instance {
     /// The turn that the open request named.
     asked_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
-    limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
+    limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool, registry_wait:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
     // Only the latest request is visible. Older OpenCode prompts can still be open.
     opencode_pending:Vec<(String,NeedsYouReason)>,
@@ -55,7 +55,7 @@ impl Instance {
     fn state(&mut self,state:S,wall:u64,mono:u64,confidence:Confidence) {
         if self.view.state!=state {self.view.since=wall.max(self.view.started_at); self.state_at=mono;}
         self.view.state=state; self.view.confidence=confidence;
-        if state!=S::NeedsYou {self.opencode_pending.clear();self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;}
+        if state!=S::NeedsYou {self.opencode_pending.clear();self.view.reason=None;self.view.request_id=None;self.waiting_at=None;self.restored=false;self.registry_wait=false;}
         if state!=S::Working {self.view.activity=None;}
         if state!=S::Limited {self.view.limited_until=None;self.limit=None;}
         if state!=S::Idle {self.silent_turn=None;self.end_inferred=false;}
@@ -187,7 +187,7 @@ impl Collector {
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
             opencode_pending:Vec::new(),
-            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
+            state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,registry_wait:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
         if let Some((_,start,turn))=self.silent.remove(&e.instance) {
             // A new turn or session starts afresh.
@@ -605,7 +605,9 @@ impl Collector {
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
         // without an id still close it. A plugin answer that cannot name its request still takes one open
         // request off the session: the agent keeps waiting while another stays open, and the last answer ends the wait.
-        let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
+        let matching_key=e.request_id.is_some()&&e.request_id==i.view.request_id;
+        let file_wait_blocks=i.registry_wait&&e.source!=EventSource::Registry&&matches!(e.kind,E::Answered|E::ToolEnd|E::TurnStart)&&!matching_key;
+        let matched_request=!file_wait_blocks&&(i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd));
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
                 i.opencode_pending.retain(|(other,_)|other!=id);
@@ -827,7 +829,7 @@ impl Collector {
             // A request that the registry still shows open. Only for a tool whose hooks work, as for any alert, and one that
             // was told before the restart is not told again.
             if e.source==EventSource::Registry&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer) {
-                if i.view.state==S::NeedsYou {continue;}
+                if i.view.state==S::NeedsYou {i.registry_wait=true;continue;}
                 if !self.evidence.get(&(e.agent,e.root_id.clone())).is_some_and(|ev|ev.verified_at.is_some()) {continue;}
                 e.confidence=Confidence::Exact;
             }
@@ -860,7 +862,7 @@ impl Collector {
             if i.view.state==S::Limited&&e.kind==E::TurnStart {i.turn_started=Some(mono);continue;}
             let state=match e.kind {E::TurnStart|E::Heartbeat|E::ToolEnd=>S::Working,E::TurnEnd|E::TurnInterrupted=>S::YourTurn,E::Error=>S::Error,E::LimitHit=>S::Limited,E::NeedsPermission|E::NeedsAnswer=>S::NeedsYou,E::SessionStart|E::ProcessUp=>S::Starting,E::Answered=>S::Working,E::SessionEnd|E::ProcessDown=>{self.remove(&e.instance);continue;},E::UsageSample=>unreachable!()};
             i.state(state,wall,mono,e.confidence);i.registry_busy=busy;i.codex_open=e.agent==Tool::Codex&&goes_on;i.error_pending=state==S::Error;i.turn_started=(state==S::Working).then_some(mono);i.confirmed_at=wall;
-            if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);}
+            if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);i.registry_wait=e.source==EventSource::Registry;}
             if state==S::Limited {i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;}
         }
         self.dirty=true;Ok(self.emit(Vec::new()))

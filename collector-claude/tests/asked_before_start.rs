@@ -274,3 +274,43 @@ fn the_first_live_reminder_of_a_startup_question_is_not_lost() {
 fn the_first_live_reminder_after_connecting_is_not_lost() {
     first_delivery("permission prompt",false);
 }
+
+#[test]
+fn an_unrelated_tool_end_does_not_close_a_startup_file_wait() {
+    let mut r=Run::new();
+    r.hook("PreToolUse",json!({"tool_name":"Read","tool_use_id":"read"}));
+    r.registry(waiting("permission prompt"));
+    r.restart(1_000,claude("a"));
+    r.hook("PostToolUse",json!({"tool_name":"Read","tool_use_id":"read"}));
+    assert_eq!(r.agent().state,AgentState::NeedsYou);
+    r.clock.advance(5_000);
+    r.hook("Notification",json!({"notification_type":"permission_prompt"}));
+    r.poll();
+    assert_eq!(r.agent().state,AgentState::NeedsYou);
+}
+
+#[test]
+fn a_tool_end_after_the_reminder_does_not_close_a_startup_file_wait() {
+    let mut r=Run::new();
+    r.hook("PreToolUse",json!({"tool_name":"WebFetch","tool_use_id":"fetch"}));
+    r.registry(waiting("permission prompt"));
+    r.restart(1_000,claude("a"));
+    r.clock.advance(5_000);
+    r.hook("Notification",json!({"notification_type":"permission_prompt"}));
+    r.hook("PostToolUse",json!({"tool_name":"WebFetch","tool_use_id":"fetch"}));
+    for _ in 0..60 { r.poll(); }
+    assert_eq!(r.agent().state,AgentState::NeedsYou);
+    assert_eq!(r.collector.pending_alerts().alerts.len(),1);
+}
+
+#[test]
+fn a_keyed_question_still_needs_its_own_answer_after_a_restart() {
+    let mut r=Run::new();
+    r.hook("PreToolUse",json!({"tool_name":"AskUserQuestion","tool_use_id":"question"}));
+    r.registry(waiting("input needed"));
+    r.restart(500,claude("a"));
+    r.hook("PostToolUse",json!({"tool_name":"Read","tool_use_id":"other"}));
+    assert_eq!(r.agent().state,AgentState::NeedsYou);
+    r.hook("PostToolUse",json!({"tool_name":"AskUserQuestion","tool_use_id":"question"}));
+    assert_eq!(r.agent().state,AgentState::Working);
+}

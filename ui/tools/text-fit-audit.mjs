@@ -48,7 +48,7 @@ function pageMeasure() {
     const box = contentBox(card);
     let r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
-    if (cs.display === 'inline') {
+    {
       const range = document.createRange();
       range.selectNodeContents(el);
       const rr = range.getBoundingClientRect();

@@ -114,7 +114,7 @@ const llm = createServer(async (req, res) => {
       kind,
       usageTotal: usage.total_tokens,
     });
-    const text = marker ? "proof answer" : "proof";
+    const text = marker ? "proof answer" : kind === "other" ? "## Objective\n- proof" : "proof";
     if (body.stream === true) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       res.end(completion(text, usage));
@@ -388,6 +388,7 @@ try {
     generatedResponseTokens: tokenTotal(generated?.tokens),
     compactionEnded: compactionEnded.length,
     compactionFailed: compactionFailed.length,
+    compactionFailureMessages: compactionFailed.map((event) => event.data?.error?.message).filter(Boolean),
     tokenPosts,
     postedTotal,
     usageStepCount: usageSteps.length,

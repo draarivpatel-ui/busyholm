@@ -581,13 +581,14 @@ impl Core {
                 let enabled = me2.settings().strip.only_when_needed;
                 // Check and hide under one lock: a need that arrives in between must find the reason
                 // set and take it away again, never see "not hidden yet" and then be hidden.
-                let hide = enabled && {
+                // The deadline goes even when the switch is off, or it would pass for a running timer later.
+                let hide = {
                     let mut st = me2.strip.lock().unwrap();
                     let due = st.only_hide_at == Some(at);
                     if due {
                         st.only_hide_at = None;
                     }
-                    let calm = due && st.attention_known && !st.needed;
+                    let calm = enabled && due && st.attention_known && !st.needed;
                     if calm {
                         st.hidden.insert(Hide::OnlyWhenNeeded);
                     }

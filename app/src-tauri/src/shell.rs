@@ -950,6 +950,7 @@ impl Core {
         }
         let (title, page, w, h) = match label {
             "settings" => ("Busyholm Settings", "settings.html", 560.0, 640.0),
+            "postcard" => ("Save a postcard", "postcard.html", 720.0, 780.0),
             _ => ("Busyholm", "details.html", 440.0, 560.0),
         };
         // Only on macOS. On Linux a hidden window does not know its size yet, and GTK drops the
@@ -1002,6 +1003,7 @@ impl Core {
                 me.toggle_popover(anchor)
             }
             "settings" | "details" => me.open_window(&s),
+            "postcard" if cfg!(target_os = "macos") => me.open_window(&s),
             _ => {}
         });
     }
@@ -1129,12 +1131,17 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
     let reserve = CheckMenuItem::with_id(app, "layer_reserve", "Reserve space (experimental)", strip_ok && platform::reserve_supported(), l == LayerMode::ReserveSpace, None::<&str>)?;
     let layer = Submenu::with_id_and_items(app, "layer", "Strip layer", strip_ok, &[&on_top, &behind, &reserve])?;
     let ambient = MenuItem::with_id(app, "ambient", "Start ambient scene", true, None::<&str>)?;
+    #[cfg(target_os = "macos")]
+    let postcard = MenuItem::with_id(app, "postcard", "Save a postcard", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings...", true, None::<&str>)?;
     let autostart = CheckMenuItem::with_id(app, "autostart", "Launch at login", true, s.other.launch_at_login, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Busyholm", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
+    #[cfg(target_os = "macos")]
+    let menu = Menu::with_items(app, &[&details, &sep1, &strip, &layer, &ambient, &postcard, &sep2, &settings, &autostart, &sep3, &quit])?;
+    #[cfg(not(target_os = "macos"))]
     let menu = Menu::with_items(app, &[&details, &sep1, &strip, &layer, &ambient, &sep2, &settings, &autostart, &sep3, &quit])?;
     *c0.tray.lock().unwrap() = Some(TrayItems { strip, on_top, behind, reserve, autostart });
 
@@ -1153,6 +1160,7 @@ fn build_tray(app: &AppHandle, c0: &Arc<Core>) -> tauri::Result<()> {
                 "details" => c.open_surface("details"),
                 "settings" => c.open_surface("settings"),
                 "ambient" => c.open_surface("ambient"),
+                "postcard" => c.open_surface("postcard"),
                 "strip" => c.tray_edit(|s| s.strip.enabled = !s.strip.enabled),
                 "layer_on_top" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::OnTop),
                 "layer_behind" => c.tray_edit(|s| s.strip.layer_mode = LayerMode::BehindWindows),
@@ -1405,6 +1413,51 @@ fn bh_close(window: WebviewWindow, core: CoreState<'_>) {
     }
 }
 
+/// Save the postcard PNG through the normal macOS save panel. Runs on Tauri's async runtime so
+/// decoding never blocks the event loop; only the panel itself is marshalled to the main thread.
+#[tauri::command(async)]
+async fn bh_save_postcard(window: WebviewWindow, core: CoreState<'_>, png: String) -> Result<Option<String>, String> {
+    if window.label() != "postcard" { return Err("the postcard command belongs to the postcard window".into()); }
+    let bytes = crate::postcard::decode_base64(&png)?;
+    let clean = crate::postcard::sanitize_png(&bytes)?;
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = core.app.clone();
+        app.run_on_main_thread(move || {
+            let r = crate::postcard::macos::save_panel(&clean);
+            let _ = tx.send(r);
+        }).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|_| "the save panel did not answer".to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Saving a postcard is not available on this system yet".into())
+    }
+}
+
+/// Copy the postcard PNG to the macOS pasteboard as public.png, with the same metadata boundary.
+#[tauri::command(async)]
+async fn bh_copy_postcard(window: WebviewWindow, core: CoreState<'_>, png: String) -> Result<(), String> {
+    if window.label() != "postcard" { return Err("the postcard command belongs to the postcard window".into()); }
+    let bytes = crate::postcard::decode_base64(&png)?;
+    let clean = crate::postcard::sanitize_png(&bytes)?;
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = core.app.clone();
+        app.run_on_main_thread(move || {
+            let r = crate::postcard::macos::copy_pasteboard(&clean);
+            let _ = tx.send(r);
+        }).map_err(|e| e.to_string())?;
+        rx.recv().map_err(|_| "the pasteboard did not answer".to_string())?
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Copying a postcard is not available on this system yet".into())
+    }
+}
+
 /// Agent id to the name of the app it runs in, for the agents that can be reached.
 #[tauri::command]
 fn bh_agent_apps(core: CoreState<'_>) -> std::collections::HashMap<String, String> {
@@ -1482,7 +1535,7 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![
-            bh_get_snapshot, bh_get_runouts, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent,
+            bh_get_snapshot, bh_get_runouts, bh_get_world_inputs, bh_hit_rects, bh_strip_visible, bh_visibility_ack, bh_renderer_stats, bh_ambient_exit, bh_get_settings, bh_set_settings, bh_history, bh_open, bh_close, bh_page_event, bh_agent_apps, bh_go_to_agent, bh_save_postcard, bh_copy_postcard,
             wp11_glue::bh_connect_status, wp11_glue::bh_set_statusline_usage, wp11_glue::bh_connect_preview, wp11_glue::bh_disconnect_preview, wp11_glue::bh_connect_apply, wp11_glue::bh_delete_everything, wp11_glue::bh_onboarding, wp11_glue::bh_third_party_notices
         ])
         .setup(move |app| {

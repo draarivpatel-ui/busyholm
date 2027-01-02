@@ -19,6 +19,7 @@ pub mod onboarding;
 pub mod opts;
 pub mod paths;
 pub mod platform;
+pub mod postcard;
 pub mod renderer_stats;
 pub mod settings;
 pub mod shell;

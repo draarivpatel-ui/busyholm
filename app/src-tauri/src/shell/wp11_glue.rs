@@ -21,6 +21,7 @@ pub struct Wp11 {
     data_dir: PathBuf,
     connector: Mutex<Connector>,
     notifier: Mutex<Notifier>,
+    announced_saved: Mutex<Vec<(String, String)>>,
     sound: Mutex<Bell>,
     started: Instant,
 }
@@ -44,11 +45,13 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
     // INT-2: tell the collector what the install manifest says, before and without waiting for it to start.
     connector.report_hooks();
     let mut notifier = Notifier::ordered();
-    notifier.restore_announced(read_announced_requests(&data_dir));
+    let (restored_announced, announced_missing) = read_announced_requests(&data_dir);
+    notifier.restore_announced_with_missing(restored_announced.clone(), announced_missing);
     app.manage(Wp11 {
         data_dir: data_dir.clone(),
         connector: Mutex::new(connector),
         notifier: Mutex::new(notifier),
+        announced_saved: Mutex::new(restored_announced),
         sound: Mutex::new(sound::system_bell(&data_dir)),
         started: Instant::now(),
     });
@@ -79,7 +82,7 @@ pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
     let settings = core(app).settings();
     let prefs = Prefs::from(&settings);
     let out = st.notifier.lock().unwrap().on_snapshot_feed(s, st.now(), &prefs);
-    persist_announced(&st, out.rings.len());
+    persist_announced(&st);
     ring(st, &settings, out.rings.len());
     deliver(app, out.notices);
 }
@@ -89,7 +92,7 @@ pub fn on_moment(app: &AppHandle, m: &Moment) {
     let settings = core(app).settings();
     let prefs = Prefs::from(&settings);
     let out = st.notifier.lock().unwrap().on_moment_feed(m, st.now(), &prefs);
-    persist_announced(&st, out.rings.len());
+    persist_announced(&st);
     ring(st, &settings, out.rings.len());
     deliver(app, out.notices);
 }
@@ -131,24 +134,28 @@ fn announced_file_valid(file: &AnnouncedRequestsFile) -> bool {
     file.announced.iter().all(|r| announced_id(&r.agent) && announced_id(&r.request_id) && seen.insert((&r.agent, &r.request_id)))
 }
 
-fn read_announced_requests(data_dir: &Path) -> Vec<(String, String)> {
+fn read_announced_requests(data_dir: &Path) -> (Vec<(String, String)>, bool) {
     let path = data_dir.join(ANNOUNCED_FILE_NAME);
-    let plain_small_file = std::fs::symlink_metadata(&path).map(|meta| meta.file_type().is_file() && meta.len() <= MAX_ANNOUNCED_FILE_BYTES as u64).unwrap_or(false);
-    if !plain_small_file {
-        return Vec::new();
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), true),
+        Err(_) => return (Vec::new(), false),
+    };
+    if !meta.file_type().is_file() || meta.len() > MAX_ANNOUNCED_FILE_BYTES as u64 {
+        return (Vec::new(), false);
     }
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), false),
     };
     let file: AnnouncedRequestsFile = match serde_json::from_slice(&bytes) {
         Ok(file) => file,
-        Err(_) => return Vec::new(),
+        Err(_) => return (Vec::new(), false),
     };
     if !announced_file_valid(&file) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
-    file.announced.into_iter().map(|r| (r.agent, r.request_id)).collect()
+    (file.announced.into_iter().map(|r| (r.agent, r.request_id)).collect(), false)
 }
 
 fn write_announced_requests(data_dir: &Path, entries: &[(String, String)]) -> Result<(), String> {
@@ -175,8 +182,6 @@ fn write_announced_requests(data_dir: &Path, entries: &[(String, String)]) -> Re
         let mut out = options.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
         out.write_all(&bytes).and_then(|_| out.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
         drop(out);
-        #[cfg(windows)]
-        let _ = std::fs::remove_file(&path);
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     })();
     if result.is_err() {
@@ -185,13 +190,15 @@ fn write_announced_requests(data_dir: &Path, entries: &[(String, String)]) -> Re
     result
 }
 
-fn persist_announced(st: &tauri::State<'_, Wp11>, rings: usize) {
-    if rings == 0 {
+fn persist_announced(st: &tauri::State<'_, Wp11>) {
+    let entries = st.notifier.lock().unwrap().announced_requests();
+    let mut saved = st.announced_saved.lock().unwrap();
+    if *saved == entries {
         return;
     }
-    let entries = st.notifier.lock().unwrap().announced_requests();
-    if let Err(e) = write_announced_requests(&st.data_dir, &entries) {
-        log("announced_requests_error", json!({ "error": e }));
+    match write_announced_requests(&st.data_dir, &entries) {
+        Ok(()) => *saved = entries,
+        Err(e) => log("announced_requests_error", json!({ "error": e })),
     }
 }
 
@@ -616,15 +623,19 @@ mod tests {
             ("00000000000000000000000000000002".to_string(), "00000000000000000000000000000a02".to_string()),
         ];
         write_announced_requests(&base, &entries).unwrap();
-        assert_eq!(read_announced_requests(&base), entries);
+        assert_eq!(read_announced_requests(&base), (entries.clone(), false));
         let mode = std::fs::metadata(base.join(ANNOUNCED_FILE_NAME)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!base.join(format!(".announced-requests.json.tmp-{}", std::process::id())).exists());
 
         std::fs::write(base.join(ANNOUNCED_FILE_NAME), b"not json").unwrap();
-        assert!(read_announced_requests(&base).is_empty());
+        let broken = read_announced_requests(&base);
+        assert!(broken.0.is_empty());
+        assert!(!broken.1, "a broken file is not missing");
         std::fs::remove_file(base.join(ANNOUNCED_FILE_NAME)).unwrap();
-        assert!(read_announced_requests(&base).is_empty());
+        let missing = read_announced_requests(&base);
+        assert!(missing.0.is_empty());
+        assert!(missing.1, "an absent file is missing");
         let _ = std::fs::remove_dir_all(&base);
     }
 

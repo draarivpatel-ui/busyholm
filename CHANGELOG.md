@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- After a restart, Busyholm remembers keyed requests that rang while this version was running. Older OpenCode requests that were announced before the restart do not ring again when they come forward, while one that never rang still rings once.
+- After a restart, Busyholm no longer rings again for an older OpenCode question that already rang. One that never rang still rings once.
 - Delete everything no longer repeats a refusal explanation that is already visible in its question.
 
 ## 0.1.16

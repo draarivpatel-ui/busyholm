@@ -862,7 +862,7 @@ function buildPrivacy() {
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
-          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, announced request memory, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
+          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, the list of requests that already rang, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
         ...notes.map((t) => h("p.file-note", { text: t })),
       ],

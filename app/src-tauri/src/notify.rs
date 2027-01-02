@@ -30,13 +30,16 @@
 //! - Inferred (restored after a restart) `needs_you` with no request id is tracked silently. A
 //!   keyed inferred request rings and notifies once when the restored announcement memory does not
 //!   know it; one already announced before the restart stays quiet, as does a later copy of it.
+//!   When the memory file itself is missing, the keyed inferred waits of the first snapshot are
+//!   treated as already announced once, so an update does not make every old wait ring again.
 //! - An episode opened while a pref was off or a demo snapshot was newest is tracked but silent.
 //!   Turning a pref on later never fires for it, and it never gets a reminder.
 //! - A reminder is scheduled only if the first notice went out with `renotify` on, and it is only
 //!   shown if `renotify` is still on when it falls due. A due reminder is always consumed, so
 //!   switching the pref back on afterwards never fires it late.
 //! - A request replaced by a newer one, and a request whose episode closed on a snapshot, are
-//!   remembered as answered so their stale copies cannot reopen them.
+//!   remembered as answered so their stale copies cannot reopen them. Only a keyed `answered`
+//!   Moment removes a request from the announced memory; being hidden behind a newer request does not.
 //! - `next_due` does not look at prefs (it does not take them); a woken `tick` filters.
 //! - Names: tool display name, plus the agent's ordinal only while the newest snapshot holds more
 //!   than one main agent of that tool. A subagent asks in the terminal of its main agent and is
@@ -149,6 +152,7 @@ pub struct Notifier {
     /// (agent, request, monotonic time) of answered, replaced or snapshot-closed requests, oldest first.
     answered: VecDeque<(String, String, u64)>,
     announced: VecDeque<(String, String)>,
+    announced_file_missing: bool,
     answered_at: HashMap<String, AnsweredAt>,
     /// agent id to (tool, ordinal of the main agent), from the newest snapshots.
     known: HashMap<String, (Tool, u16)>,
@@ -201,7 +205,12 @@ impl Notifier {
     }
 
     pub fn restore_announced(&mut self, entries: Vec<(String, String)>) {
+        self.restore_announced_with_missing(entries, false);
+    }
+
+    pub fn restore_announced_with_missing(&mut self, entries: Vec<(String, String)>, missing: bool) {
         self.announced.clear();
+        self.announced_file_missing = missing;
         for (agent, request) in entries {
             self.push_announced(&agent, &request);
         }
@@ -238,6 +247,7 @@ impl Notifier {
         let present: HashSet<&str> = s.agents.iter().map(|a| a.id.as_str()).collect();
         let episodes = &self.episodes;
         self.known.retain(|id, _| present.contains(id.as_str()) || episodes.contains_key(id));
+        self.remember_restored_when_missing(s);
 
         // Close episodes a strictly newer snapshot no longer shows waiting.
         let waiting: HashSet<&str> =
@@ -311,6 +321,9 @@ impl Notifier {
                 out
             }
             MomentKind::Answered => {
+                if let Some(request) = m.request_id.as_deref() {
+                    self.remove_announced(agent, request);
+                }
                 self.on_answered(agent, m.request_id.as_deref(), order, now);
                 FeedOutcome::default()
             }
@@ -459,6 +472,25 @@ impl Notifier {
         self.announced.push_back((agent.to_owned(), request.to_owned()));
         while self.announced.len() > MAX_ANNOUNCED {
             self.announced.pop_front();
+        }
+    }
+
+    fn remove_announced(&mut self, agent: &str, request: &str) {
+        self.announced.retain(|(a, r)| !(a == agent && r == request));
+    }
+
+    /// The first start after the memory file appears can carry waits that already rang in the
+    /// previous version. Treat those restored keyed waits as announced once. A broken file is not
+    /// missing: it starts as empty memory instead, so a never-announced wait still rings.
+    fn remember_restored_when_missing(&mut self, s: &Snapshot) {
+        if !self.announced_file_missing {
+            return;
+        }
+        self.announced_file_missing = false;
+        for a in s.agents.iter().filter(|a| a.state == AgentState::NeedsYou && a.confidence != Confidence::Exact) {
+            if let Some(request) = a.request_id.as_deref() {
+                self.push_announced(&a.id, request);
+            }
         }
     }
 

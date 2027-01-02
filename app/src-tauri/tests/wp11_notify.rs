@@ -851,11 +851,11 @@ fn hidden_request_saved_before_its_ring_still_rings_once_after_a_restart() {
 const THIRTY_MINUTES_MS: u64 = 30 * 60_000;
 
 fn restore_missing_for_test(nf: &mut Notifier, entries: Vec<(String, String)>) {
-    nf.restore_announced(entries);
+    nf.restore_announced_with_missing(entries, true);
 }
 
 fn restore_broken_for_test(nf: &mut Notifier, entries: Vec<(String, String)>) {
-    nf.restore_announced(entries);
+    nf.restore_announced_with_missing(entries, false);
 }
 
 #[test]

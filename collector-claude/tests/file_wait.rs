@@ -238,7 +238,7 @@ fn a_helpers_hook_takes_over_the_single_session_flag() {
 fn a_process_must_match_and_keep_running() {
     let mut d = Desk::new();
     d.write(10, "permission prompt");
-    for procs in [None, Some(vec![]), Some(vec![ProcInfo { start:"Tue Oct 13 12:00:00 2026".into(), ..process(10) }]),
+    for procs in [None, Some(vec![]), Some(vec![ProcInfo { start:"Tue Oct 13 12:00:01 2026".into(), ..process(10) }]),
         Some(vec![ProcInfo { exe:"/bin/sleep".into(), ..process(10) }])] {
         d.start(procs, true);
         d.check(0);
@@ -347,7 +347,7 @@ fn failed_save_cannot_repeat_a_startup_ring() {
 #[test]
 fn a_saved_reminder_cannot_keep_a_cancelled_prompt_open() {
     for restart in [false, true] {
-        for next in ["idle", "dialog open", "busy"] {
+        for next in ["idle", "busy"] {
             let mut d = Desk::open("permission prompt");
             d.clock.advance(6_000);
             d.reminder();
@@ -453,4 +453,94 @@ fn a_sandbox_request_is_not_evidence_that_a_saved_hook_was_answered() {
     d.start(Some(vec![process(10)]), true);
     d.check(1);
     assert_eq!(d.collector.pending_alerts().alerts.len(), 1);
+}
+
+#[test]
+fn the_registry_and_scanner_can_use_different_time_zones() {
+    let mut d = Desk::new();
+    d.write(10, "input needed");
+    let path = d.root.join("sessions/10.json");
+    let record = fs::read_to_string(&path).unwrap().replace(START, "Sat Jan  2 13:08:32 2027");
+    fs::write(path, record).unwrap();
+    for (local, expected) in [
+        ("Sat Jan  2 07:08:32 2027", 1),
+        ("Sat Jan  2 18:38:32 2027", 1),
+        ("Sat Jan  2 09:38:32 2027", 1),
+        ("Sat Jan  2 07:08:33 2027", 0),
+    ] {
+        d.start(Some(vec![ProcInfo { start:local.into(), ..process(10) }]), true);
+        d.check(expected);
+    }
+}
+
+#[test]
+fn a_menu_hides_only_the_file_indication() {
+    for restart in [false, true] {
+        let mut d = Desk::open("permission prompt");
+        d.reminder();
+        d.clock.advance(500);
+        d.write(10, "dialog open");
+        if restart { d.start(Some(vec![process(10)]), true); } else { d.poll(); }
+        d.check(1);
+        assert_eq!(d.collector.pending_alerts().alerts.len(), 1);
+        d.clock.advance(500);
+        d.write(10, "permission prompt");
+        d.poll();
+        d.reminder();
+        assert_eq!(d.rings, 1);
+    }
+}
+
+#[test]
+fn a_session_file_cannot_answer_its_helpers() {
+    for restart in [false, true] {
+        for status in ["idle", "busy", "dialog open"] {
+            let mut d = Desk::open("input needed");
+            for id in ["a", "b"] {
+                d.hook("PreToolUse", json!({"agent_id":id,"tool_name":"AskUserQuestion","tool_use_id":id}));
+            }
+            d.check(2);
+            d.clock.advance(500);
+            d.write(10, status);
+            if restart { d.start(Some(vec![process(10)]), true); } else { d.poll(); }
+            d.check(2);
+            for (id, left) in [("a", 1), ("b", 0)] {
+                d.hook("PostToolUse", json!({"agent_id":id,"tool_name":"AskUserQuestion","tool_use_id":id}));
+                d.check(left);
+            }
+        }
+    }
+}
+
+#[test]
+fn answering_a_helper_does_not_answer_a_main_session_permission() {
+    let mut d = Desk::open("permission prompt");
+    let helper = json!({"agent_id":"helper","tool_name":"AskUserQuestion","tool_use_id":"q"});
+    d.hook("PreToolUse", helper.clone());
+    d.hook("PostToolUse", helper);
+    d.poll();
+    d.check(1);
+    d.write(10, "busy");
+    d.poll();
+    d.check(0);
+}
+
+#[test]
+fn a_file_change_before_a_hook_cannot_consume_that_hooks_request_id() {
+    for status in ["idle", "busy"] {
+        let mut d = Desk::open("permission prompt");
+        d.write(10, status);
+        d.clock.advance(100);
+        let call = json!({"tool_name":"AskUserQuestion","tool_use_id":"new"});
+        d.hook("PreToolUse", call.clone());
+        d.poll();
+        d.check(1);
+        // A reminder crosses the late-notification window. Dedup must still
+        // know the question is open, even before the collector sees the copy.
+        d.clock.advance(6_000);
+        let reminder = br#"{"session_id":"session-10","hook_event_name":"Notification","notification_type":"permission_prompt"}"#;
+        assert!(d.adapter.map_hook(reminder, &d.ctx).unwrap().is_empty(), "{status}");
+        d.hook("PostToolUse", call);
+        d.check(0);
+    }
 }

@@ -352,7 +352,7 @@ def performance_violations(s):
 
 
 DATA_FILES = {'ledger.json', 'choices.json', 'settings.json', 'install-manifest.json', 'salt',
-              'backups', 'demo-ledger.json', 'pending-alerts.json', 'pending-open.json', 'codex-resumed.json', 'coverage.json', 'onboarding.json',
+              'backups', 'demo-ledger.json', 'pending-alerts.json', 'pending-open.json', 'announced-requests.json', 'codex-resumed.json', 'coverage.json', 'onboarding.json',
               'runtime.json', 'receiver-keys.json', 'usage-runout.json', 'statusline-setting.json', 'bell.wav', '.sound-bell-migrated-v1'}
 
 

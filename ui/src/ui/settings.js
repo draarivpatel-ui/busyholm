@@ -831,6 +831,14 @@ function deleteAgainError(error) {
   return text + " " + DELETE_AGAIN;
 }
 
+function deleteEverythingError(error, notes) {
+  const text = error || "Busyholm could not delete its data folder.";
+  if (notes.length && text === "install manifest: " + notes.join("; ")) {
+    return "Nothing was disconnected or deleted. " + DELETE_AGAIN;
+  }
+  return deleteAgainError(error);
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
@@ -854,7 +862,7 @@ function buildPrivacy() {
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
-          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
+          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, the list of requests that already rang, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
         ...notes.map((t) => h("p.file-note", { text: t })),
       ],
@@ -863,7 +871,7 @@ function buildPrivacy() {
       opener: () => delBtn,
       onConfirm: async () => {
         const res = await core.deleteEverything(token);
-        if (!res || !res.ok) return { ok: false, error: deleteAgainError((res && res.error) || "Busyholm could not delete its data folder.") };
+        if (!res || !res.ok) return { ok: false, error: deleteEverythingError((res && res.error) || "Busyholm could not delete its data folder.", notes) };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();
         announce("Hooks disconnected and Busyholm's own data deleted. Closing Busyholm.");

@@ -1778,6 +1778,7 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "salt",
     "install-manifest.json",
     "settings.json",
+    "announced-requests.json",
     ".sound-bell-migrated-v1",
     "bell.wav",
     "onboarding.json",
@@ -1797,6 +1798,7 @@ fn is_known_top_file(name: &str) -> bool {
     if let Some(rest) = name
         .strip_prefix(".settings.json.tmp-")
         .or_else(|| name.strip_prefix(".onboarding.json.tmp-"))
+        .or_else(|| name.strip_prefix(".announced-requests.json.tmp-"))
         .or_else(|| name.strip_prefix(".bell.wav.tmp-"))
         .or_else(|| name.strip_prefix("..sound-bell-migrated-v1.tmp-"))
     {

@@ -43,6 +43,33 @@ fn save<T:serde::Serialize>(path:&Path,value:&T,failing:&mut bool)->bool {
     *failing=!ok;ok
 }
 
+/// Apply the reboot rule to the complete keyed-request file as well as to the visible v1 alerts. A hidden
+/// prompt belongs to its visible request, so it cannot outlive that request's own boot-time removal.
+fn boot_filter_open(mut open:PendingOpenRequests,booted_at:Option<u64>)->PendingOpenRequests {
+    open.visible.retain(|r|booted_at.map_or(true,|at|r.last_confirmed_at>=at));
+    let live:std::collections::BTreeSet<_>=open.visible.iter().map(|r|r.agent.clone()).collect();
+    open.entries.retain(|r|booted_at.map_or(true,|at|r.last_confirmed_at>=at)&&live.contains(&r.agent));
+    open
+}
+
+/// The private file may be newer than the v1 file when a kill came between their writes. It must never be
+/// older, and every keyed visible record has to agree exactly. A hidden record never counts without that context.
+fn open_agrees_with_alerts(open:&PendingOpenRequests,alerts:&PendingAlerts)->bool {
+    if open.saved_at<alerts.saved_at {return false;}
+    for visible in &open.visible {
+        let Some(a)=alerts.alerts.iter().find(|a|a.agent==visible.agent) else {return false};
+        if a.request_id.as_ref()!=Some(&visible.request_id)
+            ||a.reason!=visible.reason
+            ||a.since!=visible.since
+            ||a.last_confirmed_at!=visible.last_confirmed_at {return false;}
+    }
+    for a in &alerts.alerts {
+        let Some(request)=a.request_id.as_ref() else {continue};
+        if !open.visible.iter().any(|r|r.agent==a.agent&&r.request_id.as_str()==request.as_str()&&r.reason==a.reason&&r.since==a.since&&r.last_confirmed_at==a.last_confirmed_at) {return false;}
+    }
+    true
+}
+
 
 /// Write the status-line runout handoff when a snapshot and the matching runouts change. At most once
 /// a minute otherwise: the shim treats anything a few minutes old as absent, and this clock field only
@@ -133,15 +160,29 @@ pub fn run_service(
     let mut backed_up=None;
     roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
     let pending_path=config.data_dir.join("pending-alerts.json");
+    let mut pending_record=None;
     if std::fs::symlink_metadata(&pending_path).is_ok() {
         let loaded=private_io::read_json::<PendingAlerts>(&pending_path,256*1024).ok()
-            .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p}).and_then(|p|core.restore_pending(p).ok());
+            .filter(|p|p.validate().is_ok())
+            .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p});
         if loaded.is_none() {quarantine(&pending_path);}
+        pending_record=loaded;
     }
     let open_path=config.data_dir.join(pending::FILE_NAME);
+    let mut open_record=None;
     if std::fs::symlink_metadata(&open_path).is_ok() {
-        let loaded=private_io::read_json::<PendingOpenRequests>(&open_path,256*1024).ok().and_then(|p|core.restore_open(p).ok());
+        let loaded=private_io::read_json::<PendingOpenRequests>(&open_path,768*1024).ok()
+            .filter(|p|p.validate().is_ok())
+            .map(|p|boot_filter_open(p,config.booted_at));
         if loaded.is_none() {quarantine(&open_path);}
+        open_record=loaded;
+    }
+    if let Some(p)=pending_record {
+        let use_open=open_record.as_ref().is_some_and(|o|open_agrees_with_alerts(o,&p));
+        let _=core.restore_pending(p);
+        if use_open {
+            if let Some(o)=open_record {let _=core.restore_open(o);}
+        }
     }
     let resumed_path=config.data_dir.join("codex-resumed.json");
     if std::fs::symlink_metadata(&resumed_path).is_ok() {
@@ -165,11 +206,13 @@ pub fn run_service(
     }
     rebuild_outputs.extend(core.tick());
     // What is on disk; `None` when it could not be saved. As in the live loop, saving comes before announcing.
-    // The sidecar goes first: it is meaningless without its visible alert, never the other way round.
-    let first_open=core.pending_open();first_open.validate().map_err(|_|io::ErrorKind::InvalidData)?;
-    let mut open_entries=save(&open_path,&first_open,&mut failing).then_some(first_open.entries);
-    let first=core.pending_alerts();first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
-    let mut pending=save(&pending_path,&first,&mut failing).then_some(first.alerts);
+    // The complete keyed-request file goes first with the same saved_at; the visible v1 file follows at once.
+    let first_saved_at=core.pending_saved_at();
+    let first_open=core.pending_open_at(first_saved_at);first_open.validate().map_err(|_|io::ErrorKind::InvalidData)?;
+    let first=core.pending_alerts_at(first_saved_at);first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
+    let mut open_written=save(&open_path,&first_open,&mut failing);
+    let mut pending_written=save(&pending_path,&first,&mut failing);
+    let mut pending_shape=(first.alerts.clone(),first_open.visible.clone(),first_open.entries.clone());
     let first=core.coverage_record();
     let mut coverage=save(&coverage_path,&first,&mut failing).then_some(first);
     for o in rebuild_outputs{output(o)?;}
@@ -216,10 +259,15 @@ pub fn run_service(
             if &resumed!=core.resumed_sessions()&&save(&resumed_path,core.resumed_sessions(),&mut failing) {
                 resumed=core.resumed_sessions().clone();
             }
-            let current_open=core.pending_open();
-            if open_entries.as_ref()!=Some(&current_open.entries)&&save(&open_path,&current_open,&mut failing) {open_entries=Some(current_open.entries);}
-            let current=core.pending_alerts();
-            if pending.as_ref()!=Some(&current.alerts)&&save(&pending_path,&current,&mut failing) {pending=Some(current.alerts);}
+            let saved_at=core.pending_saved_at();
+            let current_open=core.pending_open_at(saved_at);
+            let current=core.pending_alerts_at(saved_at);
+            let shape=(current.alerts.clone(),current_open.visible.clone(),current_open.entries.clone());
+            if shape!=pending_shape||!open_written||!pending_written {
+                open_written=save(&open_path,&current_open,&mut failing);
+                pending_written=save(&pending_path,&current,&mut failing);
+                if open_written&&pending_written {pending_shape=shape;}
+            }
             let current=core.coverage_record();
             if coverage.as_ref()!=Some(&current)&&save(&coverage_path,&current,&mut failing) {coverage=Some(current);}
             if changed||clock.monotonic_ms().saturating_sub(flushed)>=30000 {
@@ -239,8 +287,9 @@ pub fn run_service(
         // Every file gets its try, also when an earlier one failed.
         let ledger=private_io::atomic_json(&ledger_path,core.ledger());
         roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
-        let open=private_io::atomic_json(&open_path,&core.pending_open());
-        let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts());
+        let saved_at=core.pending_saved_at();
+        let open=private_io::atomic_json(&open_path,&core.pending_open_at(saved_at));
+        let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts_at(saved_at));
         let record=private_io::atomic_json(&coverage_path,&core.coverage_record());
         let resumed=private_io::atomic_json(&resumed_path,core.resumed_sessions());
         ledger.and(open).and(alerts).and(record).and(resumed)?;

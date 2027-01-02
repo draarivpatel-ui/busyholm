@@ -174,12 +174,20 @@ impl Collector {
         }
         Ok(())
     }
+    /// Can this fresh alert be represented if a place is made for it? A late keyed duplicate is rejected
+    /// before this point. A source that cannot raise the alert, or a connector list with no place for its
+    /// connector, must not push an old row out only to be refused itself.
+    fn alert_can_be_represented(&self,e:&AgentEvent)->bool {
+        if !matches!(e.kind,E::NeedsPermission|E::NeedsAnswer) {return false;}
+        if !matches!(e.source,EventSource::Hook|EventSource::Plugin)||e.confidence!=Confidence::Exact {return false;}
+        if matches!(self.told.get(&e.agent),Some(HooksStatus::Missing|HooksStatus::Unsupported)) {return false;}
+        true
+    }
     fn ensure(&mut self,e:&AgentEvent,wall:u64,mono:u64,placeholder:bool)->Result<(),CoreError> {
         if self.instances.contains_key(&e.instance) {return Ok(());}
         if self.instances.len()>=MAX_INSTANCES {
-            // A finished row may make room for a new question. Working, waiting, limited and
-            // unseen-error rows still count, even when a parent finished earlier.
-            if !matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)||!self.evict_finished() {return Err(CoreError::Capacity);}
+            let connector_room=self.connectors.len()<MAX_ENTRIES||self.connectors.contains_key(&(e.agent,e.root_id.clone()));
+            if !self.alert_can_be_represented(e)||!connector_room||!self.evict_finished() {return Err(CoreError::Capacity);}
         }
         if !self.add_connector(e.agent,&e.root_id) {return Err(CoreError::Capacity);}
         let ordinal=self.ordinals.entry(e.agent).or_default();
@@ -400,15 +408,24 @@ impl Collector {
         }
         self.dirty=true;
     }
-    /// Removes the oldest finished leaf to make room for a new open question. Only YourTurn is finished
-    /// here: Working, NeedsYou, Limited, Unknown, Starting and Error rows all keep their place.
+    /// Removes exactly one old confirmed-finished row to make room for a new open question. A row whose
+    /// end was only inferred after silence is not finished evidence. A row with a helper beneath it is not
+    /// a victim, whether that helper still names it as parent or was restored with only its session id.
+    /// The victim is not recorded as ended: the session may return on its next sign of life.
     fn evict_finished(&mut self)->bool {
         let victim=self.instances.iter()
-            .filter(|(id,i)|i.view.state==S::YourTurn&&!self.instances.values().any(|child|child.view.parent.as_deref()==Some(id.as_str())))
+            .filter(|(id,i)|{
+                i.view.state==S::YourTurn&&!i.end_inferred&&!self.instances.values().any(|child|{
+                    child.view.parent.as_deref()==Some(id.as_str())
+                        ||(child.restored&&child.view.id!=id.as_str()&&child.view.session_id.as_deref()==Some(id.as_str()))
+                })
+            })
             .min_by_key(|(_,i)|(i.state_at,i.view.id.clone()))
             .map(|(id,_)|id.clone());
         let Some(id)=victim else {return false};
-        self.remove_tree(&id,false,true);true
+        self.instances.remove(&id);
+        self.silent.remove(&id);
+        self.dirty=true;true
     }
 
     /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
@@ -531,7 +548,7 @@ impl Collector {
         }
         // A keyed OpenCode ask that only arrives after its answer is stale too: it must not
         // create the resident that the answer was not allowed to create.
-        if new&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
+        if new&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
             &&e.request_id.as_ref().is_some_and(|r|self.answered.contains_key(&(e.root_id.clone(),e.instance.clone(),r.clone()))) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }
@@ -1013,22 +1030,35 @@ impl Collector {
         if !valid {return Err(CoreError::InvalidEvent);}
         self.resumed_sessions=ids;Ok(())
     }
-    pub fn pending_alerts(&self)->PendingAlerts {
-        // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing
-        // older can close the alert after a restart, and the file stays in order.
-        let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
-        let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,open:self.pending_open().entries,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+    /// The stable confirmation time both persistence files share while their records are unchanged.
+    /// After a clock rollback a confirmation can be later than now. It keeps its own time, so that nothing
+    /// older can close the alert after a restart, and the file stays in order.
+    pub fn pending_saved_at(&self)->u64 {
+        self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|i.confirmed_at).max().unwrap_or_else(||self.clock.now_ms())
     }
-    /// The keyed OpenCode prompts waiting behind the visible one, for the private sidecar.
-    /// The visible alert of each agent stays in `pending_alerts` in the form older versions read.
-    pub fn pending_open(&self)->PendingOpenRequests {
+    pub fn pending_alerts_at(&self,saved_at:u64)->PendingAlerts {
+        let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,open:self.pending_open_at(saved_at).entries,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+    }
+    pub fn pending_alerts(&self)->PendingAlerts {
+        self.pending_alerts_at(self.pending_saved_at())
+    }
+    /// The complete keyed-request picture for the private file: every keyed visible request plus the
+    /// OpenCode prompts waiting behind it. The visible alert also stays in `pending_alerts` in the form
+    /// older versions read.
+    pub fn pending_open_at(&self,saved_at:u64)->PendingOpenRequests {
+        let mut visible=Vec::new();
         let mut entries=Vec::new();
         for i in self.instances.values().filter(|i|i.view.state==S::NeedsYou) {
+            if let (Some(request_id),Some(reason))=(&i.view.request_id,&i.view.reason) {
+                visible.push(OpenRequest{agent:i.view.id.clone(),request_id:request_id.clone(),reason:reason.clone(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at});
+            }
             entries.extend(i.opencode_pending.iter().cloned());
         }
-        let saved_at=entries.iter().map(|r|r.last_confirmed_at).fold(self.clock.now_ms(),u64::max);
-        PendingOpenRequests::new(saved_at,entries)
+        PendingOpenRequests::new(saved_at,visible,entries)
+    }
+    pub fn pending_open(&self)->PendingOpenRequests {
+        self.pending_open_at(self.pending_saved_at())
     }
     /// Restores the sidecar after `restore_pending`. Prompts whose visible alert was not restored
     /// (a file written by hand, or one part missing) are ignored; malformed ids reject the file.
@@ -1044,6 +1074,7 @@ impl Collector {
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
+        let open_visible:Vec<_>=pending.alerts.iter().filter_map(|a|a.request_id.as_ref().map(|request_id|OpenRequest{agent:a.agent.clone(),request_id:request_id.clone(),reason:a.reason.clone(),since:a.since,last_confirmed_at:a.last_confirmed_at})).collect();
         for a in pending.alerts {
             // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert,
             // and the time of its confirmation, which decides what is older than the alert.
@@ -1052,7 +1083,7 @@ impl Collector {
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
         }
         if !pending.open.is_empty() {
-            self.restore_open(PendingOpenRequests::new(wall,pending.open))?;
+            self.restore_open(PendingOpenRequests::new(wall,open_visible,pending.open))?;
         }
         self.dirty=true;Ok(())
     }

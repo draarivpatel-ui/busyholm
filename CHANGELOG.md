@@ -5,7 +5,7 @@
 - Restarting Busyholm no longer forgets older OpenCode requests waiting behind the newest one.
 - A late or repeated Codex prompt of the same turn no longer closes the question that turn is still asking.
 - Moving the clock back can no longer leave an answered request ringing.
-- Delete everything now shows what it will disconnect. If those files change before you confirm, nothing is stopped or deleted.
+- Delete everything now warns you about edited or left-over Busyholm entries before you confirm. If your agents' settings files change while that question is open, nothing is stopped or deleted.
 
 ## 0.1.15
 

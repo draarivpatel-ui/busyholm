@@ -263,7 +263,7 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
 
 /// Compare the tagged group wherever it is now. Another tool may have inserted groups
 /// ahead of it or added its own handlers, which disconnect leaves alone.
-pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a [crate::OwnedEntry]) -> Vec<&'a str> {
+pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a [crate::OwnedEntry], written: &J, recorded: &[crate::OwnedEntry]) -> Vec<&'a str> {
     let Some(hooks) = doc.root.last("hooks").and_then(|(_, m)| m.value.as_obj()) else { return Vec::new() };
     owned.iter().filter_map(|entry| {
         let event = entry.event.as_deref()?;
@@ -273,6 +273,12 @@ pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a
                 return false;
             }
             let Some(mut group) = node_value(src, g) else { return false };
+            let takeable = group["hooks"].as_array().is_some_and(|handlers| {
+                handlers.iter().any(|h| value_is_ours(h, tag) && has_only_our_words(h, written, recorded))
+            });
+            if !takeable {
+                return false;
+            }
             let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
             if hash(&group) == entry.sha256 {
                 return false;
@@ -287,7 +293,7 @@ pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a
 
 /// Remove every handler that carries `tag` and that `take` agrees to, and the matcher groups, event arrays and `hooks` object that
 /// this leaves empty AND that the install created.
-pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn Fn(&Value) -> bool) -> Changes {
+pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn Fn(&str, &Value) -> bool) -> Changes {
     let mut ch = Changes::default();
     let Some((hooks_idx, hooks_member)) = doc.root.last("hooks") else { return ch };
     let Some(hooks) = hooks_member.value.as_obj() else { return ch };
@@ -302,7 +308,7 @@ pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn
         for (gi, g) in arr.items.iter().enumerate() {
             let Some(handlers) = group_handlers(g) else { continue };
             let tagged = handlers.items.iter().enumerate().filter_map(|(i, h)| Some((i, node_value(src, h).filter(|v| value_is_ours(v, tag))?)));
-            let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(v));
+            let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(&m.key, v));
             if !left.is_empty() && !ch.left_events.contains(&m.key) {
                 ch.left_events.push(m.key.clone());
             }

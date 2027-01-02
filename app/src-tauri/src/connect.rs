@@ -227,7 +227,7 @@ impl Connector {
     /// Plan disconnecting `parts`; an empty slice means everything Busyholm installed. Writes nothing.
     pub fn preview_disconnect(&mut self, parts: &[Part]) -> Result<Preview, String> {
         let comps: Vec<Component> = parts.iter().map(|p| p.component()).collect();
-        let plan = self.installer().plan_disconnect(&comps).map_err(|e| self.err(e))?;
+        let plan = self.installer().plan_disconnect_after_warning(&comps).map_err(|e| self.err(e))?;
         Ok(self.keep(plan, false))
     }
 
@@ -300,7 +300,7 @@ impl Connector {
     pub fn disconnect_for_delete(&mut self) -> Result<(), String> {
         self.pending = None;
         self.check_data_dir()?;
-        let plan = self.installer().plan_disconnect(&[]).map_err(|e| self.err(e))?;
+        let plan = self.installer().plan_disconnect_after_warning(&[]).map_err(|e| self.err(e))?;
         if !plan.manifest_final.entries.is_empty() {
             let detail = if plan.notes.is_empty() {
                 "some connected entries could not be removed; the data folder was kept".to_string()

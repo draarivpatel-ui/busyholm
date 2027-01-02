@@ -82,10 +82,14 @@ fn disconnect_all_warns_about_removing_edited_hooks_even_when_it_deletes_the_fil
         doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 7.into();
         std::fs::write(&path, doc.to_string()).unwrap();
         let plan = inst.plan_disconnect(&[]).unwrap();
-        assert!(plan.files.iter().any(|f| f.path == path && f.new.is_none()));
-        // The Disconnect all dialog shows plan notes, without individual diffs.
-        assert!(plan.notes.iter().any(|n| n.contains("Stop") && n.contains("edit") && n.contains("remove")), "{:?}", plan.notes);
+        assert!(!plan.manifest_final.entries.is_empty());
+        assert!(plan.notes.iter().any(|n| n.contains("Stop") && n.contains("edit") && n.contains("left in place")), "{:?}", plan.notes);
         assert_eq!(parse(&std::fs::read(&path).unwrap()), doc);
+
+        let yes = inst.plan_disconnect_after_warning(&[]).unwrap();
+        assert!(yes.files.iter().any(|f| f.path == path && f.new.is_none()));
+        // The Disconnect all dialog shows plan notes, without individual diffs.
+        assert!(yes.notes.iter().any(|n| n.contains("Stop") && n.contains("edit") && n.contains("remove")), "{:?}", yes.notes);
     }
 }
 
@@ -107,7 +111,8 @@ fn edits_to_other_hooks_do_not_trigger_the_warning_or_hide_a_changed_busyholm_ho
     assert!(plan.notes.iter().any(|n| n.contains("Stop")));
     let after = parse(&sb.read_settings());
     assert_eq!(after["hooks"]["Stop"][0]["hooks"][0], other);
-    assert_eq!(after["hooks"]["Stop"][1]["hooks"][0], other);
+    assert_eq!(after["hooks"]["Stop"][1]["hooks"][0]["timeout"], 7);
+    assert_eq!(after["hooks"]["Stop"][1]["hooks"][1], other);
 }
 
 #[test]

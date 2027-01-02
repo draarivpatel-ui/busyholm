@@ -366,7 +366,6 @@ fn clear_stale_apply_lock(dir: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-
 const CLAUDE_EVENTS: [&str; 13] = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest",
     "PermissionDenied", "Notification", "Stop", "StopFailure", "SubagentStart", "SubagentStop",
@@ -863,7 +862,7 @@ impl Installer {
             let mut remove = BTreeSet::new();
             for (spec, changes, replaced) in parts {
                 let c = match spec {
-                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before, &|_| true),
+                    Spec::Hooks { .. } => ops::remove_hooks(text, doc, tag, &before, &|_, _| true),
                     Spec::Status { .. } if installed && changes.unchanged == 0 => {
                         ops::remove_statusline(text, doc, tag, replaced.as_deref(), None)
                     }
@@ -944,6 +943,14 @@ impl Installer {
 
     /// Plan a disconnect of `comps` (empty means everything in the manifest). Removes only entries we own.
     pub fn plan_disconnect(&self, comps: &[Component]) -> Result<Plan, InstallError> {
+        self.plan_disconnect_inner(comps, false)
+    }
+
+    pub fn plan_disconnect_after_warning(&self, comps: &[Component]) -> Result<Plan, InstallError> {
+        self.plan_disconnect_inner(comps, true)
+    }
+
+    fn plan_disconnect_inner(&self, comps: &[Component], allow_edits: bool) -> Result<Plan, InstallError> {
         self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
         let mut m = manifest_before.clone();
@@ -966,7 +973,7 @@ impl Installer {
             let all_here: Vec<ManifestEntry> = m.entries.iter().filter(|e| e.path == p).cloned().collect();
             let sel_here: Vec<ManifestEntry> = all_here.iter().filter(|e| selected(e)).cloned().collect();
             let all_selected = all_here.len() == sel_here.len();
-            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected, &mut notes)?;
+            let outcome = self.plan_config_remove(Path::new(&p), &tag, &sel_here, all_selected, allow_edits, &mut notes)?;
             match outcome {
                 Outcome::Skipped(note) => notes.push(note),
                 Outcome::Dropped(note, old) => {
@@ -1029,7 +1036,7 @@ impl Installer {
         Ok(Plan { files, notes, install: false, recheck, manifest_before, manifest_final: m })
     }
 
-    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool, notes: &mut Vec<String>) -> Result<Outcome, InstallError> {
+    fn plan_config_remove(&self, path: &Path, tag: &str, entries: &[ManifestEntry], all_selected: bool, allow_edits: bool, notes: &mut Vec<String>) -> Result<Outcome, InstallError> {
         let Some(old) = fsio::read_regular(path)? else {
             let away = !path.parent().is_some_and(Path::is_dir);
             let why = if away { "was not found; if its folder is on a disk that is away, the Busyholm entries are still in it" } else { "is already gone" };
@@ -1100,8 +1107,19 @@ impl Installer {
         let hooks_of = entries.iter().find(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks));
         let written = if hooks_of.is_some_and(|e| e.target == InstallTarget::CodexHooks) { self.codex_groups(tag) } else { self.claude_groups(tag) };
         let recorded = hooks_of.and_then(|e| e.owned.as_deref()).unwrap_or_default();
-        let take = |handler: &Value| ops::has_only_our_words(handler, &written[0].1, recorded);
-
+        let mut blocked_events: Vec<String> = Vec::new();
+        if !allow_edits {
+            for e in entries.iter().filter(|e| matches!(e.target, InstallTarget::ClaudeHooks | InstallTarget::CodexHooks)) {
+                for ev in ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default(), &written[0].1, recorded) {
+                    if !blocked_events.iter().any(|x| x.as_str() == ev) {
+                        blocked_events.push(ev.to_string());
+                    }
+                }
+            }
+        }
+        let take_hook = |event: &str, handler: &Value| {
+            ops::has_only_our_words(handler, &written[0].1, recorded) && (allow_edits || !blocked_events.iter().any(|ev| ev.as_str() == event))
+        };
         let mut all = Changes::default();
         let (mut hooks_sel, mut status_sel) = (false, false);
         let mut kept: Vec<String> = Vec::new();
@@ -1110,19 +1128,27 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
-                    let c = ops::remove_hooks(&text, &doc, tag, &before, &take);
-                    let mut edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
-                    edited.retain(|ev| !c.left_events.iter().any(|left| left == ev));
+                    let edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default(), &written[0].1, recorded);
+                    let c = ops::remove_hooks(&text, &doc, tag, &before, &take_hook);
+                    let mut command_left = c.left_events.clone();
+                    command_left.retain(|ev| !edited.iter().any(|e| *e == ev.as_str()));
                     if !edited.is_empty() {
-                        // Disconnect all displays the plan notes without the individual file diffs.
-                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
+                        if allow_edits {
+                            // Disconnect all displays the plan notes without the individual file diffs.
+                            notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}, including the changes made to them after they were connected.", edited.join(", "), path.display()));
+                        } else {
+                            kept.push(e.id.clone());
+                            kept_notes.push(format!("the Busyholm hooks for {} in {} were edited after they were connected, so they were left in place. Busyholm shows this warning before a confirmed disconnect removes them.", edited.join(", "), path.display()));
+                        }
                     }
-                    if !c.left_events.is_empty() {
-                        kept.push(e.id.clone());
+                    if !command_left.is_empty() {
+                        if !kept.iter().any(|id| id == &e.id) {
+                            kept.push(e.id.clone());
+                        }
                         // Claude hooks carry Busyholm's args beside the command, so a wrapper that keeps them
                         // has not finished what the sentence asks; Codex hooks are one shell line (no args).
                         let args = if e.target == InstallTarget::ClaudeHooks { " with none of Busyholm's args" } else { "" };
-                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", command_left.join(", ")));
                     }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
@@ -1157,11 +1183,21 @@ impl Installer {
                     let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
                     let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
                     let known = now.is_some_and(|now| ours.contains(&now));
-                    if !known && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
+                    let exact = ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone());
+                    if !known && !(sha.is_some() && exact) {
                         kept.push(e.id.clone());
                         let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
                         kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
                         continue;
+                    }
+                    if sha.is_none() && !exact {
+                        if allow_edits {
+                            notes.push(format!("Disconnect will remove the edited Busyholm status line in {}, including the changes made to it after it was connected.", path.display()));
+                        } else {
+                            kept.push(e.id.clone());
+                            kept_notes.push(format!("the Busyholm status line in {} was edited after it was connected, so it was left in place. Busyholm shows this warning before a confirmed disconnect removes it.", path.display()));
+                            continue;
+                        }
                     }
                     status_sel = true;
                     let c = ops::remove_statusline(&text, &doc, tag, replaced.as_deref(), owned.map(|o| o.sha256.as_str()));
@@ -1203,7 +1239,7 @@ impl Installer {
         }
 
         // check: only the selected parts changed, and everything else is as the file has it now
-        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel, &take)?;
+        verify_removal(path, &text, &new_text, tag, hooks_sel, status_sel, &take_hook)?;
 
         let new_bytes = new_text.into_bytes();
         let allowed: Vec<(usize, usize)> = {
@@ -1268,7 +1304,6 @@ impl Installer {
             }
         }
     }
-
 
     fn prepare(&self, plan: &Plan) -> Result<(), InstallError> {
         self.check_installer_paths()?;
@@ -1742,7 +1777,7 @@ impl Input {
 
 /// After a removal: other top-level keys unchanged, none of our entries left, and every event array equals
 /// the old one minus our handlers.
-fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool, take: &dyn Fn(&Value) -> bool) -> Result<(), InstallError> {
+fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_sel: bool, status_sel: bool, take: &dyn Fn(&str, &Value) -> bool) -> Result<(), InstallError> {
     let fail = |d: &str| InstallError::Verify { path: path.to_path_buf(), detail: d.to_string() };
     let (Some(old), Some(new)) = (parse_value(old_text), parse_value(new_text)) else { return Err(fail("a document could not be read back")) };
     if !matches!(span::parse(new_text), Ok(Parsed::Doc(_)) | Ok(Parsed::Empty { .. })) {
@@ -1783,7 +1818,7 @@ fn verify_removal(path: &Path, old_text: &str, new_text: &str, tag: &str, hooks_
             for g in groups {
                 match g.get("hooks").and_then(Value::as_array) {
                     Some(hs) => {
-                        let kept: Vec<Value> = hs.iter().filter(|h| !(ops::value_is_ours(h, tag) && take(h))).cloned().collect();
+                        let kept: Vec<Value> = hs.iter().filter(|h| !(ops::value_is_ours(h, tag) && take(ev, h))).cloned().collect();
                         if kept.len() == hs.len() {
                             expected.push(g.clone());
                         } else if !kept.is_empty() {

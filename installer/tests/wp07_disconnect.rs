@@ -418,7 +418,7 @@ fn a_hook_with_words_of_the_user_is_left_in_place() {
             let mut v = parse(&std::fs::read(&path).unwrap());
             let ours = v["hooks"]["Stop"].as_array().unwrap().len() - 1;
             edit(&mut v["hooks"]["Stop"][ours]["hooks"][0]);
-            // A changed timeout is no word of theirs: this hook goes, as before.
+            // A changed timeout is an edit of ours: a plain disconnect keeps it.
             v["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 9.into();
             let edited = v["hooks"]["Stop"].clone();
             std::fs::write(&path, v.to_string()).unwrap();
@@ -431,7 +431,13 @@ fn a_hook_with_words_of_the_user_is_left_in_place() {
             let note = plan.notes.iter().find(|n| n.contains("hooks for Stop differs")).unwrap_or_else(|| panic!("{name}: {:?}", plan.notes));
             // Claude hooks carry Busyholm's args beside the command, so the advice names them; Codex hooks are one line.
             assert_eq!(note.contains("with none of Busyholm's args"), part == Component::ClaudeHooks, "{name}: {note}");
-            assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", plan.notes);
+            assert!(plan.notes.iter().any(|n| n.contains("SessionStart") && n.contains("left in place")), "{name}: {:?}", plan.notes);
+            let after_plain = json!({ "hooks": { "SessionStart": v["hooks"]["SessionStart"].clone(), "Stop": edited.clone() } });
+            assert_eq!(parse(&std::fs::read(&path).unwrap()), after_plain, "{name}: a plain disconnect keeps the edits");
+
+            let yes = sb.installer().plan_disconnect_after_warning(&[]).unwrap();
+            assert!(yes.notes.iter().any(|n| n.contains("will remove") && n.contains("SessionStart") && !n.contains("Stop")), "{name}: {:?}", yes.notes);
+            sb.installer().apply(&yes).unwrap();
             assert_eq!(parse(&std::fs::read(&path).unwrap()), json!({ "hooks": { "Stop": edited } }), "{name}: only the changed one stays");
             assert!(sb.layout.shim_path().exists(), "{name}: it still needs the helper");
             // Again: nothing new to take, and the reason once more.
@@ -944,4 +950,55 @@ fn delete_everything_removes_an_interrupted_status_line_backup() {
         assert!(left.contains(&file));
         assert_eq!(std::fs::read(file).unwrap(), b"keep");
     }
+}
+
+/// Delete everything uses the same disconnect preview words. When Busyholm added a status line where
+/// there was none, a later padding or refresh edit is the user's edit: a plain plan keeps it, and the
+/// confirmed plan names the loss before removing it.
+#[test]
+fn an_edited_status_line_busyholm_added_is_named_before_it_is_removed() {
+    let sb = sandbox();
+    sb.write_settings(b"{}\n");
+    sb.install(&[Component::ClaudeStatusline]);
+    let mut v = parse(&sb.read_settings());
+    v["statusLine"]["padding"] = 3.into();
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(!plan.manifest_final.entries.is_empty());
+    assert!(plan.notes.iter().any(|n| n.contains("status line") && n.contains("left in place")), "{:?}", plan.notes);
+    sb.installer().apply(&plan).unwrap();
+    assert_eq!(parse(&sb.read_settings())["statusLine"]["padding"], 3);
+
+    let yes = sb.installer().plan_disconnect_after_warning(&[]).unwrap();
+    let note = yes.notes.iter().find(|n| n.contains("status line")).unwrap_or_else(|| panic!("{:?}", yes.notes));
+    assert!(note.contains("will remove"), "{note}");
+    assert!(note.contains("changes made to it"), "{note}");
+    assert!(yes.manifest_final.entries.is_empty(), "{:?}", yes.manifest_final.entries);
+    sb.installer().apply(&yes).unwrap();
+    assert_eq!(parse(&sb.read_settings()), json!({}));
+}
+
+/// Hook edits are kept by a plain disconnect and named as edits that a confirmed disconnect removes.
+#[test]
+fn an_edited_hook_note_says_the_changes_are_removed() {
+    let sb = sandbox();
+    sb.write_settings(b"{}\n");
+    sb.install(&[Component::ClaudeHooks]);
+    let mut v = parse(&sb.read_settings());
+    v["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 9.into();
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(!plan.manifest_final.entries.is_empty());
+    assert!(plan.notes.iter().any(|n| n.contains("Busyholm hooks for Stop") && n.contains("left in place")), "{:?}", plan.notes);
+    sb.installer().apply(&plan).unwrap();
+    assert_eq!(parse(&sb.read_settings())["hooks"]["Stop"][0]["hooks"][0]["timeout"], 9);
+
+    let yes = sb.installer().plan_disconnect_after_warning(&[]).unwrap();
+    let note = yes.notes.iter().find(|n| n.contains("will remove") && n.contains("Stop")).unwrap_or_else(|| panic!("{:?}", yes.notes));
+    assert!(note.contains("changes made to them"), "{note}");
+    assert!(yes.manifest_final.entries.is_empty(), "{:?}", yes.manifest_final.entries);
+    sb.installer().apply(&yes).unwrap();
+    assert!(parse(&sb.read_settings()).get("hooks").is_none());
 }

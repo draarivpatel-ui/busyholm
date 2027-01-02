@@ -823,14 +823,28 @@ function renderHistory() {
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
-  delBtn.addEventListener("click", () => {
+  delBtn.addEventListener("click", async () => {
     errEl.replaceChildren();
+    if (previewBusy) return;
+    previewBusy = true;
+    let r;
+    try {
+      r = await core.disconnectPreview([]);
+    } finally {
+      previewBusy = false;
+    }
+    if (!r || !r.ok) {
+      fill(errEl, h("p.field-error", { role: "alert" }, icon("warning"), h("span", { text: (r && r.error) || "Busyholm could not check what would be disconnected." })));
+      return;
+    }
+    const notes = (r.preview && r.preview.notes) || [];
     openDialog({
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
           text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
+        ...notes.map((t) => h("p.file-note", { text: t })),
       ],
       okLabel: "Delete everything",
       okClass: "btn danger solid",

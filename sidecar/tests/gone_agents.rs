@@ -220,6 +220,66 @@ fn a_waiting_child_kept_by_another_opencode_outlives_its_parents_server() {
 
 
 #[test]
+fn a_working_child_kept_by_another_opencode_outlives_its_parents_server() {
+    let parent = sha256_hex("parent");
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.created", "worker", json!({"pid": 7, "psid": parent}));
+    w.opencode_wire("session.busy", "worker", json!({"pid": 8, "psid": parent}));
+    assert_eq!(w.wait(6), 0);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 0);
+    let agents = w.core.snapshot().agents;
+    assert_eq!(agents.len(), 1, "the working child stays listed");
+    assert_eq!(agents[0].state, AgentState::Working);
+}
+
+#[test]
+fn the_living_childs_own_process_end_removes_it_later() {
+    let parent = sha256_hex("parent");
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.created", "worker", json!({"pid": 7, "psid": parent}));
+    w.opencode_wire("session.busy", "worker", json!({"pid": 8, "psid": parent}));
+    assert_eq!(w.wait(6), 0);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 0);
+    assert_eq!(w.core.snapshot().agents.len(), 1);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 9)]);
+    assert_eq!(w.wait(15), 0);
+    assert!(w.core.snapshot().agents.is_empty(), "the end of the child's own process closes it");
+}
+
+#[test]
+fn parent_and_child_on_one_process_end_together_without_a_leftover_row() {
+    let parent = sha256_hex("parent");
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.created", "worker", json!({"pid": 7, "psid": parent}));
+    w.opencode_wire("session.busy", "worker", json!({"pid": 7, "psid": parent}));
+    assert_eq!(w.wait(6), 0);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 0);
+    assert!(w.core.snapshot().agents.is_empty(), "both sessions of the closed process are gone");
+}
+
+#[test]
+fn a_child_that_never_named_its_process_stays_until_every_opencode_is_gone() {
+    let parent = sha256_hex("parent");
+    let mut w = World::new(vec![process("opencode", 7), process("opencode", 8)], |source| sidecar::opencode_adapter(OpenCodeAdapter::new("/data/opencode".into()), Some(Box::new(source))));
+    w.opencode_wire("session.busy", "parent", json!({"pid": 7}));
+    w.opencode_wire("session.created", "worker", json!({"psid": parent}));
+    w.opencode_wire("session.busy", "worker", json!({"psid": parent}));
+    assert_eq!(w.wait(6), 0);
+    *w.procs.0.lock().unwrap() = Ok(vec![process("opencode", 8)]);
+    assert_eq!(w.wait(15), 0);
+    assert_eq!(w.core.snapshot().agents.len(), 1, "another OpenCode can still speak for it");
+    *w.procs.0.lock().unwrap() = Ok(vec![]);
+    assert_eq!(w.wait(15), 0);
+    assert!(w.core.snapshot().agents.is_empty(), "once every OpenCode is gone it does not stay for ever");
+}
+
+#[test]
 fn a_stale_codex_stop_does_not_make_the_real_answer_stale() {
     let mut w = World::new(vec![process("codex", 7), process("codex", 8)], |source| sidecar::codex_adapter(CodexAdapter::new(), Some(Box::new(source))));
     w.hook("UserPromptSubmit", json!({"turn_id": "old"}));

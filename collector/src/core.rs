@@ -516,7 +516,7 @@ impl Collector {
         }
         // A keyed OpenCode ask that only arrives after its answer is stale too: it must not
         // create the resident that the answer was not allowed to create.
-        if new&&matches!(e.source,EventSource::Hook|EventSource::Plugin)&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
+        if new&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)
             &&e.request_id.as_ref().is_some_and(|r|self.answered.contains_key(&(e.root_id.clone(),e.instance.clone(),r.clone()))) {
             self.rejected+=1;return Ok(self.emit(Vec::new()));
         }

@@ -33,7 +33,6 @@ pub struct PendingAlert {
     pub last_confirmed_at: Ms,
 }
 
-
 /// The pending-alerts file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

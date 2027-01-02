@@ -174,21 +174,9 @@ impl Collector {
         }
         Ok(())
     }
-    /// Can this fresh alert be represented if a place is made for it? A late keyed duplicate is rejected
-    /// before this point. A source that cannot raise the alert, or a connector list with no place for its
-    /// connector, must not push an old row out only to be refused itself.
-    fn alert_can_be_represented(&self,e:&AgentEvent)->bool {
-        if !matches!(e.kind,E::NeedsPermission|E::NeedsAnswer) {return false;}
-        if !matches!(e.source,EventSource::Hook|EventSource::Plugin)||e.confidence!=Confidence::Exact {return false;}
-        if matches!(self.told.get(&e.agent),Some(HooksStatus::Missing|HooksStatus::Unsupported)) {return false;}
-        true
-    }
     fn ensure(&mut self,e:&AgentEvent,wall:u64,mono:u64,placeholder:bool)->Result<(),CoreError> {
         if self.instances.contains_key(&e.instance) {return Ok(());}
-        if self.instances.len()>=MAX_INSTANCES {
-            let connector_room=self.connectors.len()<MAX_ENTRIES||self.connectors.contains_key(&(e.agent,e.root_id.clone()));
-            if !self.alert_can_be_represented(e)||!connector_room||!self.evict_finished() {return Err(CoreError::Capacity);}
-        }
+        if self.instances.len()>=MAX_INSTANCES {return Err(CoreError::Capacity);}
         if !self.add_connector(e.agent,&e.root_id) {return Err(CoreError::Capacity);}
         let ordinal=self.ordinals.entry(e.agent).or_default();
         *ordinal=(*ordinal+1).min(999);
@@ -408,26 +396,6 @@ impl Collector {
         }
         self.dirty=true;
     }
-    /// Removes exactly one old confirmed-finished row to make room for a new open question. A row whose
-    /// end was only inferred after silence is not finished evidence. A row with a helper beneath it is not
-    /// a victim, whether that helper still names it as parent or was restored with only its session id.
-    /// The victim is not recorded as ended: the session may return on its next sign of life.
-    fn evict_finished(&mut self)->bool {
-        let victim=self.instances.iter()
-            .filter(|(id,i)|{
-                i.view.state==S::YourTurn&&!i.end_inferred&&!self.instances.values().any(|child|{
-                    child.view.parent.as_deref()==Some(id.as_str())
-                        ||(child.restored&&child.view.id!=id.as_str()&&child.view.session_id.as_deref()==Some(id.as_str()))
-                })
-            })
-            .min_by_key(|(_,i)|(i.state_at,i.view.id.clone()))
-            .map(|(id,_)|id.clone());
-        let Some(id)=victim else {return false};
-        self.instances.remove(&id);
-        self.silent.remove(&id);
-        self.dirty=true;true
-    }
-
     /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
     /// `ended`: the end is known. Silence is no proof of an end.
     fn remove_tree(&mut self,id:&str,all:bool,ended:bool) {
@@ -1034,13 +1002,13 @@ impl Collector {
     /// The write-generation time both persistence files share. After a clock rollback a confirmation can
     /// be later than now. It keeps its own time, so that nothing older can close the alert after a restart,
     /// and the file stays in order. This time is not part of the change comparison: rewriting is still
-    /// driven by the records, while every real write is ordered after the one before it.
+    /// driven by the records. A clock rollback can make it go backwards, so startup never trusts it alone.
     pub fn pending_saved_at(&self)->u64 {
         self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max)
     }
     pub fn pending_alerts_at(&self,saved_at:u64)->PendingAlerts {
         let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,open:self.pending_open_at(saved_at).entries,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
     }
     pub fn pending_alerts(&self)->PendingAlerts {
         self.pending_alerts_at(self.pending_saved_at())
@@ -1054,8 +1022,8 @@ impl Collector {
         for i in self.instances.values().filter(|i|i.view.state==S::NeedsYou) {
             if let (Some(request_id),Some(reason))=(&i.view.request_id,&i.view.reason) {
                 visible.push(OpenRequest{agent:i.view.id.clone(),request_id:request_id.clone(),reason:reason.clone(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at});
+                entries.extend(i.opencode_pending.iter().cloned());
             }
-            entries.extend(i.opencode_pending.iter().cloned());
         }
         PendingOpenRequests::new(saved_at,visible,entries)
     }
@@ -1076,16 +1044,12 @@ impl Collector {
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
-        let open_visible:Vec<_>=pending.alerts.iter().filter_map(|a|a.request_id.as_ref().map(|request_id|OpenRequest{agent:a.agent.clone(),request_id:request_id.clone(),reason:a.reason.clone(),since:a.since,last_confirmed_at:a.last_confirmed_at})).collect();
         for a in pending.alerts {
             // The wall clock may have been set back before or after the file was written (NTP, DST fixes): keep the alert,
             // and the time of its confirmation, which decides what is older than the alert.
             let mut a=a;a.since=a.since.min(a.last_confirmed_at).min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
-        }
-        if !pending.open.is_empty() {
-            self.restore_open(PendingOpenRequests::new(wall,open_visible,pending.open))?;
         }
         self.dirty=true;Ok(())
     }

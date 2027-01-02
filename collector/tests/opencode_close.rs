@@ -227,7 +227,6 @@ fn a_restart_brings_back_every_open_opencode_request() {
     let wire = serde_json::to_string(&visible).unwrap();
     assert!(!wire.contains(&hex(70)), "the hidden prompt is not written into the v1 file older versions read");
     let disk_visible: collector::contracts::pending_alerts::PendingAlerts = serde_json::from_str(&wire).unwrap();
-    assert!(disk_visible.open.is_empty());
     let mut disk = Collector::new(clock.clone(), 7);
     disk.restore_pending(disk_visible).unwrap();
     disk.restore_open(open).unwrap();
@@ -250,146 +249,38 @@ fn a_restart_brings_back_every_open_opencode_request() {
     assert_eq!(snap.agents[0].state, AgentState::Working);
 }
 
-/// At the resident limit a new open question replaces only the oldest finished row. Rows still
-/// working, waiting, limited or holding an unseen error are not the victim.
+/// A keyed prompt can be followed by a request with no id. That visible request cannot be written in
+/// the keyed sidecar, so the hidden prompts of its own session are left out too. The file still passes
+/// its validator, and another session keeps its hidden wait.
 #[test]
-fn a_new_question_at_the_limit_evicts_only_the_oldest_finished_row() {
+fn an_unkeyed_visible_request_does_not_break_the_keyed_sidecar() {
     let clock = Arc::new(FakeClock::new(NOW));
     let mut c = Collector::new(clock.clone(), 7);
-    for n in 1..=64 {
-        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
-        clock.advance(10);
-        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
-        clock.advance(10);
-        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
-        clock.advance(10);
+    for session in [1, 2] {
+        c.ingest(event("session_start", session, None, clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("turn_start", session, None, clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("needs_permission", session, Some(session * 10), clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("needs_answer", session, Some(session * 10 + 1), clock.now_ms())).unwrap();
+        clock.advance(100);
     }
-    assert_eq!(c.snapshot().agents.len(), 64);
-    clock.advance(1000);
-    c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap();
-    let snap = c.snapshot();
-    assert_eq!(snap.agents.len(), 64, "the hard row limit did not move");
-    assert_eq!(snap.attention.needs_you, 1, "the new question opened");
-    assert!(!snap.agents.iter().any(|a|a.id==hex(1)), "the oldest finished session left");
-    assert!(snap.agents.iter().any(|a|a.id==hex(2)), "the next finished session stays until it is needed");
-    assert!(snap.agents.iter().any(|a|a.id==hex(65)), "the asking session is present");
+    assert_eq!(c.pending_open().entries.len(), 2, "both sessions have one keyed prompt behind the visible one");
 
-    // If nothing finished, the same new question is still refused.
-    let clock = Arc::new(FakeClock::new(NOW));
-    let mut c = Collector::new(clock.clone(), 7);
-    for n in 1..=64 {
-        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
-        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
-    }
-    let err = c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap_err();
-    assert!(matches!(err, collector::CoreError::Capacity));
-    assert_eq!(c.snapshot().agents.len(), 64);
+    c.ingest(event("needs_answer", 1, None, clock.now_ms())).unwrap();
+    let open = c.pending_open();
+    open.validate().unwrap();
+    let wire = serde_json::to_vec(&open).unwrap();
+    let open: collector::PendingOpenRequests = serde_json::from_slice(&wire).unwrap();
+    open.validate().unwrap();
+    let first = hex(1);
+    let second = hex(2);
+    assert!(!open.visible.iter().any(|r| r.agent == first), "an unkeyed visible request has no keyed record");
+    assert!(!open.entries.iter().any(|r| r.agent == first), "hidden requests cannot be written without their visible record");
+    assert!(open.visible.iter().any(|r| r.agent == second && r.request_id == hex(21)), "the other session keeps its visible keyed request");
+    assert!(open.entries.iter().any(|r| r.agent == second && r.request_id == hex(20)), "the other session keeps its hidden wait");
 }
-
-
-/// A restored helper tied to its session only by `session_id` still counts as a helper beneath that
-/// session. Evicting the finished session must not take the waiting helper with it, and exactly one
-/// victim row leaves the list.
-#[test]
-fn eviction_does_not_take_a_restored_waiting_helper_with_its_session() {
-    let clock = Arc::new(FakeClock::new(NOW));
-    let mut original = Collector::new(clock.clone(), 7);
-    let mut start = event("session_start", 2, None, clock.now_ms());
-    start.session_id = Some(hex(1));
-    original.ingest(start).unwrap();
-    let mut ask = event("needs_permission", 2, Some(70), clock.now_ms());
-    ask.session_id = Some(hex(1));
-    original.ingest(ask).unwrap();
-    let saved = original.pending_alerts();
-
-    let clock = Arc::new(FakeClock::new(NOW));
-    let mut c = Collector::new(clock.clone(), 7);
-    c.restore_pending(saved).unwrap();
-    for n in 1..=1 {
-        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
-        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
-        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
-    }
-    for n in 10..=71 {
-        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
-        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
-        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
-    }
-    assert_eq!(c.snapshot().agents.len(), 64);
-    let before: std::collections::BTreeSet<_> = c.snapshot().agents.iter().map(|a| a.id.clone()).collect();
-    c.ingest(event("needs_answer", 100, Some(88), clock.now_ms())).unwrap();
-    let snap = c.snapshot();
-    let after: std::collections::BTreeSet<_> = snap.agents.iter().map(|a| a.id.clone()).collect();
-    let missing: Vec<_> = before.difference(&after).collect();
-    assert_eq!(missing.len(), 1, "exactly one victim row left: {missing:?}");
-    assert!(after.contains(&hex(1)), "the finished session was not a leaf because the restored helper belongs beneath it");
-    assert!(after.contains(&hex(2)), "the restored waiting helper stayed");
-    assert!(after.contains(&hex(100)), "the new question opened");
-    assert_eq!(snap.agents.len(), 64);
-}
-
-
-/// Making room is never a reason to evict when the new question cannot be represented: a seventeenth
-/// connector has no place in the connector list.
-#[test]
-fn eviction_does_not_happen_for_a_question_without_connector_capacity() {
-    let clock = Arc::new(FakeClock::new(NOW));
-    let mut c = Collector::new(clock.clone(), 7);
-    for root in 1..=16u64 {
-        for row in 0..4u64 {
-            let id = root * 10 + row;
-            let mut start = event("session_start", id, None, clock.now_ms());
-            start.root_id = hex(1000 + root);
-            c.ingest(start).unwrap();
-            let mut turn = event("turn_start", id, None, clock.now_ms());
-            turn.root_id = hex(1000 + root);
-            c.ingest(turn).unwrap();
-            let mut end = event("turn_end", id, None, clock.now_ms());
-            end.root_id = hex(1000 + root);
-            c.ingest(end).unwrap();
-        }
-    }
-    assert_eq!(c.snapshot().agents.len(), 64);
-    let mut ask = event("needs_answer", 500, Some(88), clock.now_ms());
-    ask.root_id = hex(1017);
-    let err = c.ingest(ask).unwrap_err();
-    assert!(matches!(err, collector::CoreError::Capacity));
-    assert_eq!(c.snapshot().agents.len(), 64, "no finished row was pushed out for a question that cannot be represented");
-    assert!(c.snapshot().agents.iter().any(|a| a.id == hex(10)), "even the oldest finished row stays");
-}
-
-/// Silence for ninety seconds is only an inferred end, not confirmation that a row finished. A newer
-/// confirmed finished row is the victim instead.
-#[test]
-fn eviction_never_chooses_a_row_whose_end_was_only_inferred() {
-    let clock = Arc::new(FakeClock::new(NOW));
-    let mut c = Collector::new(clock.clone(), 7);
-    c.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
-    c.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
-    clock.advance(91_000);
-    c.tick();
-    let inferred = c.snapshot().agents.into_iter().find(|a| a.id == hex(1)).unwrap();
-    assert_eq!(inferred.state, AgentState::YourTurn, "the silent row is finished only by inference");
-    assert_eq!(inferred.confidence, collector::contracts::common::Confidence::Inferred);
-
-    // This row finishes after the inferred state came into being, so the old age rule would choose
-    // the inferred row first. It is still not a confirmed finished row and must not be the victim.
-    c.ingest(event("session_start", 2, None, clock.now_ms())).unwrap();
-    c.ingest(event("turn_start", 2, None, clock.now_ms())).unwrap();
-    c.ingest(event("turn_end", 2, None, clock.now_ms())).unwrap();
-    for n in 3..=64 {
-        c.ingest(event("needs_permission", n, Some(n), clock.now_ms())).unwrap();
-    }
-    assert_eq!(c.snapshot().agents.len(), 64);
-
-    c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap();
-    let snap = c.snapshot();
-    assert!(snap.agents.iter().any(|a| a.id == hex(1)), "the inferred-finished row must stay");
-    assert!(!snap.agents.iter().any(|a| a.id == hex(2)), "the confirmed finished row was the one victim");
-    assert!(snap.agents.iter().any(|a| a.id == hex(65)), "the new question opened");
-}
-
-
 
 /// The ordering surfaces share comes from the collector, not the wall clock. A close after a rollback
 /// has an older wall time and still a newer order.

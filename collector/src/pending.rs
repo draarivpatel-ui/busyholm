@@ -6,14 +6,27 @@
 //! reasons and times only: no text, no paths. Older versions ignore the file. At startup it counts only
 //! when it is not older than `pending-alerts.json` and the overlapping visible records agree.
 
-use busyholm_contracts::common::Privacy;
-pub use busyholm_contracts::pending_alerts::OpenRequest;
+use busyholm_contracts::common::{NeedsYouReason, Privacy};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const FILE_NAME: &str = "pending-open.json";
 const MAX_ENTRIES: usize = 64 * 63;
 const MAX_VISIBLE: usize = 64;
+
+/// One keyed OpenCode prompt hidden behind the visible alert of `agent`. Ids, reasons and times only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRequest {
+    /// Snapshot agent id whose visible alert this prompt waits behind.
+    pub agent: String,
+    pub request_id: String,
+    pub reason: NeedsYouReason,
+    /// When the prompt started waiting.
+    pub since: u64,
+    /// The last time a fresh signal confirmed it.
+    pub last_confirmed_at: u64,
+}
 
 /// The complete private file. It is not a second public contract: the visible alert stays in
 /// `pending-alerts.json` so a person can go back to an older Busyholm.

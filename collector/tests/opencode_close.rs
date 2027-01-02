@@ -335,6 +335,14 @@ fn eviction_never_chooses_a_row_whose_end_was_only_inferred() {
     let mut c = Collector::new(clock.clone(), 7);
     c.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
     c.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(91_000);
+    c.tick();
+    let inferred = c.snapshot().agents.into_iter().find(|a| a.id == hex(1)).unwrap();
+    assert_eq!(inferred.state, AgentState::YourTurn, "the silent row is finished only by inference");
+    assert_eq!(inferred.confidence, collector::contracts::common::Confidence::Inferred);
+
+    // This row finishes after the inferred state came into being, so the old age rule would choose
+    // the inferred row first. It is still not a confirmed finished row and must not be the victim.
     c.ingest(event("session_start", 2, None, clock.now_ms())).unwrap();
     c.ingest(event("turn_start", 2, None, clock.now_ms())).unwrap();
     c.ingest(event("turn_end", 2, None, clock.now_ms())).unwrap();
@@ -342,9 +350,6 @@ fn eviction_never_chooses_a_row_whose_end_was_only_inferred() {
         c.ingest(event("needs_permission", n, Some(n), clock.now_ms())).unwrap();
     }
     assert_eq!(c.snapshot().agents.len(), 64);
-    clock.advance(91_000);
-    c.tick();
-    assert_eq!(c.snapshot().agents.iter().find(|a| a.id == hex(1)).unwrap().state, AgentState::YourTurn, "the silent row is only inferred finished");
 
     c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap();
     let snap = c.snapshot();
@@ -352,6 +357,7 @@ fn eviction_never_chooses_a_row_whose_end_was_only_inferred() {
     assert!(!snap.agents.iter().any(|a| a.id == hex(2)), "the confirmed finished row was the one victim");
     assert!(snap.agents.iter().any(|a| a.id == hex(65)), "the new question opened");
 }
+
 
 
 /// The ordering surfaces share comes from the collector, not the wall clock. A close after a rollback

@@ -1030,11 +1030,12 @@ impl Collector {
         if !valid {return Err(CoreError::InvalidEvent);}
         self.resumed_sessions=ids;Ok(())
     }
-    /// The stable confirmation time both persistence files share while their records are unchanged.
-    /// After a clock rollback a confirmation can be later than now. It keeps its own time, so that nothing
-    /// older can close the alert after a restart, and the file stays in order.
+    /// The write-generation time both persistence files share. After a clock rollback a confirmation can
+    /// be later than now. It keeps its own time, so that nothing older can close the alert after a restart,
+    /// and the file stays in order. This time is not part of the change comparison: rewriting is still
+    /// driven by the records, while every real write is ordered after the one before it.
     pub fn pending_saved_at(&self)->u64 {
-        self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|i.confirmed_at).max().unwrap_or_else(||self.clock.now_ms())
+        self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max)
     }
     pub fn pending_alerts_at(&self,saved_at:u64)->PendingAlerts {
         let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);

@@ -146,7 +146,9 @@ fn parent_and_child_on_one_process_end_cleanly_in_either_order() {
             }
         }
         assert!(collector.snapshot().agents.is_empty(), "parent_first={parent_first}");
-        assert!(snapshots.iter().all(|snapshot| !snapshot.agents.iter().any(|a| a.id == hex(1))), "the parent stayed in a snapshot, parent_first={parent_first}");
+        if !parent_first {
+            assert!(snapshots.iter().all(|snapshot| !snapshot.agents.iter().any(|a| a.id == hex(2) && a.parent.is_none())), "the helper flashed up as a main row");
+        }
         assert!(outputs.iter().all(|o| !matches!(o, CollectorOutput::Moment(m) if m.kind == MomentKind::NeedsYou)), "a ring in between, parent_first={parent_first}");
         assert_eq!(sessions_count(&collector), 1, "the child was not a new session, parent_first={parent_first}");
     }

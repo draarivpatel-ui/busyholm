@@ -739,11 +739,11 @@ export interface HitRect {
 }
 
 // ---------------------------------------------------------------------------
-// Settings v1: settings.json in the app data folder (SPEC 6.9). Every group is required.
+// Settings v2: settings.json in the app data folder (SPEC 6.9). Every group is required.
 // ---------------------------------------------------------------------------
 
 export interface Settings {
-  schema_version: 1;
+  schema_version: 2;
   strip: SettingsStrip;
   sky: SettingsSky;
   sound: SettingsSound;
@@ -767,6 +767,8 @@ export interface SettingsStrip {
   hover_fade: boolean;
   /** Default false. */
   show_over_fullscreen: boolean;
+  /** Default false. */
+  only_when_needed: boolean;
 }
 
 /** auto: the display with the Dock or taskbar, else the primary (default). named: a display by its OS name. */
@@ -939,7 +941,7 @@ export const CONTRACTS = {
   choices: "choices.v1.schema.json",
   world: "world.v1.schema.json",
   hitRects: "hit-rects.v1.schema.json",
-  settings: "settings.v1.schema.json",
+  settings: "settings.v2.schema.json",
   installManifest: "install-manifest.v1.schema.json",
   pendingAlerts: "pending-alerts.v1.schema.json",
 } as const;

@@ -25,6 +25,7 @@ pub mod shell;
 pub mod shell_env;
 pub mod sound;
 pub mod statusline;
+pub mod strip_need;
 pub mod testlog;
 pub mod world_inputs;
 

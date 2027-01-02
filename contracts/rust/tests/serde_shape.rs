@@ -143,10 +143,10 @@ fn hit_rects() -> Value {
 
 fn settings() -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "strip": { "enabled": true, "display": { "mode": "named", "name": "Studio Display" },
                    "height": 112, "layer_mode": "reserve_space", "hover_fade": true,
-                   "show_over_fullscreen": false },
+                   "show_over_fullscreen": false, "only_when_needed": false },
         "sky": { "mode": "usage_and_clock", "hemisphere": "south" },
         "sound": { "bell": true, "volume": 0.5, "quiet_hours": { "start": "22:00", "end": "07:30" } },
         "notifications": { "needs_you": true, "renotify": true, "long_turn": true, "errors": false },

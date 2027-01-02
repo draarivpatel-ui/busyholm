@@ -109,7 +109,7 @@ pub fn pick_monitor(ms: &[MonitorInfo], named: Option<&str>, os: Os) -> Option<u
 }
 
 /// The strip spans the work area's width and sits on its bottom edge. `height` is in logical
-/// pixels (Settings v1 `strip.height`) and is clamped to 72..=160.
+/// pixels (Settings v2 `strip.height`) and is clamped to 72..=160.
 pub fn strip_rect(work: PRect, scale: f64, height: u8) -> PRect {
     let h_logical = height.clamp(MIN_HEIGHT, MAX_HEIGHT) as f64;
     let h = ((h_logical * scale).round() as u32).min(work.h).max(1);

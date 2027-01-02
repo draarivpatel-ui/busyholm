@@ -88,7 +88,7 @@ export async function fixtures(contract) {
   return names.map((n) => ({ name: n, data: JSON.parse(readFileSync(join(dir, n), 'utf8')) }));
 }
 
-export const DEFAULT_SETTINGS = JSON.parse(readFileSync(join(REPO, 'fixtures', 'contracts', 'settings.v1', 'valid', '001-defaults-full.json'), 'utf8'));
+export const DEFAULT_SETTINGS = JSON.parse(readFileSync(join(REPO, 'fixtures', 'contracts', 'settings.v2', 'valid', '001-defaults-full.json'), 'utf8'));
 
 export const CONNECT = {
   parts: [

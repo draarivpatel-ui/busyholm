@@ -1,4 +1,4 @@
-//! Settings v1 store: defaults on first run (SPEC 6.9 and Revision 1), atomic round trip, invalid
+//! Settings v2 store: defaults on first run (SPEC 6.9 and Revision 1), atomic round trip, invalid
 //! values refused, a corrupt file replaced but kept for inspection.
 mod common;
 
@@ -21,6 +21,7 @@ fn first_run_writes_the_defaults() {
     assert_eq!(s.strip.display, StripDisplay::Auto {});
     assert!(s.strip.hover_fade);
     assert!(!s.strip.show_over_fullscreen);
+    assert!(!s.strip.only_when_needed, "the strip stays visible by default");
     assert_eq!(s.ambient.idle_minutes, None, "ambient is manual by default (Revision 1)");
     assert!(!s.other.launch_at_login, "autostart is off by default");
     let (again, note) = SettingsStore::load(&dir).unwrap();
@@ -63,6 +64,25 @@ fn turning_the_bell_on_recreates_the_migration_marker() {
     assert!(marker.exists(), "switching the bell on also preserves that explicit choice");
     let (again, _) = SettingsStore::load(&dir).unwrap();
     assert!(again.get().sound.bell, "the explicit on survives the next start even after the first marker was lost");
+}
+
+#[test]
+fn settings_v1_files_are_migrated_and_rewritten() {
+    let dir = common::temp_dir("settings-v1-migration");
+    let mut v = serde_json::to_value(defaults()).unwrap();
+    v["schema_version"] = serde_json::json!(1);
+    v["strip"]["height"] = serde_json::json!(120);
+    v["strip"].as_object_mut().unwrap().remove("only_when_needed");
+    std::fs::write(dir.join("settings.json"), serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+
+    let (store, note) = SettingsStore::load(&dir).unwrap();
+    assert_eq!(note, LoadNote::Loaded);
+    assert_eq!(store.get().strip.height, 120, "the old values survive migration");
+    assert!(!store.get().strip.only_when_needed, "the new choice starts at its documented default");
+    let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(rewritten["schema_version"], serde_json::json!(2));
+    assert_eq!(rewritten["strip"]["only_when_needed"], serde_json::json!(false));
+    assert_eq!(SettingsStore::load(&dir).unwrap().1, LoadNote::Loaded);
 }
 
 #[test]

@@ -627,7 +627,7 @@ fn p2_renotify_turned_on_mid_episode_does_not_fire_and_turned_off_before_due_con
 
 #[test]
 fn p3_prefs_from_settings_reads_the_notifications_block() {
-    let mut v = read_fixture("settings.v1/valid/001-defaults-full.json");
+    let mut v = read_fixture("settings.v2/valid/001-defaults-full.json");
     v["notifications"] = json!({ "needs_you": true, "renotify": false, "long_turn": true, "errors": false });
     let s: Settings = from_value(v).unwrap();
     assert_eq!(Prefs::from(&s), Prefs { needs_you: true, renotify: false, long_turn: true, errors: false });

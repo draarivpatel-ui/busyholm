@@ -62,6 +62,48 @@ jobs:
             exit 1
           fi
 
+  ui-browser:
+    name: UI browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install pinned npm dependencies
+        run: |
+          npm ci
+          npm ci --prefix world/art
+          npm ci --ignore-scripts --prefix ui/test/browser/tools
+      - name: Run the UI browser tests in Chrome
+        id: browser-tests
+        # Finish before the job's 8 minute limit so the log upload below still runs if the tests hang.
+        timeout-minutes: 7
+        run: |
+          set -o pipefail
+          export PLAYWRIGHT_PATH="$GITHUB_WORKSPACE/ui/test/browser/tools/node_modules/playwright-core"
+          export AXE_PATH="$GITHUB_WORKSPACE/ui/test/browser/tools/node_modules/axe-core"
+          cd ui
+          npm run test:browser 2>&1 | tee "$RUNNER_TEMP/ui-browser.log"
+        env:
+          BH_BROWSER: chromium
+      - name: Keep the test log for three days
+        if: always() && steps['browser-tests'].outcome != 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui-browser-log-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-browser.log
+          if-no-files-found: error
+          retention-days: 3
+
   rust:
     name: Rust tests (macos-latest)
     runs-on: macos-latest
@@ -354,7 +396,7 @@ jobs:
   # One name to look at, and to require, however many jobs there are.
   test:
     name: test
-    needs: [web, rust, app, windows, windows-desktop]
+    needs: [web, ui-browser, rust, app, windows, windows-desktop]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -363,8 +405,9 @@ jobs:
       - name: All jobs passed
         env:
           WEB: ${{ needs.web.result }}
+          UI_BROWSER: ${{ needs.ui-browser.result }}
           RUST: ${{ needs.rust.result }}
           APP: ${{ needs.app.result }}
           WINDOWS: ${{ needs.windows.result }}
           DESKTOP: ${{ needs.windows-desktop.result }}
-        run: test "$WEB $RUST $APP $WINDOWS $DESKTOP" = "success success success success success"
+        run: test "$WEB $UI_BROWSER $RUST $APP $WINDOWS $DESKTOP" = "success success success success success success"

@@ -2,10 +2,11 @@
 
 ## 0.1.16
 
-- Restarting Busyholm no longer forgets older OpenCode requests waiting behind the newest one.
-- A late or repeated Codex prompt of the same turn no longer closes the question that turn is still asking.
-- Moving the clock back can no longer leave an answered request ringing.
-- Delete everything now warns you about edited or left-over Busyholm entries before you confirm. If your agents' settings files change while that question is open, nothing is stopped or deleted.
+- Restarting Busyholm can bring back older OpenCode requests behind the newest one in the same chat when those requests have names. A request without a name, or going back to an older Busyholm in between, can still hide earlier requests.
+- After you answer the newest OpenCode request, the strip, card and waiting list follow the older request still waiting without ringing again.
+- When Busyholm recognizes the same Codex turn, a repeated prompt no longer closes its open question. A command you decline in that turn ends its permission when Busyholm can tell it is that command.
+- While Busyholm is running, older information that arrives late no longer brings back a cleared request after a clock change. An answer recorded while Busyholm is closed can still be missed if the clock moves back.
+- Delete everything now warns you before it removes edited or left-over Busyholm entries, including copies under other event names. If your agents' settings files change while that question is open, nothing is stopped or deleted.
 
 ## 0.1.15
 

@@ -61,7 +61,7 @@ body.onboarding { overflow: hidden; background: var(--surface-solid); }
 .ob-file-head { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-bottom: 1px solid var(--hairline); font-size: 12px; }
 .ob-file-head .icon { width: 14px; height: 14px; color: var(--text-tertiary); }
 .ob-file-head code { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.ob-tag { margin-left: auto; font-size: 10.5px; font-weight: 650; padding: 1px 7px; border-radius: 8px; color: var(--accent); background: var(--accent-wash); }
+.ob-tag { flex: none; margin-left: auto; font-size: 10.5px; font-weight: 650; padding: 1px 7px; border-radius: 8px; color: var(--accent); background: var(--accent-wash); white-space: nowrap; }
 pre.diff { margin: 0; padding: 8px 0; max-height: 190px; overflow: auto; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; background: var(--surface-sunken); }
 pre.diff:focus-visible { outline-offset: -2px; }
 .dl { display: block; padding: 0 12px; white-space: pre; }

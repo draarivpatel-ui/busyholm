@@ -1,4 +1,4 @@
-# Third-party notices for Busyholm 0.1.14
+# Third-party notices for Busyholm 0.1.15
 
 Busyholm itself is released under the MIT License (Copyright (c) 2026 Busyholm contributors; the full text is the
 LICENSE file in the public repository). The app is built from open source packages made by other people. This page
@@ -15,7 +15,7 @@ repeating it.
 
 ## How this list was made
 
-- Date: 2027-01-03. Source: the Busyholm 0.1.14 source (this repository). Target: `aarch64-apple-darwin` (Apple
+- Date: 2027-01-04. Source: the Busyholm 0.1.15 source (this repository). Target: `aarch64-apple-darwin` (Apple
   Silicon).
 - Rust: `cargo metadata --offline --locked --filter-platform aarch64-apple-darwin`, run on `app/src-tauri/Cargo.toml`
   with `--features collector` (the feature the release build uses) and on the root `Cargo.toml`. "Shipped" means
@@ -25,11 +25,11 @@ repeating it.
   `world/art/package-lock.json`), filtered to macOS arm64.
 - The licence check read the packages the build had already fetched. It passed: 348 package entries, 0 errors, every
   installed licence text found.
-- Lock file SHA-256 in this repository at version 0.1.14:
-  - `Cargo.lock`: `9b62ca6fe25a200284ea728536c6959906b34e2eec5e8ca599bd1e538a9d050b`
-  - `app/src-tauri/Cargo.lock`: `dcf34c00c8edc6a4b493bee03f26ab6650c65e4457e717ddc51f4949244fb8ea`
+- Lock file SHA-256 in this repository at version 0.1.15:
+  - `Cargo.lock`: `57a15d381d69f6b6637f2d53d2013f2002fb9094ed54835f4774e5c9a6e42c5e`
+  - `app/src-tauri/Cargo.lock`: `6235edf331804747f5e901e412ba46da07d005ccac74634e418fe166240360f8`
   - `package-lock.json`: `5b5298870a04754faacd932f74133ae522ad8a5458d9bcfdd24d29556c061a8d`
-  - `app/package-lock.json`: `f351b0597359010b168a0e78472688604666da73c1fc1c0c53d4781fd44e9ecc`
+  - `app/package-lock.json`: `f1f69f46fb36ec4f63bc165cdb61d0c1c9e476a32f429b8e498dea6a120ff656`
   - `world/art/package-lock.json`: `20e211bafdd8e2c68bfa3a952a8f2fa4b89bd18b57e5f6702e3f13033ce6559e`
 
 ## Summary of the shipped Rust packages (272)

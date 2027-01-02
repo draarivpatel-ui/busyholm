@@ -128,6 +128,7 @@ function stripJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
   const villageB = makeBand(k, 0, 0, W, SIZES.stripHeight);
   const reedsB = makeBand(k, 0, SIZES.stripHeight - 26, W, 26);
   const X = (x: number) => mapX(xf, x);
+  const bl = params.backlightBoost > 1 ? (params.backlightBoost - 1) * 1.1 : 0;
   const jobs: Job[] = [
     () => {
       const F = frameFor(skyB, view, sky, shadow, season, seed);
@@ -165,10 +166,7 @@ function stripJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
       });
       litLayer(backB, light, seed, { gap: 0.4 * sg, haze: HAZE.river, shadowGain: 0.5, lightGain: 0.6 }, (P) => drawRiver(L(P)));
     },
-    () => {
-      const bl = params.backlightBoost > 1 ? (params.backlightBoost - 1) * 1.1 : 0;
-      villageInto(villageB, inp, light, X, W, SIZES.stripHeight, bl);
-    },
+    ...villageJobs(villageB, inp, light, X, W, SIZES.stripHeight, bl),
     () => {
       const reedGap = params.deepForeground ? 2.5 : 1.6;
       const reedShadow = params.deepForeground ? 1.6 : 1.2;
@@ -201,24 +199,17 @@ function stripJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
   return jobs;
 }
 
-/** Fog, near water, bank (with contact shadows and creeks), trees, structures, decorations, lit windows. */
-function villageInto(b: Band, inp: PlaneInput, light: Light, X: (x: number) => number, W: number, H: number, backlight: number): void {
+/** Fog, near water, bank (with contact shadows and creeks), trees, structures, decorations, lit windows.
+ * Each lit layer is its own job so print captures can yield between them. */
+function villageJobs(b: Band, inp: PlaneInput, light: Light, X: (x: number) => number, W: number, H: number, backlight: number): Job[] {
   const { atlas, layout, sky, season, seed, dark, xf } = inp;
   const variant = inp.variant ?? xf.variant ?? 'default';
   const params = getVariantParams(variant);
   const shadow = light.shadow;
-  const F = frameFor(b, kitView(xf), sky, shadow, season, seed);
-  drawFog(F, 0);
   const creeks: [number, number][] = [];
   for (const s of layout.structures) if (s.def.creek && s.stage >= 1) creeks.push([X(s.x) + s.def.creek.x0, X(s.x) + s.def.creek.x1]);
   const W2 = b.x0 + b.w + 20;
   const shade = xf.surface === 'ambient' ? { color: mix(tok('riverDeep'), tok('ink'), 0.45), top: 0, bottom: 0.8 } : undefined;
-  litLayer(b, light, seed, { gap: 0, haze: HAZE.nearWater, lightGain: 0.6, shade }, (P) => drawNearWater({ P, W: W2, seed, season }, H as typeof SIZES.stripHeight));
-  litLayer(b, light, seed, { gap: 1.4, haze: HAZE.bank, backlight: backlight * 0.8, rim: backlight * 0.5 }, (P) => {
-    drawBank({ P, W: W2, seed, season, creeks }, SIZES.stripHeight);
-    for (const s of layout.structures) if (!s.def.creek) contact(P, shadow, X(s.x), s.def.w * (s.stage === 1 ? 0.8 : 0.95));
-    for (const t of layout.trees) contact(P, shadow, X(t.x), 14, 0.7);
-  });
   // edge groves on strips wider than the authored map (as the kit's scene does)
   const edge: { x: number; id: string }[] = [];
   const margin = xf.surface === 'strip' ? (W - CANON_W) / 2 : 0;
@@ -234,26 +225,38 @@ function villageInto(b: Band, inp: PlaneInput, light: Light, X: (x: number) => n
     }
   }
   const rim = backlight * 0.9;
-  litLayer(b, light, seed, { gap: 2.0, haze: 0.03, backlight: backlight * 0.7, rim }, (P) => {
-    for (const t of [...layout.trees.filter((t) => t.behind), ...edge]) drawFrame(P.ctx, atlas, t.id, X(t.x), GROUND - 1.5);
-  });
-  litLayer(b, light, seed, { gap: 2.2, haze: 0, backlight, rim }, (P) => {
-    for (const s of layout.structures) drawFrame(P.ctx, atlas, s.sprite, X(s.x), GROUND);
-    for (const t of layout.trees.filter((t) => !t.behind)) drawFrame(P.ctx, atlas, t.id, X(t.x), GROUND + 0.5);
-  });
+  const jobs: Job[] = [
+    () => {
+      const F = frameFor(b, kitView(xf), sky, shadow, season, seed);
+      drawFog(F, 0);
+    },
+    () => litLayer(b, light, seed, { gap: 0, haze: HAZE.nearWater, lightGain: 0.6, shade }, (P) => drawNearWater({ P, W: W2, seed, season }, H as typeof SIZES.stripHeight)),
+    () => litLayer(b, light, seed, { gap: 1.4, haze: HAZE.bank, backlight: backlight * 0.8, rim: backlight * 0.5 }, (P) => {
+      drawBank({ P, W: W2, seed, season, creeks }, SIZES.stripHeight);
+      for (const s of layout.structures) if (!s.def.creek) contact(P, shadow, X(s.x), s.def.w * (s.stage === 1 ? 0.8 : 0.95));
+      for (const t of layout.trees) contact(P, shadow, X(t.x), 14, 0.7);
+    }),
+    () => litLayer(b, light, seed, { gap: 2.0, haze: 0.03, backlight: backlight * 0.7, rim }, (P) => {
+      for (const t of [...layout.trees.filter((t) => t.behind), ...edge]) drawFrame(P.ctx, atlas, t.id, X(t.x), GROUND - 1.5);
+    }),
+    () => litLayer(b, light, seed, { gap: 2.2, haze: 0, backlight, rim }, (P) => {
+      for (const s of layout.structures) drawFrame(P.ctx, atlas, s.sprite, X(s.x), GROUND);
+      for (const t of layout.trees.filter((t) => !t.behind)) drawFrame(P.ctx, atlas, t.id, X(t.x), GROUND + 0.5);
+    }),
+  ];
   if (layout.decorations.length) {
-    litLayer(b, light, seed, { gap: 0.9, haze: 0, backlight, rim }, (P) => {
+    jobs.push(() => litLayer(b, light, seed, { gap: 0.9, haze: 0, backlight, rim }, (P) => {
       for (const d of layout.decorations) drawFrame(P.ctx, atlas, d.id, X(d.x), SIZES.groundY + 0.5);
-    });
+    }));
   }
   if (params.lanternLight) {
-    litLayer(b, light, seed, { gap: 1.1, haze: 0, backlight, rim }, (P) => {
+    jobs.push(() => litLayer(b, light, seed, { gap: 1.1, haze: 0, backlight, rim }, (P) => {
       drawDecorativeLanterns(P, layout, X, SIZES.groundY + 0.5, Math.max(sky.lamps, sky.daylight < 0.6 ? 0.45 : 0));
-    });
+    }));
   }
   if (sky.lamps > 0.02) {
     // lanterns light one by one: each structure has its own seeded threshold on the evening's lamp level
-    emissiveOn(b, seed, (P) => {
+    jobs.push(() => emissiveOn(b, seed, (P) => {
       for (const s of layout.structures) {
         if (s.kind === 'campfire' || dark.has(s.id)) continue;
         const off = (hash(seed, s.x | 0, 31) % 1000) / 1000 * 0.45;
@@ -275,8 +278,9 @@ function villageInto(b: Band, inp: PlaneInput, light: Light, X: (x: number) => n
           }
         }
       }
-    });
+    }));
   }
+  return jobs;
 }
 
 function contact(P: Parameters<Parameters<typeof litLayer>[4]>[0], sp: ShadowParams, x: number, w: number, alpha = 1): void {
@@ -415,7 +419,7 @@ function ambientJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
       litLayer(river.band, light, seed, { gap: 0.8 * sg, haze: 0.12 }, (P) => drawFarBank(L(P, river.band.w), LAND.riverTop - 1.5, LAND.riverTop + 3));
       litLayer(river.band, light, seed, { gap: 0.4 * sg, haze: HAZE.river, shadowGain: 0.5, lightGain: 0.6 }, (P) => drawRiver(L(P, river.band.w)));
     },
-    () => villageInto(village.band, inp, light, (x) => x, CANON_W + 40, y1 + 2, bl),
+    ...villageJobs(village.band, inp, light, (x) => x, CANON_W + 40, y1 + 2, bl),
     () => litLayer(reeds.band, light, seed, { gap: 1.6 * sg, haze: 0, shadowGain: params.extraPaperLayers ? 1.4 : 1.2, backlight: bl * 1.3, rim: bl * 0.6, lightGain: 0.8 }, (P) => drawReeds({ P, W: CANON_W + 40, seed, season })),
     () => litLayer(fore.band, light, seed + 5, { gap: 2.6 * sg, haze: 0, shadowGain: params.deepForeground ? 1.6 : 1.3, backlight: bl * 1.4, rim: bl * 0.6, lightGain: 0.55 }, (P) => drawForeground(P, fore.band, foreTop, season, seed)),
     ...(foreNear

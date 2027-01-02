@@ -379,7 +379,7 @@ function drawPostmark(g: Ctx2D, shape: PostcardShape, date: Date): void {
 function drawMessage(g: Ctx2D, shape: PostcardShape, raw: string): void {
   const message = clampMessage(raw);
   if (!message) return;
-  const box = shape === 'wide' ? { x: 350, y: 166, w: 114, h: 72 } : { x: 20, y: 301, w: 230, h: 28 };
+  const box = shape === 'wide' ? { x: 368, y: 166, w: 96, h: 72 } : { x: 20, y: 301, w: 230, h: 28 };
   const family = messageFont(message);
   const startSize = shape === 'wide' ? 6.4 : 7.4;
   const maxLines = shape === 'wide' ? 4 : 2;

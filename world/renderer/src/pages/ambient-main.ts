@@ -1,11 +1,11 @@
-/** ambient.html (WP-02 page contract): the fullscreen ambient view; any key, click or 8 px move exits. */
+/** ambient.html (WP-02 page contract): the fullscreen ambient view; ordinary keys, clicks or an 8 px move exit. */
 import { startPage } from './glue.ts';
 import { mountNeedsYouCard } from './card.ts';
 
 const { r, now } = startPage('ambient');
 mountNeedsYouCard(r, now);
 
-// The one intentional control inside the scene. Every other key, click or large movement still exits.
+// The one intentional control inside the scene. Ordinary keys, clicks and large movements still exit.
 function mountPostcardButton(): void {
   const boot = (window as unknown as { __BUSYHOLM_BOOT__?: { os?: string } }).__BUSYHOLM_BOOT__;
   if (boot?.os !== 'macos' || !window.__TAURI__) return;
@@ -17,7 +17,7 @@ function mountPostcardButton(): void {
     position: 'fixed', right: 'max(22px, env(safe-area-inset-right))', bottom: 'max(22px, env(safe-area-inset-bottom))',
     zIndex: '4', font: '600 15px -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
     color: '#2B2A33', background: 'rgba(247,238,220,0.88)', border: '1px solid rgba(43,42,51,0.24)',
-    borderRadius: '999px', padding: '10px 15px', boxShadow: '0 3px 14px rgba(20,20,30,0.24)', cursor: 'pointer',
+    borderRadius: '999px', padding: '10px 15px', boxShadow: '0 3px 14px rgba(20,20,30,0.24)', cursor: 'default',
   });
   b.addEventListener('mousedown', (e) => e.stopPropagation());
   b.addEventListener('keydown', (e) => {
@@ -38,8 +38,7 @@ let origin: [number, number] | null = null;
 const exit = () => void window.__TAURI__?.core.invoke('bh_ambient_exit').catch(() => undefined);
 const openPostcard = () => void window.__TAURI__?.core.invoke('bh_open', { surface: 'postcard' }).then(exit).catch(() => undefined);
 addEventListener('keydown', (e) => {
-  // A mouse cannot cross the screensaver-like motion guard to reach the corner button, so the
-  // ambient entry is deliberately keyboard-first. Tab can still focus the button itself.
+  // P is the direct keyboard entry; Tab can focus the corner button itself.
   if (settled() && !e.repeat && e.key.toLowerCase() === 'p') {
     e.preventDefault();
     openPostcard();

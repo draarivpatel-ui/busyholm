@@ -1638,7 +1638,7 @@ pub fn run() {
                 std::thread::spawn(move || {
                     // The postcard acceptance run lets the strip finish its one-time startup planes first;
                     // the measurement is then about postcard work, not the boot the strip already had to do.
-                    let wait = if cfg!(debug_assertions) && std::env::var_os("BUSYHOLM_POSTCARD_TEST").is_some() { 7500 } else { 2500 };
+                    let wait = if cfg!(debug_assertions) && std::env::var_os("BUSYHOLM_POSTCARD_TEST").is_some() { 6200 } else { 2500 };
                     std::thread::sleep(Duration::from_millis(wait));
                     for s in &list {
                         c.open_surface(s);

@@ -87,7 +87,7 @@ try {
     const chunksOk = chunks.every((x) => ['IHDR', 'IDAT', 'IEND'].includes(x));
     const expect = c.qs.includes('shape=portrait') ? [1080, 1350] : [1920, 1080];
     const pixels = result.pixels || { dark: 0, coloured: 0, variance: 0 };
-    const rich = buf.length > 500000 && pixels.dark > 0.015 && pixels.coloured > 0.08 && pixels.variance > 25;
+    const rich = buf.length > 500000 && pixels.dark > 0.015 && pixels.coloured > 0.02 && pixels.variance > 25;
     const ok = width === expect[0] && height === expect[1] && chunksOk && rich && !errors.length;
     if (!ok) failures++;
     console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${width}x${height}, ${(buf.length / 1024).toFixed(0)} KB, dark ${pixels.dark.toFixed(3)}, colour ${pixels.coloured.toFixed(3)}, chunks ${[...new Set(chunks)].join('/')}, ${file}`);

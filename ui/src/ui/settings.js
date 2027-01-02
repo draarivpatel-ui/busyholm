@@ -651,6 +651,7 @@ function buildAgents() {
 
   return [
     h("p.intro", { text: "Hooks let a resident ring the bell and raise a flag when your agent needs you. Busyholm reads your agents' activity logs and transcripts to count events and never keeps, shows or sends their text; from hooks, only event types, ids, timings, counts and which app the agent runs in ever leave the agent process over loopback." }),
+    note("Busyholm connects one folder per agent at a time. A folder set only inside one terminal is not seen by the app."),
     caption("Connections", "cap-connections"),
     hookList,
     usageRow,

@@ -1,10 +1,13 @@
-//! Where the agents keep their files, when the user moved them with `CLAUDE_CONFIG_DIR` or `CODEX_HOME`.
+//! Where the agents keep their files, when the user moved them with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
+//! OpenCode's config and XDG folders.
 //!
 //! Those variables are normally exported in a shell start-up file such as `~/.zshrc`. An app opened from
-//! Finder, the Dock or at login does not get them on macOS, so Busyholm would connect `~/.claude` while
-//! Claude Code uses another folder. So the login shell is asked once for these two variables, and for
-//! nothing else, when the app was not started from a terminal. The installer and the collector both ask
-//! [`var`], so they always agree.
+//! Finder, the Dock or at login does not get them on macOS, so Busyholm would connect `~/.claude` or
+//! `~/.config/opencode` while the agent uses another folder. So the login shell is asked once for these
+//! variables, and for nothing else, when the app was not started from a terminal. The installer and the
+//! collector both ask [`var`], so they always agree. The answers are only returned to those callers: they
+//! are never put into Busyholm's own environment, so they do not move Busyholm's data folder or change a
+//! child process.
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 2] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
+pub const NAMES: [&str; 5] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"];
 /// A start-up file that takes longer than this is not waited for; the default folders are used.
 const LIMIT: Duration = Duration::from_secs(5);
 /// Start-up files print a greeting, not a megabyte: reading stops there.
@@ -49,10 +52,26 @@ fn must_ask(macos: bool, get: &dyn Fn(&str) -> Option<OsString>) -> bool {
     macos && get("TERM").is_none() && NAMES.iter().any(|n| get(n).is_none())
 }
 
+/// One `printenv` between every pair of marks, in the same order as [`NAMES`]. The names are fixed here,
+/// never taken from the shell, so no start-up file can change the command.
+fn script() -> String {
+    let mut out = String::new();
+    for name in NAMES {
+        out.push_str("printf ");
+        out.push_str(MARK);
+        out.push_str("; /usr/bin/printenv ");
+        out.push_str(name);
+        out.push_str("; ");
+    }
+    out.push_str("printf ");
+    out.push_str(MARK);
+    out
+}
+
 /// Run `shell` as an interactive login shell and read the variables. Only absolute paths count; any
 /// failure means none. What the start-up files print is cut away by the marks.
 pub fn ask(shell: &Path, limit: Duration) -> Found {
-    let script = format!("printf {MARK}; /usr/bin/printenv {}; printf {MARK}; /usr/bin/printenv {}; printf {MARK}", NAMES[0], NAMES[1]);
+    let script = script();
     let started = Instant::now();
     let child = Command::new(shell)
         .args(["-ilc", &script])
@@ -105,18 +124,47 @@ mod tests {
     fn a_terminal_start_never_runs_the_shell() {
         let env = |set: &'static [&'static str]| move |k: &str| set.contains(&k).then(|| OsString::from("/x"));
         assert!(must_ask(true, &env(&[])));
-        assert!(must_ask(true, &env(&["CODEX_HOME"])), "one of the two is still unknown");
+        assert!(must_ask(true, &env(&["CODEX_HOME"])), "one of the five is still unknown");
+        assert!(must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME"])), "the OpenCode folders are still unknown");
         assert!(!must_ask(true, &env(&["TERM"])));
-        assert!(!must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME"])));
+        assert!(!must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"])));
         assert!(!must_ask(false, &env(&[])));
     }
 
     #[test]
     fn only_absolute_paths_between_the_marks_count() {
         let (m, root) = (MARK, if cfg!(windows) { "C:/" } else { "/" });
-        assert_eq!(parse(&format!("Welcome!\n{m}{root}cfg/claude code\n{m}{m}")), vec![("CLAUDE_CONFIG_DIR", format!("{root}cfg/claude code"))]);
-        assert_eq!(parse(&format!("{m}relative\n{m}{root}cfg/codex\n{m}bye")), vec![("CODEX_HOME", format!("{root}cfg/codex"))]);
+        assert_eq!(
+            parse(&format!("Welcome!\n{m}{root}cfg/claude code\n{m}\n{m}relative\n{m}\n{m}\n{m}")),
+            vec![("CLAUDE_CONFIG_DIR", format!("{root}cfg/claude code"))]
+        );
+        assert_eq!(
+            parse(&format!("{m}relative\n{m}{root}cfg/codex\n{m}\n{m}\n{m}\n{m}bye")),
+            vec![("CODEX_HOME", format!("{root}cfg/codex"))]
+        );
+        assert_eq!(
+            parse(&format!(
+                "{m}{root}claude\n{m}{root}codex\n{m}{root}oc override\n{m}{root}xdg config\n{m}{root}xdg data\n{m}"
+            )),
+            vec![
+                ("CLAUDE_CONFIG_DIR", format!("{root}claude")),
+                ("CODEX_HOME", format!("{root}codex")),
+                ("OPENCODE_CONFIG_DIR", format!("{root}oc override")),
+                ("XDG_CONFIG_HOME", format!("{root}xdg config")),
+                ("XDG_DATA_HOME", format!("{root}xdg data")),
+            ]
+        );
         assert!(parse("").is_empty());
         assert!(parse(&format!("{m}/cut/of")).is_empty());
+    }
+
+    #[test]
+    fn the_script_asks_once_for_each_name_in_order() {
+        let s = script();
+        assert_eq!(s.matches("/usr/bin/printenv ").count(), NAMES.len());
+        assert_eq!(s.matches(MARK).count(), NAMES.len() + 1);
+        for name in NAMES {
+            assert!(s.contains(&format!("/usr/bin/printenv {name};")), "{name} missing from {s}");
+        }
     }
 }

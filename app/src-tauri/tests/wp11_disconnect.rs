@@ -763,3 +763,30 @@ fn hooks_in_another_folder_are_shown_there_and_have_to_be_disconnected_first() {
     e.layout = old;
     assert_eq!(e.snapshot(), before);
 }
+
+#[test]
+fn opencode_plugin_in_another_folder_is_shown_there_and_can_move_after_disconnect() {
+    let mut e = env();
+    round(&mut e.connector(), &[Part::OpencodePlugin]).unwrap();
+    let old = e.layout.clone();
+    let old_plugin = old.opencode_plugin();
+    e.layout.opencode_dir = e.home.join("cfg").join("opencode");
+    std::fs::create_dir_all(&e.layout.opencode_dir).unwrap();
+
+    let mut c = e.connector();
+    let st = c.status().unwrap();
+    let said = native("Busyholm is still connected in ~/.config/opencode/plugins/busyholm.js, so disconnect that before you connect ~/cfg/opencode/plugins/busyholm.js.");
+    let r = row(&st, Part::OpencodePlugin);
+    assert_eq!((&r["connected"], &r["path"], &r["elsewhere"]), (&json!(true), &json!("~/.config/opencode/plugins/busyholm.js"), &json!(said)));
+    assert_eq!(c.preview_connect(&[Part::OpencodePlugin]).unwrap_err(), said);
+    assert!(!e.layout.opencode_plugin().exists(), "no second copy in the folder OpenCode reads now");
+
+    let pv = c.preview_disconnect(&[Part::OpencodePlugin]).unwrap();
+    c.apply(pv.token).unwrap();
+    assert!(!old_plugin.exists(), "disconnect found and removed the plugin in the old folder");
+
+    round(&mut c, &[Part::OpencodePlugin]).unwrap();
+    let r = row(&c.status().unwrap(), Part::OpencodePlugin);
+    assert_eq!((&r["connected"], &r["path"], r.get("elsewhere")), (&json!(true), &json!("~/cfg/opencode/plugins/busyholm.js"), None));
+    c.disconnect_all().unwrap();
+}

@@ -90,7 +90,7 @@ try {
     const rich = buf.length > 500000 && pixels.dark > 0.015 && pixels.coloured > 0.02 && pixels.variance > 25;
     const ok = width === expect[0] && height === expect[1] && chunksOk && rich && !errors.length;
     if (!ok) failures++;
-    console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${width}x${height}, ${(buf.length / 1024).toFixed(0)} KB, dark ${pixels.dark.toFixed(3)}, colour ${pixels.coloured.toFixed(3)}, chunks ${[...new Set(chunks)].join('/')}, ${file}`);
+    console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${width}x${height}, ${(buf.length / 1024).toFixed(0)} KB, dark ${pixels.dark.toFixed(3)}, colour ${pixels.coloured.toFixed(3)}, starts ${(result.info?.starts ?? []).join('/')}, chunks ${[...new Set(chunks)].join('/')}, ${file}`);
     if (errors.length) console.log(`  page errors: ${errors[0]}`);
     await context.close();
   }

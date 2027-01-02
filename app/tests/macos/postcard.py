@@ -94,7 +94,7 @@ def main():
         if not shown:
             record("real strip runs beside the postcard", "fail", {"reason": "strip never became visible"})
             return 1
-        time.sleep(2.3)  # one full stats interval before the postcard opens at the shell's 2.5 s test-open delay
+        time.sleep(2.3)  # let the warmed strip settle before the shell's 6.2 s postcard-test open
         win = app.wait(lambda e: e.get("event") == "window" and e["data"].get("label") == "postcard", 15)
         record("postcard window opens from the built app", "pass" if win else "fail", win["data"] if win else {"reason": "no window event"})
         failures += win is None
@@ -114,7 +114,7 @@ def main():
                 break
             if app.p.poll() is not None:
                 break
-            time.sleep(0.5)
+            time.sleep(0.2)
         if copy_ev is None:
             matches = [e for e in app.events("postcard_copy")]
             copy_ev = matches[-1] if matches else None

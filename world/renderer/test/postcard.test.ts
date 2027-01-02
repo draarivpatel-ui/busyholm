@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRenderer } from '../src/index.ts';
 import { hamlet, snapshot, agent, T0 } from './helpers.ts';
-import { chooseCameraStarts, clampMessage, panelSpecs, panelWorldWidth, postmarkText, POSTCARDS, stampCamera, stampWorldWidth } from '../src/postcard.ts';
+import { chooseCameraStarts, clampMessage, fallbackGraphemeParts, panelSpecs, panelWorldWidth, postmarkText, POSTCARDS, stampCamera, stampWorldWidth } from '../src/postcard.ts';
 
 function capture() {
   const r = createRenderer({
@@ -83,6 +83,8 @@ test('the optional line is grapheme safe and the postmark has only month and yea
   const long = clampMessage('  abc\tdef\n' + 'x'.repeat(50) + '  ');
   assert.ok(!long.startsWith(' ') && !long.endsWith(' '));
   assert.equal([...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(long)].length, 40);
+  assert.deepEqual(fallbackGraphemeParts('👨‍👩‍👧‍👦'), ['👨‍👩‍👧‍👦']);
+  assert.deepEqual(fallbackGraphemeParts('🇯🇵e\u03011️⃣'), ['🇯🇵', 'e\u0301', '1️⃣']);
   const [month, year] = postmarkText(new Date(2027, 0, 31, 23, 59));
   assert.equal(month, 'JAN');
   assert.equal(year, '2027');

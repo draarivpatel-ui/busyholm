@@ -466,4 +466,4 @@ jobs:
           WINDOWS: ${{ needs.windows.result }}
           POSTCARD_VISUAL: ${{ needs.postcard-visual.result }}
           DESKTOP: ${{ needs.windows-desktop.result }}
-        run: test "$WEB $UI_BROWSER $RUST $APP $POSTCARD_VISUAL $WINDOWS $DESKTOP" = "success success success success success success"
+        run: test "$WEB $UI_BROWSER $RUST $APP $POSTCARD_VISUAL $WINDOWS $DESKTOP" = "success success success success success success success"

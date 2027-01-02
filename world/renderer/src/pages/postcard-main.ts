@@ -217,6 +217,7 @@ function probe(now: number) {
 
 interface PanelSession {
   key: string;
+  logicalKey: string;
   canvasEl: HTMLCanvasElement;
   renderer: Renderer;
   width: number;
@@ -228,6 +229,16 @@ interface PanelSession {
  * event-loop yields, so making the print image does not starve the strip on a busy machine. */
 function panelSessions(allSpecs: PanelSpec[]) {
   const sessions = new Map<string, PanelSession>();
+  const remaining = new Map<string, number>();
+  for (const p of allSpecs) {
+    const key = `${p.w}x${p.h}`;
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  const drop = (s: PanelSession) => {
+    s.renderer.setVisible(false);
+    s.renderer.destroy();
+    sessions.delete(s.key);
+  };
   const yieldTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
   const finishPlanes = async (r: Renderer): Promise<void> => {
     for (let i = 0; i < 260; i++) {
@@ -250,29 +261,26 @@ function panelSessions(allSpecs: PanelSpec[]) {
       const hi = Math.max(...peers.map((p) => p.cameraX));
       const renderer = createRenderer(rendererOptions(width, height, spec.cameraX, now, canvasEl, { min: lo, span: hi - lo }));
       applyState(renderer, false);
-      s = { key, canvasEl, renderer, width, height };
+      s = { key, logicalKey: `${spec.w}x${spec.h}`, canvasEl, renderer, width, height };
       sessions.set(key, s);
       await finishPlanes(renderer);
     } else {
       s.renderer.setCameraX?.(spec.cameraX);
       await yieldTurn();
     }
-    const out = document.createElement('canvas');
-    out.width = width;
-    out.height = height;
-    const g = out.getContext('2d');
-    if (!g) throw new Error('could not copy a postcard panel');
-    g.drawImage(s.canvasEl, 0, 0);
-    return { canvas: out, width, height };
+    return { canvas: s.canvasEl, width, height };
+  };
+  const release = (spec: PanelSpec) => {
+    const logicalKey = `${spec.w}x${spec.h}`;
+    const left = (remaining.get(logicalKey) ?? 1) - 1;
+    remaining.set(logicalKey, left);
+    if (left > 0) return;
+    for (const s of [...sessions.values()]) if (s.logicalKey === logicalKey) drop(s);
   };
   const destroy = () => {
-    for (const s of sessions.values()) {
-      s.renderer.setVisible(false);
-      s.renderer.destroy();
-    }
-    sessions.clear();
+    for (const s of [...sessions.values()]) drop(s);
   };
-  return { render, destroy };
+  return { render, release, destroy };
 }
 
 function selectedShape(): PostcardShape {
@@ -316,6 +324,7 @@ async function renderNow(): Promise<void> {
         cameraStarts: starts,
         stampCameraX: stampX,
         renderPanel: (p, unit) => panels.render(p, unit, now),
+        releasePanel: (p) => panels.release(p),
       });
     } finally {
       panels.destroy();

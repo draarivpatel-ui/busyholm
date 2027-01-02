@@ -50,6 +50,8 @@ export interface ComposeInput {
   stampCameraX: number;
   /** Render one panel at exactly round(w * unit) x round(h * unit) pixels. */
   renderPanel: (p: PanelSpec, unit: number) => Promise<PanelBitmap> | PanelBitmap;
+  /** Optional owner cleanup after a panel has been composited synchronously. */
+  releasePanel?: (p: PanelSpec) => void;
 }
 
 /** Ambient world scale used for postcards: the ambient view's own close papercut scale. */
@@ -239,11 +241,49 @@ export function chooseCameraStarts(dl: DisplayList, widthUnits: number, count = 
   return best.xs.map((x) => Math.round(x));
 }
 
+/** Small emoji-aware fallback for older WebKit without Intl.Segmenter. It is not the whole UAX #29
+ * table, but it keeps combining marks, variation selectors, keycaps, flags and ZWJ families whole. */
+export function fallbackGraphemeParts(s: string): string[] {
+  const cps = Array.from(s);
+  const cpno = (ch: string) => ch.codePointAt(0) ?? 0;
+  const combining = (cp: number) =>
+    (cp >= 0x0300 && cp <= 0x036f) || (cp >= 0x1ab0 && cp <= 0x1aff) || (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) || (cp >= 0xfe20 && cp <= 0xfe2f);
+  const joiner = (cp: number) =>
+    combining(cp) || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xe0100 && cp <= 0xe01ef) ||
+    (cp >= 0x1f3fb && cp <= 0x1f3ff) || cp === 0x20e3 || (cp >= 0xe0020 && cp <= 0xe007f);
+  const regional = (cp: number) => cp >= 0x1f1e6 && cp <= 0x1f1ff;
+  const out: string[] = [];
+  for (let i = 0; i < cps.length;) {
+    let cluster = cps[i++];
+    while (i < cps.length) {
+      const cp = cpno(cps[i]);
+      if (joiner(cp)) {
+        cluster += cps[i++];
+        continue;
+      }
+      if (cp === 0x200d && i + 1 < cps.length) {
+        cluster += cps[i] + cps[i + 1];
+        i += 2;
+        continue;
+      }
+      const regions = Array.from(cluster).filter((x) => regional(cpno(x))).length;
+      if (regional(cp) && regions % 2 === 1) {
+        cluster += cps[i++];
+        continue;
+      }
+      break;
+    }
+    out.push(cluster);
+  }
+  return out;
+}
+
 function graphemeParts(s: string): string[] {
   type Seg = { segment: string };
   const intl = Intl as unknown as { Segmenter?: new (locales?: string, opts?: { granularity: string }) => { segment(s: string): Iterable<Seg> } };
   if (intl.Segmenter) return [...new intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s)].map((x) => x.segment);
-  return Array.from(s);
+  return fallbackGraphemeParts(s);
 }
 
 /** Grapheme-safe clipping of the optional line (emoji and combined marks count as one letter). */
@@ -396,12 +436,49 @@ function drawMessage(g: Ctx2D, shape: PostcardShape, raw: string): void {
     }
     return lines.filter(Boolean);
   };
+  // Prefer breaks at spaces and choose the least ragged set of lines. A person's short sentence
+  // must never be cut through an English word; scripts written without spaces use the grapheme fallback.
+  const wordWrap = (n: number): string[] | null => {
+    const words = message.split(' ');
+    if (words.length < n) return null;
+    const width = (a: number, b: number) => g.measureText(words.slice(a, b).join(' ')).width;
+    for (let i = 0; i < words.length; i++) if (width(i, i + 1) > box.w) return null;
+    const total = width(0, words.length);
+    const ideal = total / n;
+    const dp: number[][] = Array.from({ length: n + 1 }, () => Array(words.length + 1).fill(Infinity));
+    const parent = new Map<string, number>();
+    dp[0][0] = 0;
+    for (let rows = 1; rows <= n; rows++) {
+      for (let end = rows; end <= words.length; end++) {
+        for (let start = rows - 1; start < end; start++) {
+          if (dp[rows - 1][start] === Infinity) continue;
+          const w = width(start, end);
+          if (w > box.w) continue;
+          const c = dp[rows - 1][start] + (w - ideal) * (w - ideal);
+          if (c < dp[rows][end]) {
+            dp[rows][end] = c;
+            parent.set(`${rows}:${end}`, start);
+          }
+        }
+      }
+    }
+    if (dp[n][words.length] === Infinity) return null;
+    const out: string[] = [];
+    let end = words.length;
+    for (let rows = n; rows > 0; rows--) {
+      const start = parent.get(`${rows}:${end}`);
+      if (start === undefined) return null;
+      out.unshift(words.slice(start, end).join(' '));
+      end = start;
+    }
+    return out.every(Boolean) ? out : null;
+  };
   let lines = [message];
   let size = 2.8;
   outer: for (let trial = startSize; trial >= 2.8; trial -= 0.2) {
+    g.font = `600 ${trial}px ${family}`;
     for (let n = 1; n <= Math.min(maxLines, parts.length); n++) {
-      const ls = split(n);
-      g.font = `600 ${trial}px ${family}`;
+      const ls = wordWrap(n) ?? split(n);
       if (ls.every((line) => g.measureText(line).width <= box.w)) {
         lines = ls;
         size = trial;
@@ -440,10 +517,12 @@ export async function composePostcard(out: HTMLCanvasElement, input: ComposeInpu
   for (let i = 0; i < panels.length; i++) {
     const img = await input.renderPanel(panels[i], unit);
     drawPanel(g, P, panels[i], img, unit, input.seed + 31 + i * 17);
+    input.releasePanel?.(panels[i]);
   }
   const st = stampSpec(input.shape, input.stampCameraX);
   const stampImg = await input.renderPanel(st, unit);
   drawStamp(g, P, st, stampImg, input.seed + 101);
+  input.releasePanel?.(st);
   drawPostmark(g, input.shape, input.date);
   drawMessage(g, input.shape, input.message);
   P.grain(0, 0, spec.lw, spec.lh, 0.18);

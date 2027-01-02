@@ -127,7 +127,8 @@ fn a_disconnect_ends_verified_and_a_reconnect_lets_it_verify_again() {
         shim(&bin, &runtime, prompt);
         shim(&bin, &runtime, r#"{"hook_event_name":"Stop","session_id":"int2-sess-1"}"#);
         rec.wait_claude("verified", None)?;
-        connector.disconnect_for_delete()?;
+        let pv = connector.preview_disconnect(&[])?;
+        connector.disconnect_for_delete(pv.token)?;
         hub.shutdown_without_flush();
         let st = connector.delete_data_files()?;
         if st.any_connected {

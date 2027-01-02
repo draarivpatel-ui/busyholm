@@ -244,3 +244,39 @@ fn a_restart_brings_back_every_open_opencode_request() {
     assert_eq!(snap.attention.needs_you, 0);
     assert_eq!(snap.agents[0].state, AgentState::Working);
 }
+
+/// At the resident limit a new open question replaces only the oldest finished row. Rows still
+/// working, waiting, limited or holding an unseen error are not the victim.
+#[test]
+fn a_new_question_at_the_limit_evicts_only_the_oldest_finished_row() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    for n in 1..=64 {
+        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
+        clock.advance(10);
+        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
+        clock.advance(10);
+        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
+        clock.advance(10);
+    }
+    assert_eq!(c.snapshot().agents.len(), 64);
+    clock.advance(1000);
+    c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap();
+    let snap = c.snapshot();
+    assert_eq!(snap.agents.len(), 64, "the hard row limit did not move");
+    assert_eq!(snap.attention.needs_you, 1, "the new question opened");
+    assert!(!snap.agents.iter().any(|a|a.id==hex(1)), "the oldest finished session left");
+    assert!(snap.agents.iter().any(|a|a.id==hex(2)), "the next finished session stays until it is needed");
+    assert!(snap.agents.iter().any(|a|a.id==hex(65)), "the asking session is present");
+
+    // If nothing finished, the same new question is still refused.
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    for n in 1..=64 {
+        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
+        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
+    }
+    let err = c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap_err();
+    assert!(matches!(err, collector::CoreError::Capacity));
+    assert_eq!(c.snapshot().agents.len(), 64);
+}

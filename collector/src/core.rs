@@ -176,7 +176,11 @@ impl Collector {
     }
     fn ensure(&mut self,e:&AgentEvent,wall:u64,mono:u64,placeholder:bool)->Result<(),CoreError> {
         if self.instances.contains_key(&e.instance) {return Ok(());}
-        if self.instances.len()>=MAX_INSTANCES {return Err(CoreError::Capacity);}
+        if self.instances.len()>=MAX_INSTANCES {
+            // A finished row may make room for a new question. Working, waiting, limited and
+            // unseen-error rows still count, even when a parent finished earlier.
+            if !matches!(e.kind,E::NeedsPermission|E::NeedsAnswer)||!self.evict_finished() {return Err(CoreError::Capacity);}
+        }
         if !self.add_connector(e.agent,&e.root_id) {return Err(CoreError::Capacity);}
         let ordinal=self.ordinals.entry(e.agent).or_default();
         *ordinal=(*ordinal+1).min(999);
@@ -373,6 +377,17 @@ impl Collector {
         })
     }
     fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
+    /// Removes the oldest finished leaf to make room for a new open question. Only YourTurn is finished
+    /// here: Working, NeedsYou, Limited, Unknown, Starting and Error rows all keep their place.
+    fn evict_finished(&mut self)->bool {
+        let victim=self.instances.iter()
+            .filter(|(id,i)|i.view.state==S::YourTurn&&!self.instances.values().any(|child|child.view.parent.as_deref()==Some(id.as_str())))
+            .min_by_key(|(_,i)|(i.state_at,i.view.id.clone()))
+            .map(|(id,_)|id.clone());
+        let Some(id)=victim else {return false};
+        self.remove_tree(&id,false,true);true
+    }
+
     /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
     /// `ended`: the end is known. Silence is no proof of an end.
     fn remove_tree(&mut self,id:&str,all:bool,ended:bool) {

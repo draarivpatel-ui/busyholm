@@ -259,6 +259,7 @@ pub fn bh_connect_apply(window: WebviewWindow, token: u64) -> Result<connect::St
 pub(crate) fn run_delete_everything<FStop, FEmit, FExit>(
     connector: &Mutex<Connector>,
     notifier: &Mutex<Notifier>,
+    token: u64,
     stop_collector_and_autostart: FStop,
     emit_status: FEmit,
     exit_app: FExit,
@@ -272,7 +273,7 @@ where
         log("delete_everything", json!({ "ok": false, "step": "check_data_dir", "error": &e }));
         return Err(e);
     }
-    if let Err(e) = connector.lock().unwrap().disconnect_for_delete() {
+    if let Err(e) = connector.lock().unwrap().disconnect_for_delete(token) {
         log("delete_everything", json!({ "ok": false, "step": "disconnect", "error": &e }));
         return Err(e);
     }
@@ -297,7 +298,7 @@ where
 }
 
 #[tauri::command]
-pub fn bh_delete_everything(window: WebviewWindow) -> Result<connect::Status, String> {
+pub fn bh_delete_everything(window: WebviewWindow, token: u64) -> Result<connect::Status, String> {
     allow(&window, &["settings"])?;
     let app = window.app_handle().clone();
     let st = state(&app).ok_or("not ready")?;
@@ -305,6 +306,7 @@ pub fn bh_delete_everything(window: WebviewWindow) -> Result<connect::Status, St
     run_delete_everything(
         &st.connector,
         &st.notifier,
+        token,
         || {
             c.stop_collector_without_flush();
             c.disable_autostart_for_delete();
@@ -404,6 +406,7 @@ mod tests {
         let res = run_delete_everything(
             &connector,
             &notifier,
+            1,
             || stopped = true,
             |_| emitted = true,
             || exited = true,
@@ -424,10 +427,12 @@ mod tests {
         std::fs::write(data_dir.join("ledger.json"), b"{}\n").unwrap();
 
         let (mut stopped, mut emitted_any_connected, mut exited) = (false, None, false);
+        let token = connector.lock().unwrap().preview_disconnect(&[]).unwrap().token;
         let data_for_stop = data_dir.clone();
         let res = run_delete_everything(
             &connector,
             &notifier,
+            token,
             || {
                 stopped = true;
                 // Make data_dir read-only after disconnect so unlinking ledger.json inside delete_data_files fails.
@@ -446,8 +451,8 @@ mod tests {
     }
 
     #[test]
-    fn delete_everything_must_not_replan_after_the_shown_preview_changes() {
-        let base = std::env::temp_dir().join(format!("bh-wp11-glue-preview-red-{}", std::process::id()));
+    fn delete_everything_uses_the_shown_preview_and_stops_nothing_after_a_change() {
+        let base = std::env::temp_dir().join(format!("bh-wp11-glue-preview-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let home = base.join("home");
         let data_dir = base.join("data");
@@ -465,26 +470,30 @@ mod tests {
         let sources = Sources { shim_binary: shim, opencode_plugin: "const RUNTIME_FILE_OVERRIDE = null;\n".into() };
         let connector = Mutex::new(Connector::new(layout.clone(), Some(sources), home.clone()));
         std::fs::write(layout.claude_settings(), b"{}\n").unwrap();
-        {
+        let token = {
             let mut c = connector.lock().unwrap();
             let pv = c.preview_connect(&[Part::ClaudeHooks]).unwrap();
             c.apply(pv.token).unwrap();
-            let _shown = c.preview_disconnect(&[]).unwrap();
-        }
+            c.preview_disconnect(&[]).unwrap().token
+        };
+        // A real edit after the shown preview makes exactly that preview stale.
         let mut edited: serde_json::Value = serde_json::from_slice(&std::fs::read(layout.claude_settings()).unwrap()).unwrap();
         edited["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 9.into();
         std::fs::write(layout.claude_settings(), serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
 
         let notifier = Mutex::new(Notifier::ordered());
         let (mut stopped, mut emitted, mut exited) = (false, false, false);
-        let _ = run_delete_everything(
+        let res = run_delete_everything(
             &connector,
             &notifier,
+            token,
             || stopped = true,
             |_| emitted = true,
             || exited = true,
         );
-        assert!(!stopped && !emitted && !exited, "a change after the shown preview must stop nothing");
+        assert!(res.is_err(), "the changed file must refuse the stale preview");
+        assert!(!stopped && !emitted && !exited, "nothing may be stopped, emitted or exited before a fresh preview");
+        assert!(layout.claude_settings().exists(), "the agent file was left alone");
         let _ = std::fs::remove_dir_all(&base);
     }
 

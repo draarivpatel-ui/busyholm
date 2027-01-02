@@ -38,8 +38,9 @@ pub struct Changes {
     pub unchanged: usize,
     /// How many of our entries a removal pass found.
     pub removed: usize,
-    /// Events whose hook of ours a removal left in place, because it holds more than our own words.
-    pub left_events: Vec<String>,
+    /// One event name for every hook handler of ours a removal left in place, because it holds more
+    /// than our own words. A copied handler is counted as its own handler, not only as its event.
+    pub left_handlers: Vec<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -293,7 +294,7 @@ pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a
 
 /// Remove every handler that carries `tag` and that `take` agrees to, and the matcher groups, event arrays and `hooks` object that
 /// this leaves empty AND that the install created.
-pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn Fn(&str, &Value) -> bool) -> Changes {
+pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn Fn(&Value) -> bool) -> Changes {
     let mut ch = Changes::default();
     let Some((hooks_idx, hooks_member)) = doc.root.last("hooks") else { return ch };
     let Some(hooks) = hooks_member.value.as_obj() else { return ch };
@@ -308,9 +309,9 @@ pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn
         for (gi, g) in arr.items.iter().enumerate() {
             let Some(handlers) = group_handlers(g) else { continue };
             let tagged = handlers.items.iter().enumerate().filter_map(|(i, h)| Some((i, node_value(src, h).filter(|v| value_is_ours(v, tag))?)));
-            let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(&m.key, v));
-            if !left.is_empty() && !ch.left_events.contains(&m.key) {
-                ch.left_events.push(m.key.clone());
+            let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(v));
+            for _ in &left {
+                ch.left_handlers.push(m.key.clone());
             }
             let ours: BTreeSet<usize> = ours.into_iter().map(|(i, _)| i).collect();
             if ours.is_empty() {

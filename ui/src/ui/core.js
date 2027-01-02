@@ -316,10 +316,13 @@ export async function connectApply(token) {
   return r.ok ? { ok: true, status: r.value } : { ok: false, error: r.error };
 }
 
-/** Disconnect all Busyholm hooks and status lines first, then delete the app data folder. */
-export async function deleteEverything() {
-  const r = await call("bh_delete_everything");
+/** Use the shown all-parts disconnect preview, then delete the app data folder. */
+export async function deleteEverything(token) {
+  const r = await call("bh_delete_everything", { token });
   if (r.noCore) {
+    if (!demoPending || !demoPending.disconnect || demoPending.parts.length !== 0 || demoPending.token !== token) {
+      return { ok: false, error: "That preview is out of date. Preview again." };
+    }
     const st = demoStatus || (demoStatus = demoInitialStatus());
     for (const p of st.parts) {
       p.connected = false;

@@ -838,6 +838,7 @@ function buildPrivacy() {
       return;
     }
     const notes = (r.preview && r.preview.notes) || [];
+    const token = r.preview && r.preview.token;
     openDialog({
       title: "Delete everything Busyholm keeps?",
       body: [
@@ -850,7 +851,7 @@ function buildPrivacy() {
       okClass: "btn danger solid",
       opener: () => delBtn,
       onConfirm: async () => {
-        const res = await core.deleteEverything();
+        const res = await core.deleteEverything(token);
         if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not delete its data folder." };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();

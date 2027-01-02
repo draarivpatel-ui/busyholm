@@ -13,8 +13,9 @@ CHECKS = []
 
 
 def rec(name, ok, detail=""):
+    detail = str(detail)
     CHECKS.append((name, bool(ok), detail))
-    print(("PASS " if ok else "FAIL ") + name + ((" | " + str(detail)) if detail else ""), flush=True)
+    print(("PASS " if ok else "FAIL ") + name + ((" | " + detail) if detail else ""), flush=True)
 
 
 def run(cmd, check=True, capture=False, env=None):
@@ -207,9 +208,9 @@ def capture(name, mode, out, work, log):
         source = "screen"
     png = out / (mode + "-" + name + ".png")
     run(["screencapture", "-x", "-R" + ",".join(map(str, box)), str(png)])
-    run(["sips", "-Z", "1500", str(png)], capture=True)
+    run(["sips", "-Z", "1000", str(png)], capture=True)
     size = png.stat().st_size
-    rec(mode + " screenshot " + name, size > 500 and size < 400000,
+    rec(mode + " screenshot " + name, size > 500 and size < 390000,
         "%d bytes, %s box %s" % (size, source, ",".join(map(str, box))))
     return png
 
@@ -252,12 +253,13 @@ def visibility_reason(e):
     return e.get("data", {}).get("reason")
 
 
-def window_nonactivating(log):
-    for e in read_log(log):
-        d = e.get("data", {})
-        if e.get("event") == "window" and d.get("label") == "strip":
-            return d.get("nonactivating") is True and d.get("can_become_key") is False
-    return False
+def window_nonactivating(e):
+    d = e.get("data", {})
+    return e.get("event") == "window" and d.get("label") == "strip" and d.get("nonactivating") is True and d.get("can_become_key") is False
+
+
+def drew_frame(e):
+    return e.get("event") == "page_stats" and (e.get("data", {}).get("drawn") or 0) > 0
 
 
 def hidden_start_time(log, event):
@@ -285,7 +287,8 @@ def run_leg(mode, dark, binary, repo, out, work):
     rec(mode + " baseline app starts", started is not None)
     vi, shown = wait_event(probe.log, visibility(True), timeout=15)
     rec(mode + " baseline strip visible before the choice", shown is not None)
-    time.sleep(1.0)
+    di, drew = wait_event(probe.log, drew_frame, since=(vi or 0) + 1, timeout=15)
+    rec(mode + " baseline strip paints", drew is not None)
     capture("before", mode, leg, work, probe.log)
     rc = probe.stop()
     rec(mode + " baseline exits cleanly", rc == 0, "rc " + str(rc))
@@ -300,7 +303,8 @@ def run_leg(mode, dark, binary, repo, out, work):
     app = App(binary, root, ["--mock-collector", str(mock), "--test-freeze"], 52)
     idx, started = wait_event(app.log, start_line(), timeout=15)
     rec(mode + " app starts with invented agents", started is not None)
-    rec(mode + " strip window does not activate", window_nonactivating(app.log))
+    wi, win = wait_event(app.log, window_nonactivating, since=(idx or 0) + 1, timeout=10)
+    rec(mode + " strip window does not activate", win is not None)
 
     hi, first_hide = wait_event(app.log, initially_hidden, timeout=18)
     rec(mode + " strip hides when calm", first_hide is not None,
@@ -333,6 +337,8 @@ def run_leg(mode, dark, binary, repo, out, work):
     visible = leg / (mode + "-back.png")
     rec(mode + " hidden screenshots differ from the visible strip",
         all(p.exists() for p in shots) and all(bmp_bytes(leg / (mode + "-" + n + ".png"), work, mode + "-" + n) != bmp_bytes(visible, work, mode + "-back") for n in ("hidden", "gone")))
+    rec(mode + " before screenshot shows the strip",
+        (leg / (mode + "-before.png")).exists() and (leg / (mode + "-hidden.png")).exists() and bmp_bytes(leg / (mode + "-before.png"), work, mode + "-before") != bmp_bytes(leg / (mode + "-hidden.png"), work, mode + "-hidden-again"))
 
 
 def main():

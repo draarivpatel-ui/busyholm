@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Settings has a new switch, Only when needed, under Strip. It is off at first. Turned on, it hides the strip until an agent needs you, fails or hits a limit. A finished turn does not bring it back.
 - If you go back to 0.1.16 or older, that version starts with default settings. Your file is kept as `settings.json.corrupt-<time>`.

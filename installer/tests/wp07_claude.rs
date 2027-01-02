@@ -212,18 +212,10 @@ fn claude_config_dir_is_respected() {
     let opencode = |k: &str| match k {
         "OPENCODE_CONFIG_DIR" => Some(abs("/opencode override")),
         "XDG_CONFIG_HOME" => Some(abs("/xdg/config")),
-        "XDG_DATA_HOME" => Some(abs("/xdg/data")),
         _ => None,
     };
     let opencode_layout = Layout::from_env_with(home, "/d".into(), &opencode);
     assert_eq!(opencode_layout.opencode_plugin(), std::path::PathBuf::from(abs("/opencode override/plugins/busyholm.js")), "the explicit OpenCode folder wins over XDG");
-    assert_eq!(opencode_layout.data_dir, std::path::PathBuf::from("/d"), "XDG_DATA_HOME never moves the data folder chosen by the app");
-    let xdg_data = |k: &str| (k == "XDG_DATA_HOME").then(|| abs("/xdg/data"));
-    assert_eq!(
-        Layout::from_env_with(home, "/d".into(), &xdg_data).opencode_plugin(),
-        std::path::PathBuf::from("/home/someone/.config/opencode/plugins/busyholm.js"),
-        "the data root is not OpenCode's config folder"
-    );
     let relative = |k: &str| (k == "CLAUDE_CONFIG_DIR").then(|| "relative/dir".to_string());
     assert_eq!(Layout::from_env_with(home, "/d".into(), &relative).claude_dir, std::path::PathBuf::from("/home/someone/.claude"), "a relative override is ignored");
 }

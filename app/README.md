@@ -121,7 +121,7 @@ macOS only. A click on the bell (whoever waits longest), on a waiting resident, 
 
 Connect edits `settings.json` in `CLAUDE_CONFIG_DIR` (default `~/.claude`) and `hooks.json` in `CODEX_HOME` (default `~/.codex`), and copies the OpenCode plugin into `OPENCODE_CONFIG_DIR`, `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. The collector watches the same Claude and Codex folders (`src/shell_env.rs`); OpenCode is heard only through its plugin. An app opened from Finder, the Dock or at login does not get the variables that `~/.zshrc` exports, so on macOS Busyholm then asks the login shell once, at start, for these four variables only. A shell that takes longer than 5 seconds is not waited for, and the default folders are used. Onboarding and Settings show the file before anything is written.
 
-If one of these folders changes after connecting, the hooks stay where they are, and sessions that still use that folder keep raising alerts. Settings shows the file they are in. Connecting in the new folder is refused until the old one is disconnected. Busyholm connects one folder per agent at a time. A folder set only inside one terminal is not seen by the app.
+If one of these folders changes after connecting, the hooks stay where they are, and sessions that still use that folder keep raising alerts. Settings shows the file they are in. Connecting in the new folder is refused until the old one is disconnected. Busyholm connects one folder per agent at a time. A folder set only inside one terminal is not seen by an app opened from the Dock or at login.
 
 A settings file that is a symbolic link is refused, because Busyholm does not change files through links.
 

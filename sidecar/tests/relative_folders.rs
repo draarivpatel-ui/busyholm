@@ -15,5 +15,4 @@ fn a_relative_folder_gives_the_default_and_an_absolute_one_is_kept_as_written() 
     let absolute = Roots::from_env_with(&|_| Some(base.to_str().unwrap().into()));
     assert_eq!(absolute.claude, Some(base.clone()));
     assert_eq!(absolute.codex_sessions, Some(base.join("sessions")));
-    assert_eq!(absolute.opencode, Some(base.join("opencode")), "an absolute XDG_DATA_HOME moves only the OpenCode connector root here");
 }

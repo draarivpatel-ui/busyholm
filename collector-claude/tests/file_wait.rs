@@ -69,7 +69,10 @@ impl Desk {
         self.collector.restore_pending(pending).unwrap();
         self.collector.restore_open(open).unwrap();
         self.collector.restore_coverage(coverage).unwrap();
+        // The app loads its list of announced requests before the first snapshot.
+        let announced = self.notifier.announced_requests();
         self.notifier = Notifier::ordered();
+        self.notifier.restore_announced(announced);
         if connected { self.collector.set_hooks(Tool::Claude, HooksStatus::Installed); }
         self.adapter = ClaudeAdapter::new(ClaudeConfig { root: self.root.path().into() }, Fsx::real());
         if let Some(p) = procs { self.adapter.core_mut().set_processes(p); }

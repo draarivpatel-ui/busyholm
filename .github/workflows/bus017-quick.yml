@@ -1,0 +1,44 @@
+name: bus017-quick
+
+on:
+  push:
+    branches: [proof/bus-017-ring-1]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm test
+      - run: npm run lint:dashes
+      - run: cargo test --workspace --locked -- --test-threads=2
+
+  app:
+    runs-on: macos-15
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run assemble
+        working-directory: app
+      - run: cargo test --locked --features collector --test wp11_notify -- --test-threads=2
+        working-directory: app/src-tauri
+      - run: cargo test --locked --features collector shell::wp11_glue -- --test-threads=2
+        working-directory: app/src-tauri

@@ -846,3 +846,101 @@ fn hidden_request_saved_before_its_ring_still_rings_once_after_a_restart() {
     assert!(out.rings.is_empty(), "even that request never rings twice");
     assert!(out.notices.is_empty());
 }
+
+
+const THIRTY_MINUTES_MS: u64 = 30 * 60_000;
+
+fn restore_missing_for_test(nf: &mut Notifier, entries: Vec<(String, String)>) {
+    nf.restore_announced(entries);
+}
+
+fn restore_broken_for_test(nf: &mut Notifier, entries: Vec<(String, String)>) {
+    nf.restore_announced(entries);
+}
+
+#[test]
+fn answered_keyed_request_leaves_announced_memory_and_a_reused_id_can_ring_after_thirty_minutes() {
+    let mut nf = Notifier::ordered();
+    let pair = (id(1), id(7001));
+    let out = nf.on_moment_feed(&needs(T0, 1, "claude", Some(1), "permission"), 0, &ON);
+    assert_eq!(out.rings.len(), 1);
+    assert!(nf.announced_requests().contains(&pair));
+
+    nf.on_moment(&answered(T0 + 1, 1, "claude", Some(1)), 1, &ON);
+    assert!(!nf.announced_requests().contains(&pair), "a real answer removes the pair");
+    assert!(nf.on_moment_feed(&needs(T0 + 2, 1, "claude", Some(1), "permission"), 2, &ON).rings.is_empty(), "the live answered memory still stops an immediate stale copy");
+
+    let out = nf.on_moment_feed(&needs(T0 + 3, 1, "claude", Some(1), "permission"), THIRTY_MINUTES_MS + 3, &ON);
+    assert_eq!(out.rings.len(), 1, "when the answered memory has ended, a later request may reuse the id");
+}
+
+#[test]
+fn answered_keyed_request_stays_out_of_the_saved_memory_over_a_restart() {
+    let mut first = Notifier::ordered();
+    let pair = (id(1), id(7001));
+    assert_eq!(first.on_moment_feed(&needs(T0, 1, "claude", Some(1), "permission"), 0, &ON).rings.len(), 1);
+    first.on_moment(&answered(T0 + 1, 1, "claude", Some(1)), 1, &ON);
+    let saved = first.announced_requests();
+    assert!(!saved.contains(&pair));
+
+    let mut second = Notifier::ordered();
+    second.restore_announced(saved);
+    let out = second.on_moment_feed(&needs(T0 + 2, 1, "claude", Some(1), "permission"), THIRTY_MINUTES_MS + 10, &ON);
+    assert_eq!(out.rings.len(), 1, "a request after the restart is not silenced by the answered one");
+}
+
+#[test]
+fn hidden_older_request_stays_quiet_after_thirty_minutes_when_only_the_newer_one_was_answered() {
+    let mut first = Notifier::ordered();
+    let older = (id(3), id(7001));
+    let newer = (id(3), id(7002));
+    assert_eq!(first.on_moment_feed(&needs(T0, 3, "opencode", Some(1), "question"), 0, &ON).rings.len(), 1);
+    assert_eq!(first.on_moment_feed(&needs(T0 + 1, 3, "opencode", Some(2), "question"), 1, &ON).rings.len(), 1);
+    assert!(first.announced_requests().contains(&older));
+    assert!(first.announced_requests().contains(&newer));
+
+    let mut second = Notifier::ordered();
+    second.restore_announced(first.announced_requests());
+    let restored = agent(3, "opencode", 1, "needs_you", Some(2), "question", "inferred");
+    assert!(second.on_snapshot_feed(&snap(T0 + 2, vec![restored]), 2, &ON).rings.is_empty());
+    second.on_moment(&answered(T0 + 3, 3, "opencode", Some(2)), 3, &ON);
+    assert!(!second.announced_requests().contains(&newer), "the visible newer request was really answered");
+    assert!(second.announced_requests().contains(&older), "being hidden behind it was not an answer");
+
+    let promoted = asking(3, "opencode", 1, Some(1));
+    let out = second.on_snapshot_feed(&snap(T0 + 4, vec![promoted]), THIRTY_MINUTES_MS + 4, &ON);
+    assert!(out.notices.is_empty());
+    assert!(out.rings.is_empty(), "the hidden older request already rang and still does not ring again");
+}
+
+#[test]
+fn missing_announced_file_keeps_first_restored_keyed_waits_silent_and_remembers_them() {
+    let mut nf = Notifier::ordered();
+    restore_missing_for_test(&mut nf, Vec::new());
+    let restored = vec![
+        agent(1, "claude", 1, "needs_you", Some(21), "question", "inferred"),
+        agent(3, "opencode", 1, "needs_you", Some(3), "question", "inferred"),
+    ];
+    let out = nf.on_snapshot_feed(&snap(T0, restored), 0, &ON);
+    assert!(out.notices.is_empty(), "first start after the update keeps the old quiet behavior");
+    assert!(out.rings.is_empty());
+    for pair in [(id(1), id(7021)), (id(3), id(7003))] {
+        assert!(nf.announced_requests().contains(&pair), "the restored wait is treated as already announced");
+    }
+
+    let exact = vec![asking(1, "claude", 1, Some(21)), asking(3, "opencode", 1, Some(3))];
+    let out = nf.on_snapshot_feed(&snap(T0 + 1, exact), 1, &ON);
+    assert!(out.notices.is_empty());
+    assert!(out.rings.is_empty(), "later exact copies stay quiet too");
+}
+
+#[test]
+fn broken_announced_file_means_a_restored_keyed_wait_rings_once() {
+    let mut nf = Notifier::ordered();
+    restore_broken_for_test(&mut nf, Vec::new());
+    let restored = agent(1, "claude", 1, "needs_you", Some(21), "question", "inferred");
+    let out = nf.on_snapshot_feed(&snap(T0, vec![restored.clone()]), 0, &ON);
+    assert_eq!(out.notices.len(), 1);
+    assert_eq!(out.rings.len(), 1, "a broken memory file is not proof that the request already rang");
+    assert!(nf.on_snapshot_feed(&snap(T0 + 1, vec![restored]), 1, &ON).rings.is_empty(), "still only once");
+}

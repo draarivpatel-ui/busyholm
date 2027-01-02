@@ -24,7 +24,10 @@ jobs:
           path: head
           ref: 366e3f2875f87db011c8e23b09f7d6e70f08c7d9
           persist-credentials: false
-      - name: Check settings and Details
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Replay synthetic events
         run: |
           set -eu
           cases=$PWD/cases/proof-cases
@@ -34,18 +37,24 @@ jobs:
           failed=0
           for version in base head; do
             pushd "$version"
-            echo "CHECK installer $version $(git rev-parse HEAD)"
-            cp "$cases/files.rs" installer/tests/cases.rs
-            timeout -s KILL 180 cargo test --locked -p busyholm-installer --test cases -- --nocapture --test-threads=1 || failed=1
+            sed '/^function eventStream/,$d' collector-wp06/plugin/test/plugin.test.mjs > collector-wp06/plugin/test/proof.mjs
+            cat "$cases/traffic.mjs" >> collector-wp06/plugin/test/proof.mjs
+            timeout -s KILL 30 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node collector-wp06/plugin/test/proof.mjs > sidecar/local.json
             popd
           done
-          timeout -s KILL 90 npm install --prefix "$RUNNER_TEMP/harness" --no-audit --no-fund playwright-core@1.64.0
           for version in base head; do
             pushd "$version"
-            echo "CHECK browser $version $(git rev-parse HEAD)"
-            cp "$cases/details.mjs" ui/test/browser/cases.mjs
-            timeout -s KILL 90 npm ci --prefix world/art --no-audit --no-fund
-            timeout -s KILL 90 env -i HOME="$RUNNER_TEMP/fake" PATH="$PATH" PLAYWRIGHT_PATH="$RUNNER_TEMP/harness/node_modules/playwright-core" node ui/test/browser/cases.mjs || failed=1
+            echo "CHECK replay $version $(git rev-parse HEAD)"
+            cp ../base/sidecar/local.json sidecar/released.json
+            cp ../head/sidecar/local.json sidecar/candidate.json
+            cat sidecar/tests/gone_agents.rs "$cases/behavior.rs" > sidecar/tests/proof.rs
+            mkdir -p collector/tests/harness
+            sed '/^#\[cfg(test)\]/,$d' app/src-tauri/src/notify.rs > collector/tests/harness/notify.rs
+            sed '/^#\[test\]/,$d' collector/tests/random_event_orders.rs > collector/tests/proof.rs
+            cat "$cases/lives.rs" >> collector/tests/proof.rs
+            cp "$cases/projection.mjs" .
+            timeout -s KILL 240 cargo test --locked --no-fail-fast -p busyholm-sidecar -p busyholm-collector --test proof check_ -- --nocapture --test-threads=1 || failed=1
+            timeout -s KILL 45 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node projection.mjs || failed=1
             popd
           done
           exit "$failed"

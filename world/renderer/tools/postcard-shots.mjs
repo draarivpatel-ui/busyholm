@@ -21,6 +21,7 @@ const CASES = [
   { name: 'grown-portrait-golden', qs: 'scenario=demo&shape=portrait&sky=clock&hour=17&month=9' },
   { name: 'long-line-wide', qs: 'scenario=demo&shape=wide&sky=clock&hour=15&month=9&message=A%20little%20island%20grows%20one%20day%20at%20a%20time' },
   { name: 'japanese-portrait', qs: 'scenario=demo&shape=portrait&sky=clock&hour=15&month=9&message=%E3%81%99%E3%81%94%E3%81%84%E5%B3%B6%E3%81%A7%E3%81%99%F0%9F%8F%94%EF%B8%8F' },
+  { name: 'emoji-wide', qs: 'scenario=demo&shape=wide&sky=clock&hour=15&month=9&message=%E5%B2%9B%E5%BE%88%E5%A5%BD%20%F0%9F%8C%B1%F0%9F%8F%94%EF%B8%8F%E2%9C%A8%20%E3%81%99%E3%81%94%E3%81%84%E5%B3%B6%E3%81%A7%E3%81%99%20%F0%9F%8C%8A%F0%9F%8C%B2%F0%9F%8C%A4%EF%B8%8F' },
 ];
 
 function pngChunks(buf) {

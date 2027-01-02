@@ -46,6 +46,7 @@ export class CanvasView implements View {
   private g: CanvasRenderingContext2D;
   private xf: ViewXf;
   private sync: boolean;
+  private planeBuildBudgetMs: number | null;
   private atlas: Atlas | null = null;
   private atlasKey = '';
   private sprites: LitSprites | null = null;
@@ -64,6 +65,7 @@ export class CanvasView implements View {
     this.g = c.getContext('2d', { alpha: true }) as CanvasRenderingContext2D;
     this.xf = xf;
     this.sync = opts.scheduler === 'manual';
+    this.planeBuildBudgetMs = opts.planeBuildBudgetMs ?? null;
     this.size();
     c.style.transition = 'opacity 220ms ease';
   }
@@ -203,7 +205,7 @@ export class CanvasView implements View {
     }
     if (this.build) {
       const t0 = performance.now();
-      const budget = this.sync || !this.cur ? Infinity : 10;
+      const budget = this.planeBuildBudgetMs ?? (this.sync || !this.cur ? Infinity : 10);
       while (this.build.jobs.length && performance.now() - t0 < budget) this.build.jobs.shift()!();
       if (!this.build.jobs.length && this.build.out.planes) {
         this.prev = this.cur;

@@ -11,8 +11,8 @@ function mountPostcardButton(): void {
   if (boot?.os !== 'macos' || !window.__TAURI__) return;
   const b = document.createElement('button');
   b.type = 'button';
-  b.textContent = 'Save a postcard';
-  b.setAttribute('aria-label', 'Save a postcard of this island');
+  b.textContent = 'Press P for a postcard';
+  b.setAttribute('aria-label', 'Save a postcard of this island. Press P.');
   Object.assign(b.style, {
     position: 'fixed', right: 'max(22px, env(safe-area-inset-right))', bottom: 'max(22px, env(safe-area-inset-bottom))',
     zIndex: '4', font: '600 15px -apple-system, BlinkMacSystemFont, system-ui, sans-serif',
@@ -25,7 +25,7 @@ function mountPostcardButton(): void {
   });
   b.addEventListener('click', (e) => {
     e.stopPropagation();
-    void window.__TAURI__?.core.invoke('bh_open', { surface: 'postcard' }).then(exit).catch(() => undefined);
+    openPostcard();
   });
   document.body.appendChild(b);
 }
@@ -36,7 +36,16 @@ const opened = performance.now();
 const settled = () => performance.now() - opened >= 600;
 let origin: [number, number] | null = null;
 const exit = () => void window.__TAURI__?.core.invoke('bh_ambient_exit').catch(() => undefined);
+const openPostcard = () => void window.__TAURI__?.core.invoke('bh_open', { surface: 'postcard' }).then(exit).catch(() => undefined);
 addEventListener('keydown', (e) => {
+  // A mouse cannot cross the screensaver-like motion guard to reach the corner button, so the
+  // ambient entry is deliberately keyboard-first. Tab can still focus the button itself.
+  if (settled() && !e.repeat && e.key.toLowerCase() === 'p') {
+    e.preventDefault();
+    openPostcard();
+    return;
+  }
+  if (e.key === 'Tab') return;
   e.preventDefault();
   if (!settled() || (e.repeat && performance.now() - opened < 1500)) return;
   exit();

@@ -11,6 +11,8 @@ import {
   clampMessage,
   chooseCameraStarts,
   composePostcard,
+  panelSpecs,
+  stampSpec,
   panelWorldWidth,
   stampCamera,
   stampWorldWidth,
@@ -166,7 +168,7 @@ function reducedMotion(): boolean {
   return mode === 'always' || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
-function rendererOptions(width: number, height: number, startX: number, now: number, canvasEl: HTMLCanvasElement | null): RendererOptions {
+function rendererOptions(width: number, height: number, startX: number, now: number, canvasEl: HTMLCanvasElement | null, planeCamera?: { min: number; span: number }): RendererOptions {
   return {
     surface: 'ambient',
     width,
@@ -175,6 +177,7 @@ function rendererOptions(width: number, height: number, startX: number, now: num
     maxDpr: 1,
     canvas: canvasEl,
     scheduler: 'manual',
+    planeBuildBudgetMs: canvasEl ? 6 : undefined,
     date: () => new Date(now),
     seed: world?.seed ?? DEMO_SEED,
     // A postcard is already still; reduced motion is respected because nothing here animates.
@@ -191,15 +194,17 @@ function rendererOptions(width: number, height: number, startX: number, now: num
       startX,
       holdCamera: true,
       celestialWorldLock: true,
+      planeCameraMin: planeCamera?.min,
+      planeCameraSpan: planeCamera?.span,
     },
   };
 }
 
-function applyState(r: Renderer): void {
+function applyState(r: Renderer, settle = true): void {
   if (world) r.setWorld(world);
   if (snapshot) r.setSnapshot(snapshot);
-  // One short settle: residents are at their planned places and rotating parts have a natural angle.
-  r.advance(720);
+  // One short settle for the headless probe: residents are at their planned places and rotating parts have a natural angle.
+  if (settle) r.advance(720);
 }
 
 function probe(now: number) {
@@ -219,10 +224,19 @@ interface PanelSession {
 }
 
 /** Collage panels share a size, and the renderer's static paper planes do not depend on the camera.
- * Reusing those planes is what keeps a print-size collage from doing the same village build five times. */
-function panelSessions() {
+ * Reusing those planes avoids four copies of the village. Plane jobs run in small pieces with real
+ * event-loop yields, so making the print image does not starve the strip on a busy machine. */
+function panelSessions(allSpecs: PanelSpec[]) {
   const sessions = new Map<string, PanelSession>();
-  const render = (spec: PanelSpec, unit: number, now: number): PanelBitmap => {
+  const yieldTurn = () => new Promise<void>((resolve) => setTimeout(resolve, 15));
+  const finishPlanes = async (r: Renderer): Promise<void> => {
+    for (let i = 0; i < 260; i++) {
+      if (!(r.work?.() ?? false)) return;
+      await yieldTurn();
+    }
+    throw new Error('the island planes did not finish');
+  };
+  const render = async (spec: PanelSpec, unit: number, now: number): Promise<PanelBitmap> => {
     const width = Math.max(1, Math.round(spec.w * unit));
     const height = Math.max(1, Math.round(spec.h * unit));
     const key = `${width}x${height}`;
@@ -231,12 +245,17 @@ function panelSessions() {
       const canvasEl = document.createElement('canvas');
       canvasEl.width = width;
       canvasEl.height = height;
-      const renderer = createRenderer(rendererOptions(width, height, spec.cameraX, now, canvasEl));
-      applyState(renderer);
+      const peers = allSpecs.filter((p) => Math.round(p.w * unit) === width && Math.round(p.h * unit) === height);
+      const lo = Math.min(...peers.map((p) => p.cameraX));
+      const hi = Math.max(...peers.map((p) => p.cameraX));
+      const renderer = createRenderer(rendererOptions(width, height, spec.cameraX, now, canvasEl, { min: lo, span: hi - lo }));
+      applyState(renderer, false);
       s = { key, canvasEl, renderer, width, height };
       sessions.set(key, s);
+      await finishPlanes(renderer);
     } else {
       s.renderer.setCameraX?.(spec.cameraX);
+      await yieldTurn();
     }
     const out = document.createElement('canvas');
     out.width = width;
@@ -287,7 +306,7 @@ async function renderNow(): Promise<void> {
     const widthUnits = panelWorldWidth(shape);
     const starts = chooseCameraStarts(dl, widthUnits, 4);
     const stampX = stampCamera(dl, stampWorldWidth(shape));
-    const panels = panelSessions();
+    const panels = panelSessions([...panelSpecs(shape, starts), stampSpec(shape, stampX)]);
     try {
       await composePostcard(card, {
         shape,

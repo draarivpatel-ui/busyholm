@@ -50,6 +50,9 @@ export interface AmbientParams {
   holdCamera?: boolean;
   /** postcard collage mode: place the sun and moon in the far world rather than repeating them on every panel */
   celestialWorldLock?: boolean;
+  /** print capture only: the camera interval static planes must cover (normal ambient uses the whole island) */
+  planeCameraMin?: number;
+  planeCameraSpan?: number;
 }
 
 /** The settings the renderer applies while it runs. */
@@ -93,6 +96,8 @@ export interface RendererOptions {
   extraHitBoxes?: () => { x: number; y: number; w: number; h: number; kind: RectKind }[];
   /** measurement only: a fixed tick rate and drawing every tick (CPU at 30 fps) */
   measure?: { calmFps?: number; alwaysDraw?: boolean };
+  /** capture only: milliseconds of plane work per tick (default is synchronous for manual renderers) */
+  planeBuildBudgetMs?: number;
   /** B2 art exploration variant: 'default' | 'deeper_papercut' (A) | 'seasonal_richness' (B) | 'evening_warmth' (C) */
   variant?: ArtVariant;
 }
@@ -222,6 +227,8 @@ export interface Renderer {
   captureFrame(): DisplayList;
   /** move a held ambient camera (postcard panels reuse one renderer; normal ambient cameras do not use this) */
   setCameraX?(x: number): void;
+  /** manual capture only: run one tick now and report whether plane work remains */
+  work?(): boolean;
   stats(): FrameStats;
   /** per-frame debug log (newest last); empty unless options.debug */
   debugLog(): DebugFrame[];

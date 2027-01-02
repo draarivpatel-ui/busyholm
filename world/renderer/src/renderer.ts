@@ -291,6 +291,10 @@ export function createRenderer(opts: RendererOptions): Renderer {
       // Manual postcard renderers draw the same instant again with only the chosen window changed.
       if (manual) tick(clock.now(), gov.mode());
     },
+    work() {
+      if (manual) tick(clock.now(), gov.mode());
+      return view?.busy() ?? false;
+    },
     stats(): FrameStats {
       const s = gov.stats();
       return { ticks: s.ticks, drawn: s.drawn, lastDrawAt, mode: gov.mode() };

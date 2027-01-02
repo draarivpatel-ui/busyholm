@@ -239,16 +239,17 @@ export function chooseCameraStarts(dl: DisplayList, widthUnits: number, count = 
   return best.xs.map((x) => Math.round(x));
 }
 
+function graphemeParts(s: string): string[] {
+  type Seg = { segment: string };
+  const intl = Intl as unknown as { Segmenter?: new (locales?: string, opts?: { granularity: string }) => { segment(s: string): Iterable<Seg> } };
+  if (intl.Segmenter) return [...new intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s)].map((x) => x.segment);
+  return Array.from(s);
+}
+
 /** Grapheme-safe clipping of the optional line (emoji and combined marks count as one letter). */
 export function clampMessage(s: string, max = 40): string {
   const clean = s.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim();
-  type Seg = { segment: string };
-  const intl = Intl as unknown as { Segmenter?: new (locales?: string, opts?: { granularity: string }) => { segment(s: string): Iterable<Seg> } };
-  if (intl.Segmenter) {
-    const parts = [...new intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean)].map((x) => x.segment);
-    return parts.slice(0, max).join('');
-  }
-  return Array.from(clean).slice(0, max).join('');
+  return graphemeParts(clean).slice(0, max).join('');
 }
 
 /** The subset Fraunces covers Basic Latin only. Use the system face for the whole line otherwise. */
@@ -378,19 +379,44 @@ function drawPostmark(g: Ctx2D, shape: PostcardShape, date: Date): void {
 function drawMessage(g: Ctx2D, shape: PostcardShape, raw: string): void {
   const message = clampMessage(raw);
   if (!message) return;
-  const box = shape === 'wide' ? { x: 356, y: 167, w: 102, h: 70 } : { x: 20, y: 301, w: 230, h: 28 };
+  const box = shape === 'wide' ? { x: 350, y: 166, w: 114, h: 72 } : { x: 20, y: 301, w: 230, h: 28 };
   const family = messageFont(message);
-  let size = shape === 'wide' ? 6.4 : 7.4;
+  const startSize = shape === 'wide' ? 6.4 : 7.4;
+  const maxLines = shape === 'wide' ? 4 : 2;
+  const parts = graphemeParts(message);
+  const split = (n: number): string[] => {
+    const lines: string[] = [];
+    let at = 0;
+    for (let i = 0; i < n; i++) {
+      const left = parts.length - at;
+      const rows = n - i;
+      const take = Math.ceil(left / rows);
+      lines.push(parts.slice(at, at + take).join('').trim());
+      at += take;
+    }
+    return lines.filter(Boolean);
+  };
+  let lines = [message];
+  let size = 2.8;
+  outer: for (let trial = startSize; trial >= 2.8; trial -= 0.2) {
+    for (let n = 1; n <= Math.min(maxLines, parts.length); n++) {
+      const ls = split(n);
+      g.font = `600 ${trial}px ${family}`;
+      if (ls.every((line) => g.measureText(line).width <= box.w)) {
+        lines = ls;
+        size = trial;
+        break outer;
+      }
+    }
+  }
   g.save();
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  for (;;) {
-    g.font = `600 ${size}px ${family}`;
-    if (g.measureText(message).width <= box.w || size <= 4.1) break;
-    size -= 0.25;
-  }
+  g.font = `600 ${size}px ${family}`;
   g.fillStyle = inkAlpha(0.78);
-  g.fillText(message, box.x + box.w / 2, box.y + box.h / 2);
+  const lineStep = size * 1.28;
+  const y0 = box.y + box.h / 2 - ((lines.length - 1) * lineStep) / 2;
+  for (let i = 0; i < lines.length; i++) g.fillText(lines[i], box.x + box.w / 2, y0 + i * lineStep);
   g.restore();
 }
 

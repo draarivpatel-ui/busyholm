@@ -326,6 +326,10 @@ function ambientJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
   const k = xf.s * xf.res;
   const Wv = xf.W;
   const R = panRange(xf);
+  // Print collages reuse one renderer across a small set of held cameras. Normal ambient cameras
+  // can roam the whole island; capture cameras only build paper for the interval they can show.
+  const cam0 = xf.ambient?.planeCameraMin ?? 0;
+  const camR = Math.max(0, Math.min(R, xf.ambient?.planeCameraSpan ?? R));
   const shadow = shadowFor(sky);
   const light: Light = { sky, shadow };
   const view = kitView(xf);
@@ -334,7 +338,8 @@ function ambientJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
   const y1 = xf.y1;
   // the kit's horizonY() is y0 + 0.6 (y1 - y0); a fake y1 puts the sky's horizon where this framing wants it
   const fakeY1 = y0 + (geo.horizon - y0) / SIZES.ambientSkyFraction;
-  const wFor = (p: number) => Wv + R * p + 60;
+  const wFor = (p: number) => Wv + camR * p + 60;
+  const xFor = (p: number) => cam0 * p;
   const sunSide = sky.sun.alpha > 0.1 ? (sky.sun.x < 0.5 ? -1 : 1) : -1;
 
   // hazy, distant and smooth layers are rendered at half the plane resolution and upscaled when drawn:
@@ -344,23 +349,23 @@ function ambientJobs(inp: PlaneInput, out: { planes: Planes | null }): Job[] {
   const cloudP = 0.12;
   const cloudPeriod = wFor(cloudP) + 260;
   const cloudsB = sky.spec.cloudCover >= 0.05 ? makeBand(kf, 0, y0, cloudPeriod, geo.farPeak - y0 + 10) : null;
-  const mtFar = { band: makeBand(kf, -30, geo.farPeak - 12, wFor(0.2), geo.farBottom - geo.farPeak + 22), p: 0.2 };
-  const mtNear = { band: makeBand(kf, -30, geo.nearPeak - 12, wFor(0.3), geo.nearBottom - geo.nearPeak + 22), p: 0.3 };
+  const mtFar = { band: makeBand(kf, xFor(0.2) - 30, geo.farPeak - 12, wFor(0.2), geo.farBottom - geo.farPeak + 22), p: 0.2 };
+  const mtNear = { band: makeBand(kf, xFor(0.3) - 30, geo.nearPeak - 12, wFor(0.3), geo.nearBottom - geo.nearPeak + 22), p: 0.3 };
   const mtFoothills = params.extraPaperLayers
-    ? { band: makeBand(kf, -30, (geo.nearPeak + LAND.farHillsY) / 2 - 14, wFor(0.36), LAND.riverBottom - (geo.nearPeak + LAND.farHillsY) / 2 + 20), p: 0.36 }
+    ? { band: makeBand(kf, xFor(0.36) - 30, (geo.nearPeak + LAND.farHillsY) / 2 - 14, wFor(0.36), LAND.riverBottom - (geo.nearPeak + LAND.farHillsY) / 2 + 20), p: 0.36 }
     : null;
   const farTopPad = params.landmarks ? 38 : 16;
   const midTopPad = params.landmarks ? 34 : 16;
-  const farHills = { band: makeBand(kf, -30, LAND.farHillsY - farTopPad, wFor(0.45), LAND.riverBottom - LAND.farHillsY + farTopPad + 6), p: 0.45 };
-  const midHills = { band: makeBand(k, -30, LAND.midHillsY - midTopPad, wFor(0.6), LAND.riverBottom - LAND.midHillsY + midTopPad + 6), p: 0.6 };
-  const river = { band: makeBand(k, -30, LAND.riverTop - 16, wFor(0.78), LAND.riverBottom - LAND.riverTop + 24), p: 0.78 };
+  const farHills = { band: makeBand(kf, xFor(0.45) - 30, LAND.farHillsY - farTopPad, wFor(0.45), LAND.riverBottom - LAND.farHillsY + farTopPad + 6), p: 0.45 };
+  const midHills = { band: makeBand(k, xFor(0.6) - 30, LAND.midHillsY - midTopPad, wFor(0.6), LAND.riverBottom - LAND.midHillsY + midTopPad + 6), p: 0.6 };
+  const river = { band: makeBand(k, xFor(0.78) - 30, LAND.riverTop - 16, wFor(0.78), LAND.riverBottom - LAND.riverTop + 24), p: 0.78 };
   const villageTop = 0;
-  const village = { band: makeBand(k, -40, villageTop, CANON_W + 80, y1 - villageTop + 2), p: 1 };
-  const reeds = { band: makeBand(k, -40, SIZES.stripHeight - 26, CANON_W + 80, 30), p: 1 };
+  const village = { band: makeBand(k, xFor(1) - 40, villageTop, Wv + camR + 80, y1 - villageTop + 2), p: 1 };
+  const reeds = { band: makeBand(k, xFor(1) - 40, SIZES.stripHeight - 26, Wv + camR + 80, 30), p: 1 };
   const foreTop = y1 - 12;
-  const fore = { band: makeBand(k, -40, foreTop - 84, wFor(1.3) + 80, y1 - foreTop + 88), p: 1.3 };
+  const fore = { band: makeBand(k, xFor(1.3) - 40, foreTop - 84, wFor(1.3) + 80, y1 - foreTop + 88), p: 1.3 };
   const foreNear = params.deepForeground
-    ? { band: makeBand(k, -40, foreTop - 36, wFor(1.48) + 80, y1 - foreTop + 40), p: 1.48 }
+    ? { band: makeBand(k, xFor(1.48) - 40, foreTop - 36, wFor(1.48) + 80, y1 - foreTop + 40), p: 1.48 }
     : null;
   const low = sky.sun.alpha > 0.05 ? 1 : 0;
   const sg = params.shadowScale;

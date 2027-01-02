@@ -219,7 +219,8 @@ fn a_restart_brings_back_every_open_opencode_request() {
     open.validate().unwrap();
     let open_json = serde_json::to_value(&open).unwrap();
     assert_eq!(open_json["visible"].as_array().map(Vec::len), Some(1), "the complete file repeats the keyed visible request");
-    assert_eq!(open_json["visible"][0]["request_id"].as_str(), Some(hex(71).as_str()));
+    let visible71 = hex(71);
+    assert_eq!(open_json["visible"][0]["request_id"].as_str(), Some(visible71.as_str()));
     assert_eq!(open.entries.len(), 1);
     assert_eq!(open.entries[0].request_id, hex(70));
 

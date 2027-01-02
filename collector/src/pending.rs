@@ -52,7 +52,7 @@ impl PendingOpenRequests {
         let mut seen = BTreeSet::new();
         let mut visible_agents = BTreeSet::new();
         for r in &self.visible {
-            if !id(&r.agent) || !id(&r.request_id) || !ms(r.since) || !ms(r.last_confirmed_at) || !visible_agents.insert(&r.agent) || !seen.insert((&r.agent, &r.request_id)) {
+            if !id(&r.agent) || !id(&r.request_id) || !ms(r.since) || !ms(r.last_confirmed_at) || !visible_agents.insert(r.agent.as_str()) || !seen.insert((&r.agent, &r.request_id)) {
                 return Err(());
             }
         }
@@ -61,7 +61,7 @@ impl PendingOpenRequests {
                 || !id(&r.request_id)
                 || !ms(r.since)
                 || !ms(r.last_confirmed_at)
-                || !visible_agents.contains(&r.agent)
+                || !visible_agents.contains(r.agent.as_str())
                 || !seen.insert((&r.agent, &r.request_id))
             {
                 return Err(());

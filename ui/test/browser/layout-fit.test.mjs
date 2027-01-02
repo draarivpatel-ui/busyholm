@@ -1,7 +1,9 @@
 // Layout fit at the smallest resizable window size. These are browser measurements, not screenshot comparisons.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { start, DEFAULT_SETTINGS, CONNECT, rendered } from '../harness.mjs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { start, DEFAULT_SETTINGS, CONNECT, REPO, rendered } from '../harness.mjs';
 import { SCENARIOS } from '../../src/ui/scenarios.js';
 
 let h;
@@ -119,10 +121,12 @@ function measureSelectsAndSidebar() {
     if (hidden(el)) return [];
     const cs = getComputedStyle(el);
     canvas.font = fontOf(el);
-    const text = el.selectedOptions[0] ? el.selectedOptions[0].textContent.trim() : '';
-    const width = canvas.measureText(text).width;
     const available = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-    return [{ id: el.id, text, textWidth: +width.toFixed(2), available: +available.toFixed(2), fits: width <= available + 1 }];
+    return [...el.options].map((option) => {
+      const text = option.textContent.trim();
+      const width = canvas.measureText(text).width;
+      return { id: el.id, value: option.value, text, textWidth: +width.toFixed(2), available: +available.toFixed(2), fits: width <= available + 1 };
+    });
   });
   const sidebar = [...document.querySelectorAll('.nav-btn')].map((btn) => {
     const label = [...btn.querySelectorAll('span')].pop();
@@ -134,9 +138,37 @@ function measureSelectsAndSidebar() {
     const contentRight = box.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
     const right = rects.length ? Math.max(...rects.map((r) => r.right)) : box.left;
     const lines = new Set(rects.map((r) => r.top.toFixed(1))).size;
-    return { text: label.textContent.trim(), lines, right: +right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: lines <= 1 && right <= contentRight + 1 };
+    return { text: label.textContent.trim(), lines, right: +right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: lines === 1 && right <= contentRight + 1 };
   });
   return { selects, sidebar };
+}
+
+function measureBrokenWords(selector) {
+  const hidden = (el) => !el || !!el.closest('[hidden], .sr-only') || getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility !== 'visible';
+  return [...document.querySelectorAll(selector)].flatMap((el) => {
+    if (hidden(el)) return [];
+    const node = [...el.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim());
+    if (!node) return [];
+    const broken = [];
+    const re = /[^\s-]+/g;
+    let m;
+    while ((m = re.exec(node.textContent))) {
+      const range = document.createRange();
+      range.setStart(node, m.index);
+      range.setEnd(node, m.index + m[0].length);
+      const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => r.top.toFixed(1))).size;
+      if (lines > 1) broken.push({ word: m[0], lines });
+    }
+    return broken.length ? [{ text: el.textContent.trim().replace(/\s+/g, ' '), broken }] : [];
+  });
+}
+
+async function scalePageText(p, scale) {
+  await p.evaluate((factor) => {
+    const entries = [...document.querySelectorAll('body, body *')].map((el) => [el, parseFloat(getComputedStyle(el).fontSize)]);
+    for (const [el, size] of entries) if (size) el.style.fontSize = size * factor + 'px';
+  }, scale);
+  await p.waitForTimeout(80);
 }
 
 
@@ -152,6 +184,23 @@ function measurePreviewPaths() {
     const box = card.getBoundingClientRect();
     const contentRight = box.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
     return [{ text: el.textContent, right: +right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: right <= contentRight + 1 }];
+  });
+}
+
+
+function measurePreviewFileTags() {
+  return [...document.querySelectorAll('.ob-file-head')].flatMap((head) => {
+    const tag = head.querySelector('.ob-tag');
+    if (!tag || head.closest('[hidden]')) return [];
+    const range = document.createRange();
+    range.selectNodeContents(tag);
+    const rects = [...range.getClientRects()].filter((r) => r.width > 0);
+    const lines = new Set(rects.map((r) => r.top.toFixed(1))).size;
+    const r = tag.getBoundingClientRect();
+    const box = head.getBoundingClientRect();
+    const cs = getComputedStyle(head);
+    const contentRight = box.right - parseFloat(cs.borderRightWidth) - parseFloat(cs.paddingRight);
+    return [{ text: tag.textContent.trim(), lines, left: +r.left.toFixed(2), right: +r.right.toFixed(2), contentRight: +contentRight.toFixed(2), fits: lines === 1 && r.right <= contentRight + 1 }];
   });
 }
 
@@ -177,24 +226,88 @@ test('small switches stay beside their row text below 420 px', async () => {
 });
 
 
-test('narrow settings menus and sidebar labels remain readable', async () => {
+test('sidebar words stay on one line at ordinary text with every section open', async () => {
+  const sections = ['agents', 'strip', 'sky', 'sound', 'notifications', 'ambient', 'privacy', 'other'];
   for (const width of [320, 360, 420]) {
     const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
     await p.goto(h.base + 'settings.html?noredirect=1');
     await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
-    await p.click('[data-section="notifications"]');
-    const m = await p.evaluate(measureSelectsAndSidebar);
-    assert.deepEqual(m.selects.filter((x) => !x.fits), [], 'selected menu text does not fit at ' + width + ' px');
-    assert.deepEqual(m.sidebar.filter((x) => !x.fits), [], 'sidebar label does not fit at ' + width + ' px');
+    for (const section of sections) {
+      await p.click('[data-section="' + section + '"]');
+      await p.waitForTimeout(60);
+      const m = await p.evaluate(measureSelectsAndSidebar);
+      assert.equal(m.sidebar.length, 8, 'all eight sidebar buttons are measured at ' + width + ' px, section ' + section);
+      assert.deepEqual(m.sidebar.filter((x) => !x.fits), [], 'sidebar word wraps or leaves its button at 100 percent text, ' + width + ' px, section ' + section);
+    }
     assert.deepEqual(p.errors, []);
     await p.ctx.close();
   }
 });
 
+test('every narrow settings menu value fits at 100 percent, and at 125 percent from 351 px where 0.1.14 really holds', async () => {
+  for (const width of [320, 360, 420]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
+    await p.goto(h.base + 'settings.html?noredirect=1');
+    await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    const ordinary = await p.evaluate(measureSelectsAndSidebar);
+    assert.ok(ordinary.selects.length >= 40, 'every menu option is measured');
+    assert.deepEqual(ordinary.selects.filter((x) => !x.fits), [], 'menu value does not fit at 100 percent text, ' + width + ' px');
+    assert.deepEqual(p.errors, []);
+    await p.ctx.close();
+  }
+  for (const width of [351, 360, 420]) {
+    const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width, height: 640 } });
+    await p.goto(h.base + 'settings.html?noredirect=1');
+    await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+    await scalePageText(p, 1.25);
+    const larger = await p.evaluate(measureSelectsAndSidebar);
+    assert.deepEqual(larger.selects.filter((x) => !x.fits), [], 'menu value does not fit at 125 percent text, ' + width + ' px');
+    assert.deepEqual(p.errors, []);
+    await p.ctx.close();
+  }
+});
+
+test('row titles wrap between words at 320 px with larger text', async () => {
+  const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, surface: 'settings' }, { viewport: { width: 320, height: 640 } });
+  await p.goto(h.base + 'settings.html?noredirect=1');
+  await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+  await scalePageText(p, 1.25);
+  const rowTitles = await p.evaluate(() => [...document.querySelectorAll('.row-title')].filter((el) => !el.closest('[hidden]') && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility === 'visible' && [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim())).length);
+  assert.ok(rowTitles > 0, 'at least one row title is measured');
+  assert.deepEqual(await p.evaluate(measureBrokenWords, '.row-title'), [], 'a row title word is broken inside');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+test('quiet hours stay inside the narrow settings window with larger text', async () => {
+  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  settings.sound.quiet_hours = { start: '22:00', end: '07:00' };
+  const p = await h.page({ settings, connect: CONNECT, surface: 'settings' }, { viewport: { width: 320, height: 640 }, locale: 'en-US' });
+  await p.goto(h.base + 'settings.html?noredirect=1');
+  await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+  await scalePageText(p, 1.25);
+  const badText = await p.evaluate(measureTextCards);
+  assert.deepEqual(badText, [], 'quiet-hours text leaves its card');
+  const times = await p.evaluate(() =>
+    [...document.querySelectorAll('input.time')].map((el) => {
+      const r = el.getBoundingClientRect();
+      const card = el.closest('.group').getBoundingClientRect();
+      return { id: el.id, value: el.value, left: r.left, right: r.right, cardLeft: card.left, cardRight: card.right, clientWidth: el.clientWidth, scrollWidth: el.scrollWidth };
+    }),
+  );
+  assert.equal(times.length, 2, 'both quiet-hours times are shown');
+  for (const t of times) {
+    assert.ok(t.left >= t.cardLeft - 1 && t.right <= t.cardRight + 1, 'quiet-hours time leaves its card: ' + JSON.stringify(t));
+    assert.ok(t.scrollWidth <= t.clientWidth + 1, 'quiet-hours time is horizontally cut: ' + JSON.stringify(t));
+  }
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
 
 test('long hook paths stay inside the first-run cards at 320 px', async () => {
   const connect = JSON.parse(JSON.stringify(CONNECT));
-  const base = 'C:\\Users\\Aariv Patel\\AppData\\Roaming\\Busyholm\\agent-configuration\\';
+  const base = 'C:\\Users\\Example User\\AppData\\Roaming\\Busyholm\\agent-configuration\\';
   const names = ['claudecodehookswithaveryverylongunbrokenfilename.json', 'claudecodestatuslinewithaveryverylongunbrokenfilename.json', 'codexhookswithaveryverylongunbrokenfilename.json', 'opencodepluginwithaveryverylongunbrokenfilename.json'];
   connect.parts.forEach((part, i) => { part.path = base + names[i % names.length]; });
   const p = await h.page({ settings: DEFAULT_SETTINGS, connect, onboarded: false, surface: 'settings' }, { viewport: { width: 320, height: 640 } });
@@ -205,6 +318,28 @@ test('long hook paths stay inside the first-run cards at 320 px', async () => {
   assert.deepEqual((await p.evaluate(measurePreviewPaths)).filter((x) => !x.fits), [], 'choose path leaves its card');
   await p.click('#ob-next');
   await p.waitForFunction(() => document.documentElement.dataset.obStep === 'preview');
+  assert.deepEqual((await p.evaluate(measurePreviewPaths)).filter((x) => !x.fits), [], 'preview path leaves its card');
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+
+test('the new file tag stays on one line beside a very long path', async () => {
+  const fixture = JSON.parse(readFileSync(join(REPO, 'ui', 'test', 'fixtures', 'real-plan.json'), 'utf8')).preview;
+  const created = fixture.files.find((f) => f.creates);
+  assert.ok(created, 'the real preview fixture has a created file');
+  const longPath = 'C:\\Users\\Example User\\AppData\\Roaming\\Busyholm\\agent-configuration\\claudecodehookswithaveryverylongunbrokenfilename.json';
+  const realPreview = { ...fixture, files: [{ ...created, path: longPath }], notes: [], noop: false };
+  const p = await h.page({ settings: DEFAULT_SETTINGS, connect: CONNECT, onboarded: false, surface: 'settings', realPreview }, { viewport: { width: 320, height: 640 } });
+  await p.goto(h.base + 'onboarding.html');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
+  await p.click('#ob-next');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'choose');
+  await p.click('#ob-next');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'preview');
+  const tags = await p.evaluate(measurePreviewFileTags);
+  assert.ok(tags.length > 0, 'at least one new file tag is measured');
+  assert.deepEqual(tags.filter((x) => !x.fits), [], 'new file tag wraps or leaves the heading');
   assert.deepEqual((await p.evaluate(measurePreviewPaths)).filter((x) => !x.fits), [], 'preview path leaves its card');
   assert.deepEqual(p.errors, []);
   await p.ctx.close();

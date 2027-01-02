@@ -84,9 +84,10 @@ export function projectNamesOn(settings) {
 export function acceptSnapshot(snapshot, s, now) {
   if (!s || typeof s !== "object" || !Array.isArray(s.agents)) return false;
   if (!snapshot || typeof s.t !== "number") return true;
-  // The live collector and these windows share the machine clock. After a
-  // rollback the pre-change copy is in the future, even if it arrives last.
-  // A few seconds ahead is only the usual small difference.
+  // Producer order is the shared ordering of the collector and both windows. It does not go back with the clock.
+  if (typeof snapshot.order === "number" && typeof s.order === "number") return s.order >= snapshot.order;
+  // The wall clock is only the fallback for messages written before order existed. After a rollback the
+  // pre-change copy is in the future, even if it arrives last. A few seconds ahead is only a small difference.
   const future = (t) => t > now + 5000;
   if (!snapshot.demo && !s.demo && future(snapshot.t) !== future(s.t)) return !future(s.t);
   return s.t >= snapshot.t;

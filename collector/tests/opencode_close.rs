@@ -280,3 +280,44 @@ fn a_new_question_at_the_limit_evicts_only_the_oldest_finished_row() {
     assert!(matches!(err, collector::CoreError::Capacity));
     assert_eq!(c.snapshot().agents.len(), 64);
 }
+
+
+/// The ordering surfaces share comes from the collector, not the wall clock. A close after a rollback
+/// has an older wall time and still a newer order.
+#[test]
+fn collector_message_order_does_not_follow_the_wall_clock_backwards() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    let mut orders = Vec::new();
+    for kind in ["session_start", "turn_start", "needs_permission"] {
+        let request = if kind == "needs_permission" { Some(77) } else { None };
+        for out in c.ingest(event(kind, 1, request, clock.now_ms())).unwrap() {
+            match out {
+                collector::CollectorOutput::Moment(m) => orders.push(m.order.expect("moment order")),
+                collector::CollectorOutput::Snapshot(s) => orders.push(s.order.expect("snapshot order")),
+                _ => {}
+            }
+        }
+        clock.advance(10);
+    }
+    assert!(!orders.is_empty());
+    assert!(orders.windows(2).all(|w| w[0] < w[1]), "orders strictly increase: {orders:?}");
+    let before = *orders.iter().max().unwrap();
+
+    clock.set_wall(NOW - 7200000);
+    let mut after = Vec::new();
+    let mut answered_t = None;
+    for out in c.ingest(event("answered", 1, Some(77), clock.now_ms())).unwrap() {
+        match out {
+            collector::CollectorOutput::Moment(m) => {
+                if matches!(m.kind, collector::contracts::moment::MomentKind::Answered) { answered_t = Some(m.t); }
+                after.push(m.order.expect("moment order"));
+            }
+            collector::CollectorOutput::Snapshot(s) => after.push(s.order.expect("snapshot order")),
+            _ => {}
+        }
+    }
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|o| *o > before), " rollback must not lower order: before={before} after={after:?}");
+    assert_eq!(answered_t, Some(NOW - 7200000), "wall time itself did go back");
+}

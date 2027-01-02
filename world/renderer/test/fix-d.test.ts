@@ -400,3 +400,29 @@ test('the ambient card refreshes when a snapshot identifies a waiting resident',
   assert.equal(m.waiting()[0].ordinal, 2);
   assert.notEqual(cardKey(m.waiting()), initial);
 });
+
+test('producer order, not wall time, decides a rollback race on the strip', () => {
+  const m = model();
+  const waiting = agent(81, { state: 'needs_you', since: T0 - 3000 });
+  const before = snapshot([waiting], { t: T0 - 1000 });
+  (before as any).order = 20;
+  m.setSnapshot(before, 1);
+  assert.equal(m.waiting().length, 1);
+
+  const close = moment({ kind: 'answered', agent: waiting.id, tool: waiting.tool, t: T0 - 6000 });
+  (close as any).order = 21;
+  m.pushMoment(close, 2);
+  assert.equal(m.waiting().length, 0);
+
+  // This is the pre-close snapshot after the clock went back: its wall time looks newer, its order is older.
+  const stale = snapshot([waiting], { t: T0 });
+  (stale as any).order = 20;
+  m.setSnapshot(stale, 3);
+  assert.equal(m.waiting().length, 0, 'the strip must not keep a closed alert');
+  assert.notEqual(find(run(m, 3, 3, 30), waiting.id)?.intent, 'alert');
+
+  const newer = snapshot([waiting], { t: T0 - 5000 });
+  (newer as any).order = 22;
+  m.setSnapshot(newer, 4);
+  assert.equal(m.waiting().length, 1, 'a genuinely newer open still shows');
+});

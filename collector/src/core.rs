@@ -1,4 +1,4 @@
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
+use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
@@ -102,7 +102,7 @@ fn is_codex_failure(e:&AgentEvent)->bool {
     e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit)
 }
 fn notice(kind:M,t:u64,i:Option<&Instance>)->Moment {
-    Moment{schema_version:Version,kind,t,agent:i.map(|i|i.view.id.clone()),tool:i.map(|i|i.view.tool),reason:None,
+    Moment{schema_version:Version,kind,t,order:None,agent:i.map(|i|i.view.id.clone()),tool:i.map(|i|i.view.tool),reason:None,
         turn_ms:None,provider:None,structure:None,stage:None,milestone:None,request_id:None}
 }
 /// What has been seen of one connector's hooks (see DECISIONS.md, INT-1).
@@ -158,13 +158,13 @@ pub struct Collector {
     /// The tools that have an adapter; `None` while unknown (the plain stdin collector).
     adapters:Option<BTreeSet<Tool>>,
     /// Connectors whose status was set by hand with `set_coverage`; coverage is not derived for these.
-    manual:BTreeSet<(Tool,String)>,
+    manual:BTreeSet<(Tool,String)>,last_order:Cell<u64>,
 }
 impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),usage_runouts:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),usage_runouts:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new(),last_order:Cell::new(0)}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -448,6 +448,13 @@ impl Collector {
         self.silent.retain(|_,(t,_,_)|now.saturating_sub(*t)<86400000);
         while self.silent.len()>4096 {let key=self.silent.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.silent.remove(&key);}
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
+    }
+    /// Producer order that survives a wall-clock rollback. The monotonic milliseconds keep it tied to
+    /// this collector process; the low bits make copies in the same millisecond strictly ordered too.
+    fn next_order(&self)->u64 {
+        let base=self.clock.monotonic_ms().saturating_mul(1024);
+        let next=base.max(self.last_order.get().saturating_add(1));
+        self.last_order.set(next);next
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
@@ -795,7 +802,11 @@ impl Collector {
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {
         // A keyed reply may have taken an early return while another request was visible.
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
-        let mut output:Vec<_>=moments.into_iter().map(CollectorOutput::Moment).collect();let mono=self.clock.monotonic_ms();
+        let mut output=Vec::new();let mono=self.clock.monotonic_ms();
+        for mut m in moments {
+            m.order=Some(self.next_order());
+            output.push(CollectorOutput::Moment(m));
+        }
         if self.dirty&&self.last_snapshot.map_or(true,|last|mono.saturating_sub(last)>=250) {
             output.push(CollectorOutput::Snapshot(self.snapshot()));
             output.push(CollectorOutput::Runouts(self.usage.runouts_at(self.clock.now_ms(),mono)));
@@ -813,7 +824,7 @@ impl Collector {
         let needs:Vec<_>=agents.iter().filter(|a|a.state==S::NeedsYou).collect();
         let attention=Attention{needs_you:needs.len() as u8,oldest_since:needs.iter().map(|a|a.since).min()};
         let tools=self.connectors.values().map(|t|{let mut t=t.clone();t.presence=if agents.iter().any(|a|a.tool==t.tool&&a.root_id==t.root_id){Presence::Present}else{Presence::Offline};t}).collect();
-        Snapshot{schema_version:Version,t:now,demo:false,agents,tools,limits:self.usage.snapshot(now),attention}
+        Snapshot{schema_version:Version,t:now,order:Some(self.next_order()),demo:false,agents,tools,limits:self.usage.snapshot(now),attention}
     }
     pub fn rebuild(&mut self,events:Vec<AgentEvent>)->Result<Vec<CollectorOutput>,CoreError> {
         for e in &events {self.validate(e)?;}

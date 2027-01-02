@@ -1,5 +1,5 @@
 //! Where the agents keep their files, when the user moved them with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or
-//! OpenCode's config and XDG folders.
+//! OpenCode's `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME`.
 //!
 //! Those variables are normally exported in a shell start-up file such as `~/.zshrc`. An app opened from
 //! Finder, the Dock or at login does not get them on macOS, so Busyholm would connect `~/.claude` or
@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const NAMES: [&str; 5] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"];
+pub const NAMES: [&str; 4] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"];
 /// A start-up file that takes longer than this is not waited for; the default folders are used.
 const LIMIT: Duration = Duration::from_secs(5);
 /// Start-up files print a greeting, not a megabyte: reading stops there.
@@ -53,9 +53,10 @@ fn must_ask(macos: bool, get: &dyn Fn(&str) -> Option<OsString>) -> bool {
 }
 
 /// One `printenv` between every pair of marks, in the same order as [`NAMES`]. The names are fixed here,
-/// never taken from the shell, so no start-up file can change the command.
+/// never taken from the shell, so no start-up file can change the command. `printenv` fails for a variable
+/// that is not set, and a login shell such as Nushell stops at the first failure, so one `/bin/sh` runs it all.
 fn script() -> String {
-    let mut out = String::new();
+    let mut out = String::from("/bin/sh -c '");
     for name in NAMES {
         out.push_str("printf ");
         out.push_str(MARK);
@@ -65,6 +66,7 @@ fn script() -> String {
     }
     out.push_str("printf ");
     out.push_str(MARK);
+    out.push('\'');
     out
 }
 
@@ -124,10 +126,10 @@ mod tests {
     fn a_terminal_start_never_runs_the_shell() {
         let env = |set: &'static [&'static str]| move |k: &str| set.contains(&k).then(|| OsString::from("/x"));
         assert!(must_ask(true, &env(&[])));
-        assert!(must_ask(true, &env(&["CODEX_HOME"])), "one of the five is still unknown");
+        assert!(must_ask(true, &env(&["CODEX_HOME"])), "one of the four is still unknown");
         assert!(must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME"])), "the OpenCode folders are still unknown");
         assert!(!must_ask(true, &env(&["TERM"])));
-        assert!(!must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"])));
+        assert!(!must_ask(true, &env(&["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME"])));
         assert!(!must_ask(false, &env(&[])));
     }
 
@@ -135,23 +137,22 @@ mod tests {
     fn only_absolute_paths_between_the_marks_count() {
         let (m, root) = (MARK, if cfg!(windows) { "C:/" } else { "/" });
         assert_eq!(
-            parse(&format!("Welcome!\n{m}{root}cfg/claude code\n{m}\n{m}relative\n{m}\n{m}\n{m}")),
+            parse(&format!("Welcome!\n{m}{root}cfg/claude code\n{m}\n{m}relative\n{m}\n{m}")),
             vec![("CLAUDE_CONFIG_DIR", format!("{root}cfg/claude code"))]
         );
         assert_eq!(
-            parse(&format!("{m}relative\n{m}{root}cfg/codex\n{m}\n{m}\n{m}\n{m}bye")),
+            parse(&format!("{m}relative\n{m}{root}cfg/codex\n{m}\n{m}\n{m}bye")),
             vec![("CODEX_HOME", format!("{root}cfg/codex"))]
         );
         assert_eq!(
             parse(&format!(
-                "{m}{root}claude\n{m}{root}codex\n{m}{root}oc override\n{m}{root}xdg config\n{m}{root}xdg data\n{m}"
+                "{m}{root}claude\n{m}{root}codex\n{m}{root}oc override\n{m}{root}xdg config\n{m}"
             )),
             vec![
                 ("CLAUDE_CONFIG_DIR", format!("{root}claude")),
                 ("CODEX_HOME", format!("{root}codex")),
                 ("OPENCODE_CONFIG_DIR", format!("{root}oc override")),
                 ("XDG_CONFIG_HOME", format!("{root}xdg config")),
-                ("XDG_DATA_HOME", format!("{root}xdg data")),
             ]
         );
         assert!(parse("").is_empty());

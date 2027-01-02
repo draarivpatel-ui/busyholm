@@ -25,12 +25,11 @@ fn script(dir: &Path, body: &str) -> PathBuf {
 #[test]
 fn connect_and_collector_use_the_folders_from_the_shell_start_up_file() {
     let home = temp("home");
-    let (claude, codex, opencode, xdg_config, xdg_data) = (
+    let (claude, codex, opencode, xdg_config) = (
         home.join("cfg/claude"),
         home.join("cfg/codex"),
         home.join("cfg/opencode"),
         home.join("cfg/xdg-config"),
-        home.join("cfg/xdg-data"),
     );
     for d in [&claude, &codex, &opencode, &xdg_config] {
         std::fs::create_dir_all(d).unwrap();
@@ -38,17 +37,16 @@ fn connect_and_collector_use_the_folders_from_the_shell_start_up_file() {
     std::fs::write(
         home.join(".zshrc"),
         format!(
-            "echo 'Good morning'\nexport CLAUDE_CONFIG_DIR='{}'\nexport CODEX_HOME='{}'\nexport OPENCODE_CONFIG_DIR='{}'\nexport XDG_CONFIG_HOME='{}'\nexport XDG_DATA_HOME='{}'\nNOT_EXPORTED=1\n",
+            "echo 'Good morning'\nexport CLAUDE_CONFIG_DIR='{}'\nexport CODEX_HOME='{}'\nexport OPENCODE_CONFIG_DIR='{}'\nexport XDG_CONFIG_HOME='{}'\nNOT_EXPORTED=1\n",
             claude.display(),
             codex.display(),
             opencode.display(),
-            xdg_config.display(),
-            xdg_data.display()
+            xdg_config.display()
         ),
     )
     .unwrap();
     // The environment launchd gives an app: a home and a shell, no terminal.
-    for k in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TERM"] {
+    for k in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "TERM"] {
         std::env::remove_var(k);
     }
     std::env::set_var("HOME", &home);
@@ -68,7 +66,6 @@ fn connect_and_collector_use_the_folders_from_the_shell_start_up_file() {
         let roots = busyholm_app::collector_link::roots();
         assert_eq!(roots.claude.as_deref(), Some(claude.as_path()));
         assert_eq!(roots.codex_sessions, Some(codex.join("sessions")));
-        assert_eq!(roots.opencode, Some(xdg_data.join("opencode")));
     }
     std::fs::remove_dir_all(&home).unwrap();
 }
@@ -100,9 +97,21 @@ fn a_program_left_running_by_a_start_up_file_does_not_hold_the_answer_back() {
     let start = Instant::now();
     let sh = script(
         &dir,
-        "sleep 20 &\nunset CODEX_HOME\nunset OPENCODE_CONFIG_DIR\nunset XDG_CONFIG_HOME\nunset XDG_DATA_HOME\nCLAUDE_CONFIG_DIR=/cfg/claude; export CLAUDE_CONFIG_DIR\neval \"$2\"",
+        "sleep 20 &\nunset CODEX_HOME\nunset OPENCODE_CONFIG_DIR\nunset XDG_CONFIG_HOME\nCLAUDE_CONFIG_DIR=/cfg/claude; export CLAUDE_CONFIG_DIR\neval \"$2\"",
     );
     assert_eq!(shell_env::ask(&sh, Duration::from_secs(10)), vec![("CLAUDE_CONFIG_DIR", "/cfg/claude".to_string())]);
     assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_shell_that_stops_at_the_first_failure_still_answers() {
+    let dir = temp("strict");
+    let sh = script(
+        &dir,
+        "unset OPENCODE_CONFIG_DIR\nunset XDG_CONFIG_HOME\nexport CLAUDE_CONFIG_DIR=/cfg/claude CODEX_HOME=/cfg/codex\nset -e\neval \"$2\"",
+    );
+    let want = vec![("CLAUDE_CONFIG_DIR", "/cfg/claude".to_string()), ("CODEX_HOME", "/cfg/codex".to_string())];
+    assert_eq!(shell_env::ask(&sh, Duration::from_secs(10)), want);
     std::fs::remove_dir_all(&dir).unwrap();
 }

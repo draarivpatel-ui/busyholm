@@ -13,7 +13,7 @@ import ledger from "../../schemas/ledger.v1.schema.json" with { type: "json" };
 import choices from "../../schemas/choices.v1.schema.json" with { type: "json" };
 import world from "../../schemas/world.v1.schema.json" with { type: "json" };
 import hitRects from "../../schemas/hit-rects.v1.schema.json" with { type: "json" };
-import settings from "../../schemas/settings.v1.schema.json" with { type: "json" };
+import settings from "../../schemas/settings.v2.schema.json" with { type: "json" };
 import installManifest from "../../schemas/install-manifest.v1.schema.json" with { type: "json" };
 import pendingAlerts from "../../schemas/pending-alerts.v1.schema.json" with { type: "json" };
 

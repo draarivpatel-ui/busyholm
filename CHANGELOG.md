@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Settings gains Only when needed under Strip. Off by default, it hides the strip while nothing needs attention and brings it back when an agent needs you, fails or hits a limit.
+
 ## 0.1.16
 
 - After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits on the release page).

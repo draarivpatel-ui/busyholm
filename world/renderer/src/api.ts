@@ -73,7 +73,7 @@ export interface RendererOptions {
   reducedMotion?: boolean;
   hemisphere?: 'north' | 'south';
   skyMode?: 'usage_and_clock' | 'clock_only';
-  /** per-tool species overrides (Settings v1 agents.species; mole and heron are drawn as the hedgehog until v0.3) */
+  /** per-tool species overrides (Settings v2 agents.species; mole and heron are drawn as the hedgehog until v0.3) */
   species?: Partial<Record<Tool, ContractSpecies>>;
   /** device pixel ratio cap (default 2 for the strip, 1 for ambient) */
   maxDpr?: number;

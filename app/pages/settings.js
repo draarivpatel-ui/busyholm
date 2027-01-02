@@ -1,5 +1,5 @@
 // Busyholm placeholder settings window (WP-02). Edits only the fields below and keeps
-// every other field of the loaded Settings v1 object exactly as the core sent it.
+// every other field of the loaded Settings v2 object exactly as the core sent it.
 import * as bridge from "./bridge.js";
 
 const boot = bridge.boot();
@@ -18,7 +18,7 @@ const layerRadios = Array.from(document.querySelectorAll('input[name="layer"]'))
 const errorEl = $("error");
 const statusEl = $("status");
 
-let current = null; // the last Settings v1 object received from the core
+let current = null; // the last Settings v2 object received from the core
 
 // reserve_space does not exist on macOS (the core would fall back to on_top)
 for (const r of layerRadios) {

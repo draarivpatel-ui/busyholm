@@ -12,7 +12,7 @@ The core process of Busyholm: the strip, ambient, popover, settings and details 
 | `src-tauri/src/agent_apps.rs` | Which app each agent runs in, in memory only, for the way from an alert to the agent (see "From an alert to the agent"). |
 | `src-tauri/src/hub.rs` | Collector trait, supervision with backoff, Snapshot coalescing (at most 4 per second), Moment relay. |
 | `src-tauri/src/mock.rs` | Mock collector that replays the contract fixtures; the default in debug builds without `--features collector`, while release builds link the real collector. |
-| `src-tauri/src/settings.rs` | Settings v1 store in the app data folder (atomic writes; the core is the only writer). |
+| `src-tauri/src/settings.rs` | Settings v2 store in the app data folder (atomic writes; the core is the only writer). |
 | `src-tauri/src/platform/` | Per-OS code: macOS (objc2), Windows (windows-rs), Linux (gtk). |
 | `pages/` | Placeholder pages that exercise the IPC and HitRects contracts; the built `world/` and `ui/` pages are copied over them (see below). |
 | `scripts/assemble-frontend.mjs` | Builds `dist/` (the Tauri frontend): placeholders first, then `world/` and `ui/` builds on top when they exist. |
@@ -41,7 +41,7 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 ```
 { surface: "strip" | "ambient" | "popover" | "settings" | "details",
   os: "macos" | "windows" | "linux",
-  settings: Settings v1,
+  settings: Settings v2,
   strip: { supported: bool, layer: "on_top" | "behind_windows" | "reserve_space", w, h, scale } | null,
   test: { freeze: bool, fixed_rect: bool },
   world_inputs: { seed, ledger: Ledger v1, choices: Choices v1 } | null }
@@ -57,11 +57,11 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 |---|---|---|
 | `bh:snapshot` | Snapshot v2 | Coalesced to at most 4 per second; the newest always arrives. |
 | `bh:moment` | Moment v1 | Immediately, never coalesced. |
-| `bh:settings` | Settings v1 | After any settings change. |
+| `bh:settings` | Settings v2 | After any settings change. |
 | `bh:history` | `{ state: "off" \| "reading" \| "done" \| "nothing" \| "failed", done?, total?, unread? }` | While the opt-in history import runs, at most twice a second. `done` and `total` count log files and come with `reading`; `unread` comes with `done` and `nothing` and counts the files that could not be read whole. |
 | `bh:world-inputs` | `{ seed, ledger: Ledger v1, choices: Choices v1 }` | When the collector hands over a ledger (its output, or its periodic rewrite of `ledger.json`, checked every 30 s) or `choices.json` changes. Coalesced (bursts within 250 ms become one event) and never repeated when nothing changed. When only the working time changed, at most every 20 s. |
 | `bh:strip-fade` | `{ on: bool }` | Strip only. Hover-fade (SPEC 6.3): `on` means fade the scenery to 20%, `off` comes when the cursor leaves the strip or reaches a HitRect: over the bell or whoever waits, the strip never stays faded and takes the click. |
-| `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
+| `bh:visibility` | `{ visible: bool, reason: "shown" \| "hidden" \| "fullscreen" \| "ambient" \| "only_when_needed" \| "occluded" }` | Strip. Render at 0 fps while `visible` is false (SPEC 6.6). |
 | `bh:strip-geometry` | `{ w, h, scale }` | Strip only, after a display, Dock, taskbar or scale change. Re-rasterise the atlas when `scale` changes (SPEC 6.5). |
 
 ### Page to core (commands)
@@ -74,8 +74,8 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_strip_visible` | none | bool | Strip: whether it is shown now. Ask after listening to `bh:visibility`, since a message sent before that is lost. |
 | `bh_visibility_ack` | `{ visible: bool }` | nothing | Optional: tells the core the page reached 0 fps or resumed. |
 | `bh_ambient_exit` | none | nothing | Ambient page: call on any key, click or mouse move over 8 px (SPEC 6.4). |
-| `bh_get_settings` | none | Settings v1 | |
-| `bh_set_settings` | `{ settings: Settings v1, base?: Settings v1 }` | Settings v1 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
+| `bh_get_settings` | none | Settings v2 | |
+| `bh_set_settings` | `{ settings: Settings v2, base?: Settings v2 }` | Settings v2 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
 | `bh_history` | none | the payload of `bh:history` | |
 | `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" }` | nothing | |
 | `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient). |

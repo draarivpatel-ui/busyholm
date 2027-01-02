@@ -128,7 +128,7 @@ const REQUIRED_SETTINGS_CONTROLS = [
   '#part-claude_hooks-b', '#part-claude_statusline-b', '#part-codex_hooks-b', '#statusline-usage', '#disconnect-all', '#run-setup',
   '[data-path="agents.species.claude"]', '[data-path="agents.species.codex"]', '[data-path="agents.species.opencode"]',
   '[data-path="agents.species.antigravity"]', '[data-path="agents.species.gemini"]', '[data-path="agents.species.other"]',
-  '[data-path="strip.enabled"]', '[data-path="strip.height"]', '[data-path="strip.layer_mode"]:checked',
+  '[data-path="strip.enabled"]', '[data-path="strip.only_when_needed"]', '[data-path="strip.height"]', '[data-path="strip.layer_mode"]:checked',
   '[data-path="strip.hover_fade"]', '[data-path="strip.show_over_fullscreen"]',
   '[data-path="sky.mode"]:checked', '[data-path="sky.hemisphere"]:checked',
   '[data-path="sound.bell"]', '[data-path="sound.volume"]', '[data-path="sound.quiet_hours"]',

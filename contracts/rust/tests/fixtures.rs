@@ -179,8 +179,8 @@ fn hit_rects_v1_fixtures() {
 }
 
 #[test]
-fn settings_v1_fixtures() {
-    run::<Settings>("settings.v1");
+fn settings_v2_fixtures() {
+    run::<Settings>("settings.v2");
 }
 
 #[test]

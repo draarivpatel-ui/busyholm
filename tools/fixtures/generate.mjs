@@ -20,7 +20,7 @@ export const CONTRACT_DIRS = {
   choices: "choices.v1",
   world: "world.v1",
   hitRects: "hit-rects.v1",
-  settings: "settings.v1",
+  settings: "settings.v2",
   installManifest: "install-manifest.v1",
   pendingAlerts: "pending-alerts.v1",
 };

@@ -14,7 +14,7 @@ const MAX_RECTS = 64;
 const MAX_COORD = 16384;
 
 // ---------------------------------------------------------------------------
-// Built-in data for browser-only mode (shapes match Snapshot v2 and Settings v1).
+// Built-in data for browser-only mode (shapes match Snapshot v2 and Settings v2).
 // ---------------------------------------------------------------------------
 
 const ROOT_CLAUDE = "5c96dbc2661405adf9ab0e86e0eef50b";
@@ -105,7 +105,7 @@ export const SAMPLE_SNAPSHOT = {
 };
 
 export const DEFAULT_SETTINGS = {
-  schema_version: 1,
+  schema_version: 2,
   strip: {
     enabled: true,
     display: { mode: "auto" },
@@ -113,6 +113,7 @@ export const DEFAULT_SETTINGS = {
     layer_mode: "on_top",
     hover_fade: true,
     show_over_fullscreen: false,
+    only_when_needed: false,
   },
   sky: { mode: "usage_and_clock", hemisphere: "north" },
   sound: { bell: true, volume: 0.7, quiet_hours: null },
@@ -340,7 +341,7 @@ export async function ambientExit() {
   await call("bh_ambient_exit");
 }
 
-/** Settings v1 from the core (boot settings or defaults in browser-only mode). */
+/** Settings v2 from the core (boot settings or defaults in browser-only mode). */
 export async function getSettings() {
   const r = await call("bh_get_settings");
   if (r.ok && r.value && typeof r.value === "object") return r.value;
@@ -351,7 +352,7 @@ let localSettings = null;
 
 /**
  * Save settings. Resolves { ok: true, settings } or { ok: false, error: string }.
- * (The core returns Settings v1 or an error string; this normalises both.)
+ * (The core returns Settings v2 or an error string; this normalises both.)
  */
 export async function setSettings(settings, base) {
   const r = await call("bh_set_settings", { settings, base });

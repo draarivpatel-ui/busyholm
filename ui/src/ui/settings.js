@@ -1,8 +1,8 @@
-// Settings window (WP-11): a native-feeling preferences page over Settings v1 (SPEC 6.9).
+// Settings window (WP-11): a native-feeling preferences page over Settings v2 (SPEC 6.9).
 //
 // Rules this file keeps (they are tested):
 //  - `saved` is the last Settings object the core accepted.
-//  - Every change sends a COMPLETE new Settings v1 object (a deep copy of `saved` plus the one
+//  - Every change sends a COMPLETE new Settings v2 object (a deep copy of `saved` plus the one
 //    change) through core.setSettings, never a partial patch. Changes are queued one after the
 //    other so two quick changes cannot overwrite each other.
 //  - On ok: saved = result.settings, controls re-render from it. On error: every control goes back
@@ -22,8 +22,8 @@ const ACCELERATOR = /^[A-Za-z0-9]+(\+[A-Za-z0-9]+)*$/;
 const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 const DEFAULTS = {
-  schema_version: 1,
-  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false },
+  schema_version: 2,
+  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false, only_when_needed: false },
   sky: { mode: "usage_and_clock", hemisphere: "north" },
   sound: { bell: true, volume: 0.7, quiet_hours: null },
   notifications: { needs_you: true, renotify: true, long_turn: true, errors: true },
@@ -686,6 +686,7 @@ function buildStrip() {
 
   const rows = [
     switchRow("strip.enabled", "Show the island strip", "The strip of residents along the edge of your screen."),
+    switchRow("strip.only_when_needed", "Only when needed", "Hides the strip until an agent needs you, fails or hits a limit."),
     displayRow,
     rangeRow("strip.height", "Height", "How tall the strip is.", { min: 72, max: 160, step: 4, format: (v) => v + " px", round: (v) => Math.round(v) }),
     radioRow(

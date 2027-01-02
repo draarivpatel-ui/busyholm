@@ -1,4 +1,4 @@
-//! Settings v1: `settings.json` in the app data folder (SPEC 6.9).
+//! Settings v2: `settings.json` in the app data folder (SPEC 6.9).
 //!
 //! Every group is required so a settings file is always complete.
 
@@ -72,6 +72,8 @@ pub struct StripSettings {
     pub hover_fade: bool,
     /// Default false.
     pub show_over_fullscreen: bool,
+    /// Default false: hide the strip while no agent needs attention.
+    pub only_when_needed: bool,
 }
 
 /// Sky settings.
@@ -168,8 +170,8 @@ pub struct UpdateSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Schema version, always 1.
-    pub schema_version: Version<1>,
+    /// Schema version, always 2.
+    pub schema_version: Version<2>,
     pub strip: StripSettings,
     pub sky: SkySettings,
     pub sound: SoundSettings,

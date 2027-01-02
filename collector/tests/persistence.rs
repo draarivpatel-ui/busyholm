@@ -137,8 +137,12 @@ fn two_opencode_prompts_survive_a_sigkill_restart_on_disk() {
     assert!(!wire.contains(&id70),"the older prompt is not in the v1 file");
     let open:collector::PendingOpenRequests=serde_json::from_slice(&std::fs::read(data.join("pending-open.json")).unwrap()).unwrap();
     open.validate().unwrap();
+    let open_json=serde_json::to_value(&open).unwrap();
+    assert_eq!(open_json["visible"].as_array().map(Vec::len),Some(1));
+    assert_eq!(open_json["visible"][0]["request_id"].as_str(),Some(id71.as_str()));
     assert_eq!(open.entries.len(),1);
     assert_eq!(open.entries[0].request_id,id70);
+    assert_eq!(open.saved_at,pending.saved_at,"the two persistence files share one save time");
     assert_eq!(mode(&data.join("pending-open.json")),0o600);
 
     let mut s=Sidecar::start(&data);
@@ -167,6 +171,8 @@ fn two_opencode_prompts_survive_a_sigkill_restart_on_disk() {
     let pending:PendingAlerts=serde_json::from_slice(&std::fs::read(data.join("pending-alerts.json")).unwrap()).unwrap();
     assert!(pending.alerts.is_empty());
     let open:collector::PendingOpenRequests=serde_json::from_slice(&std::fs::read(data.join("pending-open.json")).unwrap()).unwrap();
+    let open_json=serde_json::to_value(&open).unwrap();
+    assert_eq!(open_json["visible"].as_array().map(Vec::len),Some(0));
     assert!(open.entries.is_empty());
 }
 

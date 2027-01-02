@@ -444,5 +444,49 @@ mod tests {
         assert_eq!(emitted_any_connected, Some(false), "disconnected status must still be emitted");
         assert!(exited, "app must still exit once collector has been stopped");
     }
+
+    #[test]
+    fn delete_everything_must_not_replan_after_the_shown_preview_changes() {
+        let base = std::env::temp_dir().join(format!("bh-wp11-glue-preview-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let data_dir = base.join("data");
+        let layout = Layout {
+            data_dir: data_dir.clone(),
+            claude_dir: home.join(".claude"),
+            codex_dir: home.join(".codex"),
+            opencode_dir: home.join(".config/opencode"),
+        };
+        for d in [&layout.claude_dir, &layout.codex_dir, &layout.opencode_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let shim = base.join("busyholm-hook");
+        std::fs::write(&shim, b"#!/bin/sh\nexit 0\n").unwrap();
+        let sources = Sources { shim_binary: shim, opencode_plugin: "const RUNTIME_FILE_OVERRIDE = null;\n".into() };
+        let connector = Mutex::new(Connector::new(layout.clone(), Some(sources), home.clone()));
+        std::fs::write(layout.claude_settings(), b"{}\n").unwrap();
+        {
+            let mut c = connector.lock().unwrap();
+            let pv = c.preview_connect(&[Part::ClaudeHooks]).unwrap();
+            c.apply(pv.token).unwrap();
+            let _shown = c.preview_disconnect(&[]).unwrap();
+        }
+        let mut edited: serde_json::Value = serde_json::from_slice(&std::fs::read(layout.claude_settings()).unwrap()).unwrap();
+        edited["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 9.into();
+        std::fs::write(layout.claude_settings(), serde_json::to_vec_pretty(&edited).unwrap()).unwrap();
+
+        let notifier = Mutex::new(Notifier::ordered());
+        let (mut stopped, mut emitted, mut exited) = (false, false, false);
+        let _ = run_delete_everything(
+            &connector,
+            &notifier,
+            || stopped = true,
+            |_| emitted = true,
+            || exited = true,
+        );
+        assert!(!stopped && !emitted && !exited, "a change after the shown preview must stop nothing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }
 

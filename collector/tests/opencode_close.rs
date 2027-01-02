@@ -217,6 +217,9 @@ fn a_restart_brings_back_every_open_opencode_request() {
     assert_eq!(visible.alerts.len(), 1, "the older file format keeps one visible alert for the session");
     let open = original.pending_open();
     open.validate().unwrap();
+    let open_json = serde_json::to_value(&open).unwrap();
+    assert_eq!(open_json["visible"].as_array().map(Vec::len), Some(1), "the complete file repeats the keyed visible request");
+    assert_eq!(open_json["visible"][0]["request_id"].as_str(), Some(hex(71).as_str()));
     assert_eq!(open.entries.len(), 1);
     assert_eq!(open.entries[0].request_id, hex(70));
 
@@ -279,6 +282,74 @@ fn a_new_question_at_the_limit_evicts_only_the_oldest_finished_row() {
     let err = c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap_err();
     assert!(matches!(err, collector::CoreError::Capacity));
     assert_eq!(c.snapshot().agents.len(), 64);
+}
+
+
+/// A restored helper tied to its session only by `session_id` still counts as a helper beneath that
+/// session. Evicting the finished session must not take the waiting helper with it, and exactly one
+/// victim row leaves the list.
+#[test]
+fn eviction_does_not_take_a_restored_waiting_helper_with_its_session() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut original = Collector::new(clock.clone(), 7);
+    let mut start = event("session_start", 2, None, clock.now_ms());
+    start.session_id = Some(hex(1));
+    original.ingest(start).unwrap();
+    let mut ask = event("needs_permission", 2, Some(70), clock.now_ms());
+    ask.session_id = Some(hex(1));
+    original.ingest(ask).unwrap();
+    let saved = original.pending_alerts();
+
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.restore_pending(saved).unwrap();
+    for n in 1..=1 {
+        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
+        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
+        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
+    }
+    for n in 10..=71 {
+        c.ingest(event("session_start", n, None, clock.now_ms())).unwrap();
+        c.ingest(event("turn_start", n, None, clock.now_ms())).unwrap();
+        c.ingest(event("turn_end", n, None, clock.now_ms())).unwrap();
+    }
+    assert_eq!(c.snapshot().agents.len(), 64);
+    let before: std::collections::BTreeSet<_> = c.snapshot().agents.iter().map(|a| a.id.clone()).collect();
+    c.ingest(event("needs_answer", 100, Some(88), clock.now_ms())).unwrap();
+    let snap = c.snapshot();
+    let after: std::collections::BTreeSet<_> = snap.agents.iter().map(|a| a.id.clone()).collect();
+    let missing: Vec<_> = before.difference(&after).collect();
+    assert_eq!(missing.len(), 1, "exactly one victim row left: {missing:?}");
+    assert!(after.contains(&hex(1)), "the finished session was not a leaf because the restored helper belongs beneath it");
+    assert!(after.contains(&hex(2)), "the restored waiting helper stayed");
+    assert!(after.contains(&hex(100)), "the new question opened");
+    assert_eq!(snap.agents.len(), 64);
+}
+
+/// Silence for ninety seconds is only an inferred end, not confirmation that a row finished. A newer
+/// confirmed finished row is the victim instead.
+#[test]
+fn eviction_never_chooses_a_row_whose_end_was_only_inferred() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    c.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+    c.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+    c.ingest(event("session_start", 2, None, clock.now_ms())).unwrap();
+    c.ingest(event("turn_start", 2, None, clock.now_ms())).unwrap();
+    c.ingest(event("turn_end", 2, None, clock.now_ms())).unwrap();
+    for n in 3..=64 {
+        c.ingest(event("needs_permission", n, Some(n), clock.now_ms())).unwrap();
+    }
+    assert_eq!(c.snapshot().agents.len(), 64);
+    clock.advance(91_000);
+    c.tick();
+    assert_eq!(c.snapshot().agents.iter().find(|a| a.id == hex(1)).unwrap().state, AgentState::YourTurn, "the silent row is only inferred finished");
+
+    c.ingest(event("needs_answer", 65, Some(88), clock.now_ms())).unwrap();
+    let snap = c.snapshot();
+    assert!(snap.agents.iter().any(|a| a.id == hex(1)), "the inferred-finished row must stay");
+    assert!(!snap.agents.iter().any(|a| a.id == hex(2)), "the confirmed finished row was the one victim");
+    assert!(snap.agents.iter().any(|a| a.id == hex(65)), "the new question opened");
 }
 
 

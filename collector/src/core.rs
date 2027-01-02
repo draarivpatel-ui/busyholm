@@ -374,9 +374,10 @@ impl Collector {
     }
     fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
     fn remove_process_session(&mut self,id:&str) {
+        let had_row=self.instances.contains_key(id);
         let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
             let explicit=i.view.parent.as_deref()==Some(id);
-            let same_session=i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
+            let same_session=had_row&&i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
             (explicit||same_session).then_some((child.clone(),explicit))
         }).collect();
         let gone=self.instances.remove(id);
@@ -514,6 +515,7 @@ impl Collector {
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.
         let unseen=new&&!self.ended.contains_key(&e.instance);
+        if e.agent==Tool::Opencode&&e.parent.as_ref().is_some_and(|p|!self.instances.contains_key(p)&&self.ended.contains_key(p)) {e.parent=None;}
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;

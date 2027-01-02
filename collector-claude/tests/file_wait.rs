@@ -518,6 +518,13 @@ fn answering_a_helper_does_not_answer_a_main_session_permission() {
     let helper = json!({"agent_id":"helper","tool_name":"AskUserQuestion","tool_use_id":"q"});
     d.hook("PreToolUse", helper.clone());
     d.hook("PostToolUse", helper);
+    // The main permission must survive the hold even if the scan finds no change.
+    d.check(0);
+    d.poll();
+    d.clock.advance(1_999);
+    d.check(0);
+    d.clock.advance(1);
+    d.check(1);
     d.poll();
     d.check(1);
     d.write(10, "busy");
@@ -543,4 +550,124 @@ fn a_file_change_before_a_hook_cannot_consume_that_hooks_request_id() {
         d.hook("PostToolUse", call);
         d.check(0);
     }
+}
+
+// The strip reads snapshots, including ones emitted between an answer and the next poll.
+fn quiet_until_scan(d: &mut Desk) {
+    assert!(d.collector.pending_alerts().alerts.is_empty());
+    for _ in 0..10 {
+        d.check(0);
+        d.clock.advance(100);
+        let out = d.collector.tick();
+        for item in &out {
+            if let CollectorOutput::Snapshot(s) = item { assert_eq!(s.attention.needs_you, 0); }
+        }
+        d.feed(out);
+    }
+    d.check(0);
+    assert_eq!((d.rings, d.notices), (1, 1));
+}
+
+#[test]
+fn a_keyed_reply_hides_the_hint_until_the_deadline_even_without_a_poll() {
+    for log in [false, true] {
+        let mut d = Desk::open("input needed");
+        let call = json!({"session_id":"session-10","tool_name":"AskUserQuestion","tool_use_id":"q"});
+        d.hook("PreToolUse", call.clone());
+        d.clock.advance(500);
+        if log {
+            let mut reply = call;
+            reply["hook_event_name"] = "PostToolUse".into();
+            let mut events = d.adapter.map_hook(reply.to_string().as_bytes(), &d.ctx).unwrap();
+            let e = events.iter_mut().find(|e| e.request_id.is_some()).unwrap();
+            e.source = busyholm_contracts::agent_event::EventSource::Log;
+            e.kind = busyholm_contracts::agent_event::EventKind::Answered;
+            d.deliver(vec![e.clone()]);
+        } else {
+            d.hook("PostToolUse", call);
+        }
+        quiet_until_scan(&mut d);
+        // An unchanged record may describe a second request. No adapter event arrives.
+        d.clock.advance(999);
+        d.check(0);
+        assert_eq!(d.collector.next_wake_ms(), 1);
+        d.clock.advance(1);
+        let out = d.collector.tick();
+        assert!(out.iter().any(|item| matches!(item, CollectorOutput::Snapshot(s) if s.attention.needs_you == 1)));
+        d.feed(out);
+        d.check(1);
+        assert!(d.collector.pending_alerts().alerts.is_empty());
+        assert_eq!((d.rings, d.notices), (1, 1));
+    }
+}
+
+#[test]
+fn a_permission_without_an_id_does_not_flash_after_approval() {
+    let mut d = Desk::open("permission prompt");
+    d.reminder();
+    assert!(d.collector.pending_alerts().alerts[0].request_id.is_none());
+    d.clock.advance(500);
+    d.hook("PostToolUse", json!({"tool_name":"Bash"}));
+    quiet_until_scan(&mut d);
+    d.write(10, "busy");
+    d.poll();
+    d.clock.advance(3000);
+    d.check(0);
+}
+
+#[test]
+fn a_helpers_reply_does_not_flash_on_the_parent() {
+    let mut d = Desk::open("input needed");
+    let helper = json!({"agent_id":"helper","tool_name":"AskUserQuestion","tool_use_id":"q"});
+    d.hook("PreToolUse", helper.clone());
+    d.clock.advance(500);
+    d.hook("PostToolUse", helper);
+    quiet_until_scan(&mut d);
+    d.write(10, "idle");
+    d.poll();
+    d.clock.advance(3000);
+    d.check(0);
+}
+
+#[test]
+fn escape_hides_a_delayed_copy_of_the_old_wait() {
+    let mut d = Desk::open("permission prompt");
+    let path = d.root.join("sessions/10.json");
+    let old = fs::read(&path).unwrap();
+    d.reminder();
+    d.clock.advance(500);
+    d.write(10, "idle");
+    d.poll();
+    d.check(0);
+    fs::write(path, old).unwrap();
+    d.poll();
+    quiet_until_scan(&mut d);
+    d.write(10, "idle");
+    d.poll();
+    d.clock.advance(3000);
+    d.check(0);
+}
+
+#[test]
+fn a_hold_is_local_to_the_session_and_ends_at_restart_or_reconnect() {
+    let mut d = Desk::new();
+    d.write(10, "input needed");
+    d.write(11, "permission prompt");
+    d.start(Some(vec![process(10), process(11)]), true);
+    d.check(2);
+    for restart in [true, false] {
+        let call = json!({"tool_name":"AskUserQuestion","tool_use_id":format!("q-{restart}")});
+        d.hook("PreToolUse", call.clone());
+        d.hook("PostToolUse", call);
+        d.check(1);
+        if restart {
+            d.start(Some(vec![process(10), process(11)]), true);
+        } else {
+            d.collector.set_hooks(Tool::Claude, HooksStatus::Missing);
+            d.check(0);
+            d.collector.set_hooks(Tool::Claude, HooksStatus::Installed);
+        }
+        d.check(2);
+    }
+    assert_eq!((d.rings, d.notices), (2, 2));
 }

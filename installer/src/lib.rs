@@ -1123,7 +1123,7 @@ impl Installer {
                         kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
                         continue;
                     }
-                    if known && !exact {
+                    if known && !exact && sha.is_none() {
                         notes.push(format!("Disconnect will remove the edited Busyholm status line in {}, including the changes made to it after it was connected.", path.display()));
                     }
                     status_sel = true;

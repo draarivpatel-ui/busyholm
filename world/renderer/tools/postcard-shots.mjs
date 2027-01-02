@@ -63,7 +63,21 @@ try {
       await context.close();
       continue;
     }
-    const result = await page.evaluate(() => window.__bhPostcard.pngBase64().then((png) => ({ png, info: window.__bhPostcard.info() })));
+    const result = await page.evaluate(() => window.__bhPostcard.pngBase64().then((png) => {
+      const c = document.getElementById('card');
+      const g = c.getContext('2d');
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      let dark = 0, coloured = 0, n = 0, sum = 0, sq = 0;
+      for (let i = 0; i < d.length; i += 64) {
+        const r = d[i], gg = d[i + 1], b = d[i + 2];
+        const lum = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+        if (lum < 140) dark++;
+        if (Math.max(r, gg, b) - Math.min(r, gg, b) > 35) coloured++;
+        sum += lum; sq += lum * lum; n++;
+      }
+      const mean = sum / n;
+      return { png, info: window.__bhPostcard.info(), pixels: { dark: dark / n, coloured: coloured / n, variance: sq / n - mean * mean } };
+    }));
     const buf = Buffer.from(result.png, 'base64');
     const file = path.join(outDir, `${c.name}.png`);
     await writeFile(file, buf);
@@ -72,9 +86,11 @@ try {
     const chunks = pngChunks(buf);
     const chunksOk = chunks.every((x) => ['IHDR', 'IDAT', 'IEND'].includes(x));
     const expect = c.qs.includes('shape=portrait') ? [1080, 1350] : [1920, 1080];
-    const ok = width === expect[0] && height === expect[1] && chunksOk && !errors.length;
+    const pixels = result.pixels || { dark: 0, coloured: 0, variance: 0 };
+    const rich = buf.length > 500000 && pixels.dark > 0.015 && pixels.coloured > 0.08 && pixels.variance > 25;
+    const ok = width === expect[0] && height === expect[1] && chunksOk && rich && !errors.length;
     if (!ok) failures++;
-    console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${width}x${height}, ${(buf.length / 1024).toFixed(0)} KB, chunks ${[...new Set(chunks)].join('/')}, ${file}`);
+    console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${width}x${height}, ${(buf.length / 1024).toFixed(0)} KB, dark ${pixels.dark.toFixed(3)}, colour ${pixels.coloured.toFixed(3)}, chunks ${[...new Set(chunks)].join('/')}, ${file}`);
     if (errors.length) console.log(`  page errors: ${errors[0]}`);
     await context.close();
   }

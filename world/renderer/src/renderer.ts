@@ -157,13 +157,13 @@ export function createRenderer(opts: RendererOptions): Renderer {
     }
   }
 
-  function tick(now: number, mode: string): { animating: boolean; drawn: boolean; cameraMoving: boolean; nextChangeAt: number | null } {
+  function tick(now: number, mode: string, force = false): { animating: boolean; drawn: boolean; cameraMoving: boolean; nextChangeAt: number | null } {
     if (destroyed) return { animating: false, drawn: false, cameraMoving: false, nextChangeAt: null };
     const t = now / 1000;
     const dl = model.step(t, mode === 'calm' || mode === 'ambient-still', view?.busy() ? 6 : undefined);
     const sig = signature(dl);
     let drawn = false;
-    const changed = sig !== lastSig || !!opts.measure?.alwaysDraw;
+    const changed = force || sig !== lastSig || !!opts.measure?.alwaysDraw;
     if (changed && capped(now, mode)) {
       return { animating: true, drawn: false, cameraMoving: dl.cameraMoving, nextChangeAt: null };
     }
@@ -292,7 +292,9 @@ export function createRenderer(opts: RendererOptions): Renderer {
       if (manual) tick(clock.now(), gov.mode());
     },
     work() {
-      if (manual) tick(clock.now(), gov.mode());
+      // While planes are still being built the display list is intentionally unchanged; force those
+      // ticks into the view or the first job would never move beyond its first slice.
+      if (manual) tick(clock.now(), gov.mode(), view?.busy() ?? false);
       return view?.busy() ?? false;
     },
     stats(): FrameStats {

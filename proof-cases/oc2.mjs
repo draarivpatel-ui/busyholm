@@ -1,0 +1,18 @@
+const {posts,options}=recorder();
+const stream=eventStream();
+const stop=await mod.default.setup({options,event:{subscribe:()=>stream.iterable},session:{list:async()=>[]},location:{directory:'/synthetic'}});
+const sessionID='ses_1';
+const post=async(type,data)=>{stream.push({type,data});await tick();};
+await tick();await post('session.execution.started',{sessionID});
+await post('form.created',{form:{sessionID,id:'frm_1'}});
+await post('form.cancelled',{sessionID,id:'frm_1'});
+await post('permission.asked',{sessionID,id:'per_1'});
+await post('permission.replied',{sessionID,requestID:'per_1',reply:'once'});
+await post('session.execution.succeeded',{sessionID});await stop();
+const types=posts.map(x=>x.body.type);
+console.log('CHECK OpenCode2',types.join(','));
+assert.deepEqual(types,['session.busy','question.asked','question.replied','permission.asked','permission.replied','session.idle']);
+const probe=await start(recorder({hang:true}).options);
+const begin=performance.now();
+for(let i=0;i<70;i++) await probe.event({event:{type:'session.status',properties:{sessionID:'ses_'+i,status:{type:'busy'}}}});
+console.log('CHECK OpenCode1 70 callbacks hung transport ms',performance.now()-begin);

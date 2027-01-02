@@ -946,6 +946,27 @@ fn delete_everything_removes_an_interrupted_status_line_backup() {
     }
 }
 
+/// A status line Busyholm wrapped around the person's own command is not an added Busyholm line,
+/// even when only its padding changed after connecting.
+#[test]
+fn a_wrapped_status_line_with_a_padding_edit_is_not_called_an_edited_busyholm_line() {
+    let sb = sandbox();
+    sb.write_settings(br#"{"statusLine":{"type":"command","command":"echo mine","padding":1}}"#);
+    sb.install(&[Component::ClaudeStatusline]);
+    let mut v = parse(&sb.read_settings());
+    v["statusLine"]["padding"] = 3.into();
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(
+        !plan.notes.iter().any(|n| n.contains("will remove") && n.contains("status line")),
+        "a wrapped own line is not an edited line Busyholm added: {:?}",
+        plan.notes
+    );
+    sb.installer().apply(&plan).unwrap();
+    assert_eq!(parse(&sb.read_settings()), json!({"statusLine":{"type":"command","command":"echo mine","padding":3}}));
+}
+
 /// A Busyholm entry edited only in its own settings is removed, with the loss named in the one plan.
 #[test]
 fn an_edited_hook_or_added_status_line_is_named_before_it_is_removed() {

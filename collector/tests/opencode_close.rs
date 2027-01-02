@@ -327,6 +327,36 @@ fn eviction_does_not_take_a_restored_waiting_helper_with_its_session() {
     assert_eq!(snap.agents.len(), 64);
 }
 
+
+/// Making room is never a reason to evict when the new question cannot be represented: a seventeenth
+/// connector has no place in the connector list.
+#[test]
+fn eviction_does_not_happen_for_a_question_without_connector_capacity() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    for root in 1..=16u64 {
+        for row in 0..4u64 {
+            let id = root * 10 + row;
+            let mut start = event("session_start", id, None, clock.now_ms());
+            start.root_id = hex(1000 + root);
+            c.ingest(start).unwrap();
+            let mut turn = event("turn_start", id, None, clock.now_ms());
+            turn.root_id = hex(1000 + root);
+            c.ingest(turn).unwrap();
+            let mut end = event("turn_end", id, None, clock.now_ms());
+            end.root_id = hex(1000 + root);
+            c.ingest(end).unwrap();
+        }
+    }
+    assert_eq!(c.snapshot().agents.len(), 64);
+    let mut ask = event("needs_answer", 500, Some(88), clock.now_ms());
+    ask.root_id = hex(1017);
+    let err = c.ingest(ask).unwrap_err();
+    assert!(matches!(err, collector::CoreError::Capacity));
+    assert_eq!(c.snapshot().agents.len(), 64, "no finished row was pushed out for a question that cannot be represented");
+    assert!(c.snapshot().agents.iter().any(|a| a.id == hex(10)), "even the oldest finished row stays");
+}
+
 /// Silence for ninety seconds is only an inferred end, not confirmation that a row finished. A newer
 /// confirmed finished row is the victim instead.
 #[test]

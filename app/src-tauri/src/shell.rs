@@ -583,9 +583,12 @@ impl Core {
                 // set and take it away again, never see "not hidden yet" and then be hidden.
                 let hide = enabled && {
                     let mut st = me2.strip.lock().unwrap();
-                    let calm = st.attention_known && !st.needed && st.only_hide_at == Some(at);
-                    if calm {
+                    let due = st.only_hide_at == Some(at);
+                    if due {
                         st.only_hide_at = None;
+                    }
+                    let calm = due && st.attention_known && !st.needed;
+                    if calm {
                         st.hidden.insert(Hide::OnlyWhenNeeded);
                     }
                     calm

@@ -686,7 +686,7 @@ function buildStrip() {
 
   const rows = [
     switchRow("strip.enabled", "Show the island strip", "The strip of residents along the edge of your screen."),
-    switchRow("strip.only_when_needed", "Only when needed", "Hides the strip until an agent needs you, fails or hits a limit."),
+    switchRow("strip.only_when_needed", "Only when needed", "Hides the strip until an agent needs you, fails or hits a limit. A finished turn does not bring it back."),
     displayRow,
     rangeRow("strip.height", "Height", "How tall the strip is.", { min: 72, max: 160, step: 4, format: (v) => v + " px", round: (v) => Math.round(v) }),
     radioRow(
@@ -863,7 +863,7 @@ function buildPrivacy() {
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
-          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, the list of requests that already rang, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
+          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, the list of requests it already alerted you about, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
         ...notes.map((t) => h("p.file-note", { text: t })),
       ],

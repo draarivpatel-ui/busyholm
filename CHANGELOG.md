@@ -4,7 +4,7 @@
 
 - Settings has a new switch, Only when needed, under Strip. It is off at first. Turned on, it hides the strip until an agent needs you, fails or hits a limit. A finished turn does not bring it back.
 - If you go back to 0.1.16 or older, that version starts with default settings. Your file is kept as `settings.json.corrupt-<time>`.
-- On a Mac, the strip now shows a permission or question already open in Claude Code when Busyholm starts or you connect its hooks. It appears without a sound. It rings only if Claude's own reminder has not gone out yet.
+- On a Mac, the strip now shows a permission or question already open in Claude Code when Busyholm starts or you connect its hooks. It appears without a sound. It rings only if Claude's own reminder has not gone out yet. This needs a recent version of Claude Code (tested with 2.1.358).
 - After a restart, Busyholm no longer rings again for an older OpenCode question it already told you about. The first start after this update may still ring once for one. So may a restart after Busyholm could not save, for example on a full disk.
 - Delete everything no longer repeats a refusal explanation that is already visible in its question.
 

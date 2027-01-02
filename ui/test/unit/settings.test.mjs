@@ -117,3 +117,30 @@ for (const notes of [[], ['The Claude status line stays.']]) {
     assert.equal(document.body.options.at(-1).text.includes('The bell and flag stop until you connect again.'), !notes.length);
   });
 }
+
+
+test('Delete everything says to close and start again after a changed file refuses it', async () => {
+  let deletes = 0;
+  const { ids } = await openSettings('delete-again', async (cmd) => {
+    if (cmd === 'bh_connect_status') return { parts: [] };
+    if (cmd === 'bh_disconnect_preview') return { token: 1, noop: false, notes: [], files: [{ path: 'settings.json' }] };
+    if (cmd === 'bh_delete_everything') {
+      deletes += 1;
+      throw deletes === 1
+        ? '/home/example/settings.json changed after the preview; nothing was written'
+        : 'This preview is out of date, so nothing was changed. Please preview again.';
+    }
+    return null;
+  });
+  await ids.get('delete-everything').click();
+  await ids.get('confirm-ok').click();
+  await setImmediate();
+  let dialog = document.body.options.at(-1).text;
+  assert.ok(dialog.includes('changed after the preview; nothing was written. Close this and choose Delete everything again.'), dialog);
+
+  await ids.get('confirm-ok').click();
+  await setImmediate();
+  dialog = document.body.options.at(-1).text;
+  assert.ok(dialog.includes('This preview is out of date, so nothing was changed. Close this and choose Delete everything again.'), dialog);
+  assert.ok(!dialog.includes('Please preview again. Close this'), dialog);
+});

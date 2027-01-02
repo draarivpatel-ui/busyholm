@@ -820,6 +820,17 @@ function renderHistory() {
           : HISTORY;
 }
 
+const DELETE_AGAIN = "Close this and choose Delete everything again.";
+
+/** A refused delete preview cannot be retried inside its own dialog: the token is already used. */
+function deleteAgainError(error) {
+  let text = error || "Busyholm could not delete its data folder.";
+  if (!/preview|changed/i.test(text) || text.includes(DELETE_AGAIN)) return text;
+  text = text.replace(/\s*Please preview again\.\s*$/, "");
+  if (!/[.!?]$/.test(text)) text += ".";
+  return text + " " + DELETE_AGAIN;
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
@@ -852,7 +863,7 @@ function buildPrivacy() {
       opener: () => delBtn,
       onConfirm: async () => {
         const res = await core.deleteEverything(token);
-        if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not delete its data folder." };
+        if (!res || !res.ok) return { ok: false, error: deleteAgainError((res && res.error) || "Busyholm could not delete its data folder.") };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();
         announce("Hooks disconnected and Busyholm's own data deleted. Closing Busyholm.");

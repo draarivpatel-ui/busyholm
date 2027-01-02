@@ -377,6 +377,29 @@ impl Collector {
         })
     }
     fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
+    fn remove_process_session(&mut self,id:&str) {
+        let had_row=self.instances.contains_key(id);
+        let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
+            let explicit=i.view.parent.as_deref()==Some(id);
+            let same_session=had_row&&i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
+            (explicit||same_session).then_some((child.clone(),explicit))
+        }).collect();
+        let gone=self.instances.remove(id);
+        let failed=gone.as_ref().is_some_and(|i|matches!(i.view.state,S::Error|S::Limited));
+        self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms(),failed));
+        self.silent.remove(id);
+        let above=gone.map(|i|i.view.parent);
+        for (child,explicit) in children {
+            if explicit {
+                if let Some(above)=&above {
+                    if let Some(i)=self.instances.get_mut(&child) {i.view.parent=above.clone();}
+                }
+            } else {
+                self.remove_tree(&child,false,true);
+            }
+        }
+        self.dirty=true;
+    }
     /// Removes the oldest finished leaf to make room for a new open question. Only YourTurn is finished
     /// here: Working, NeedsYou, Limited, Unknown, Starting and Error rows all keep their place.
     fn evict_finished(&mut self)->bool {
@@ -483,7 +506,9 @@ impl Collector {
         // A leftover of a session that was never shown, or a process that goes after its session ended. Only a helper
         // can be left, when the list had no place for its main session.
         if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {
-            if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
+            let opencode_process_end=e.agent==Tool::Opencode&&e.kind==E::SessionEnd&&e.source==EventSource::Process;
+            if opencode_process_end {self.remove_process_session(&e.instance);}
+            else if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
         }
         // An OpenCode answer is only a close for a resident the collector already knows. After a
@@ -512,6 +537,7 @@ impl Collector {
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.
         let unseen=new&&!self.ended.contains_key(&e.instance);
+        if e.agent==Tool::Opencode&&e.parent.as_ref().is_some_and(|p|!self.instances.contains_key(p)&&self.ended.contains_key(p)) {e.parent=None;}
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
@@ -789,7 +815,7 @@ impl Collector {
                 if e.agent==Tool::Opencode {i.turn_started.get_or_insert(mono);}else{i.turn_started=None;}
             }
             E::SessionEnd=> {
-                if e.agent==Tool::Opencode&&e.source==EventSource::Process {self.remove_tree(&e.instance,false,true);}
+                if e.agent==Tool::Opencode&&e.source==EventSource::Process {self.remove_process_session(&e.instance);}
                 else {self.remove(&e.instance);}
             }
             E::ProcessDown|E::UsageSample=>{}

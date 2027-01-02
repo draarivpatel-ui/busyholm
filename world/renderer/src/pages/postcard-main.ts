@@ -31,6 +31,7 @@ interface Boot {
   os: string;
   settings: Settings;
   world_inputs?: WorldInputs | null;
+  test?: { report?: boolean; postcard_copy?: boolean; postcard_demo?: boolean };
 }
 interface TauriGlobal {
   core: { invoke(cmd: string, args?: unknown): Promise<unknown> };
@@ -146,6 +147,18 @@ if (!tauri) {
   const tl = demoTimeline({ five: q.has('five') ? Number(q.get('five')) : undefined, weekly: q.has('weekly') ? Number(q.get('weekly')) : undefined });
   world = scenario === 'young' ? youngWorld() : scenario === 'before' ? tl.worlds.before : tl.worlds.after;
   snapshot = scenario === 'young' ? emptySnapshot(BASE_DATE, true) : firstDemoSnapshot(tl);
+  if (q.get('privacy') === '1') {
+    snapshot = {
+      ...snapshot,
+      agents: snapshot.agents.map((a, i) => ({ ...a, project_label: `BHCANARY_secret_project_${i}` })),
+    };
+  }
+}
+if (tauri && boot?.test?.postcard_demo) {
+  // The debug acceptance run proves the expensive grown-island path, not whichever young world its fresh data dir has.
+  const tl = demoTimeline();
+  world = tl.worlds.after;
+  snapshot = firstDemoSnapshot(tl);
 }
 
 function reducedMotion(): boolean {
@@ -309,7 +322,7 @@ function close(): void {
 }
 
 async function loadCoreState(): Promise<void> {
-  if (!tauri) return;
+  if (!tauri || boot?.test?.postcard_demo) return;
   const on = (name: string, fn: (p: unknown) => void) => tauri.event.listen(name, (e) => fn(e.payload)).catch(() => () => undefined);
   try {
     const s = (await invoke('bh_get_snapshot').catch(() => null)) as Snapshot | null;
@@ -338,10 +351,13 @@ async function loadCoreState(): Promise<void> {
 }
 
 function initialiseControls(): void {
+  const initialShape = q.get('shape');
+  if (initialShape === 'wide' || initialShape === 'portrait') for (const x of shapeEls) x.checked = x.value === initialShape;
+  messageEl.value = clampMessage(q.get('message') ?? '');
   const remembered = (() => {
     try { return localStorage.getItem('busyholm.postcard.shape'); } catch { return null; }
   })();
-  if (remembered === 'portrait' || remembered === 'wide') for (const x of shapeEls) x.checked = x.value === remembered;
+  if (!initialShape && (remembered === 'portrait' || remembered === 'wide')) for (const x of shapeEls) x.checked = x.value === remembered;
   for (const x of shapeEls) x.addEventListener('change', () => {
     try { localStorage.setItem('busyholm.postcard.shape', selectedShape()); } catch { /* private mode */ }
     scheduleRender();
@@ -396,3 +412,7 @@ window.__bhPostcard = {
   },
   info: () => lastInfo,
 };
+if (boot?.test?.postcard_copy && tauri) {
+  // Debug-app acceptance hook: render and copy without synthesizing a click (macOS event posting is permission-gated).
+  void ready.then(() => copy());
+}

@@ -84,6 +84,7 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
     clickable: boot?.os === 'macos' ? 'alerts' : 'none',
     onHitRects: surface === 'strip' ? (msg) => void invoke('bh_hit_rects', { msg }) : undefined,
     extraHitBoxes: fixed ? () => [{ x: width / 2 - 20, y: height - 64, w: 40, h: 40, kind: 'other' }] : undefined,
+    debug: !!boot?.test?.report,
   };
   const r = createRenderer(opts);
   window.__bhRenderer = r;
@@ -98,11 +99,17 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
   // Enabled only with the core's optional acceptance log. Normal product runs have no stats
   // timer or diagnostic IPC, and error text and agent payloads never enter the log.
   if (tauri && boot?.test?.report) {
+    let framesSince = 0;
     setInterval(() => {
       const s = r.stats();
+      const frames = r.debugLog().filter((f) => f.t > framesSince);
+      const maxDrawMs = frames.length ? Math.max(...frames.map((f) => f.drawMs)) : 0;
+      const slowDraws = frames.filter((f) => f.drawMs > 50).length;
+      framesSince = r.debugLog().at(-1)?.t ?? framesSince;
       void invoke('bh_renderer_stats', { stats: {
         t: Math.round(performance.now()), drawn: s.drawn, ticks: s.ticks, mode: s.mode,
-        errors: r.errors().length, visible: s.mode !== 'hidden', w: innerWidth, h: innerHeight,
+        errors: r.errors().length, visible: s.mode !== 'hidden', max_draw_ms: Math.round(maxDrawMs * 10) / 10, slow_draws: slowDraws,
+        w: innerWidth, h: innerHeight,
         ...appliedCounts,
       } });
     }, 2000);

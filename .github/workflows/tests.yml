@@ -206,12 +206,26 @@ jobs:
       - name: Run app script tests
         run: npm run test:scripts
         working-directory: app
-      - name: Put the pages together that the app embeds
-        run: npm run assemble
+      - name: Put the real pages together that the app embeds
+        run: node scripts/assemble-frontend.mjs --build-real
         working-directory: app
+      - name: Build the debug app for the macOS end-to-end check
+        run: cargo build --locked --features collector
+        working-directory: app/src-tauri
       - name: Run app tests
         run: cargo test --locked --features collector --no-fail-fast
         working-directory: app/src-tauri
+      - name: Run the postcard end-to-end check
+        run: python3 tests/macos/postcard.py "$RUNNER_TEMP/postcard-e2e"
+        working-directory: app
+      - name: Keep the postcard end-to-end evidence for three days
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postcard-e2e-${{ github.sha }}
+          path: ${{ runner.temp }}/postcard-e2e
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Save compiled dependencies
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -222,6 +236,41 @@ jobs:
             ~/.cargo/git
             app/src-tauri/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  postcard-visual:
+    name: postcard visual checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install pinned npm dependencies
+        run: |
+          npm ci
+          npm ci --prefix world/art
+          npm ci --ignore-scripts --prefix ui/test/browser/tools
+      - name: Render the fixed postcard states in Chrome
+        run: node tools/build.mjs && node tools/postcard-shots.mjs "$RUNNER_TEMP/postcard-cards"
+        working-directory: world/renderer
+        env:
+          PLAYWRIGHT_PATH: ${{ github.workspace }}/ui/test/browser/tools/node_modules/playwright-core
+      - name: Keep the postcard images for review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postcard-cards-${{ github.sha }}
+          path: ${{ runner.temp }}/postcard-cards
+          if-no-files-found: error
+          retention-days: 3
 
   # Windows has no download yet. These jobs keep true what app/README.md says works there.
   windows:
@@ -396,7 +445,7 @@ jobs:
   # One name to look at, and to require, however many jobs there are.
   test:
     name: test
-    needs: [web, ui-browser, rust, app, windows, windows-desktop]
+    needs: [web, ui-browser, rust, app, postcard-visual, windows, windows-desktop]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -409,5 +458,6 @@ jobs:
           RUST: ${{ needs.rust.result }}
           APP: ${{ needs.app.result }}
           WINDOWS: ${{ needs.windows.result }}
+          POSTCARD_VISUAL: ${{ needs.postcard-visual.result }}
           DESKTOP: ${{ needs.windows-desktop.result }}
-        run: test "$WEB $UI_BROWSER $RUST $APP $WINDOWS $DESKTOP" = "success success success success success success"
+        run: test "$WEB $UI_BROWSER $RUST $APP $POSTCARD_VISUAL $WINDOWS $DESKTOP" = "success success success success success success"

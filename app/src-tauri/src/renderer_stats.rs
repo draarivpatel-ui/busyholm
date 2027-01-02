@@ -23,6 +23,10 @@ pub struct RendererStats {
     pub agents: u8,
     pub working: u8,
     pub visible: bool,
+    #[serde(default)]
+    pub max_draw_ms: Option<f64>,
+    #[serde(default)]
+    pub slow_draws: Option<u16>,
     pub w: f64,
     pub h: f64,
 }
@@ -31,7 +35,8 @@ impl RendererStats {
     pub fn valid(&self) -> bool {
         self.t.is_finite() && self.t >= 0.0 && self.drawn <= self.ticks &&
             self.working <= self.agents && self.agents <= 64 &&
-            self.w.is_finite() && self.h.is_finite() && self.w > 0.0 && self.h > 0.0
+            self.w.is_finite() && self.h.is_finite() && self.w > 0.0 && self.h > 0.0 &&
+            self.max_draw_ms.map_or(true, |v| v.is_finite() && v >= 0.0 && v <= 5000.0) && self.slow_draws.map_or(true, |v| v <= 240)
     }
 }
 

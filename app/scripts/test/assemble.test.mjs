@@ -23,6 +23,8 @@ function fullWorld(repo) {
   put(join(repo, "world/dist/strip.js"));
   put(join(repo, "world/dist/ambient.html"), '<script src="ambient.js"></script>');
   put(join(repo, "world/dist/ambient.js"));
+  put(join(repo, "world/dist/postcard.html"), '<script src="postcard.js"></script>');
+  put(join(repo, "world/dist/postcard.js"));
   put(join(repo, "world/dist/bench.html"));
   put(join(repo, "world/dist/capture.js"));
 }
@@ -81,5 +83,7 @@ test("release mode: a placeholder-only page set is rejected even if the files ex
   put(join(repo, "world/dist/strip.html"), "<!doctype html>placeholder strip.html");
   put(join(repo, "world/dist/ambient.html"), '<script src="ambient.js"></script>');
   put(join(repo, "world/dist/ambient.js"));
+  put(join(repo, "world/dist/postcard.html"), '<script src="postcard.js"></script>');
+  put(join(repo, "world/dist/postcard.js"));
   assert.throws(() => assemble({ appRoot: app, repoRoot: repo, requireReal: true, log: quiet }), /placeholder/);
 });

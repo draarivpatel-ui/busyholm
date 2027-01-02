@@ -282,9 +282,11 @@ impl Core {
             }
             StripSupport::Unsupported(why) => json!({ "supported": false, "reason": why }),
         };
+        let postcard_test = cfg!(debug_assertions) && std::env::var_os("BUSYHOLM_POSTCARD_TEST").is_some();
         let boot = json!({
             "surface": surface, "os": OS.as_str(), "settings": s, "strip": strip,
-            "test": { "freeze": self.opts.test_freeze, "fixed_rect": self.opts.test_fixed_rect, "report": crate::testlog::enabled() },
+            "test": { "freeze": self.opts.test_freeze, "fixed_rect": self.opts.test_fixed_rect, "report": crate::testlog::enabled(),
+                "postcard_copy": postcard_test, "postcard_demo": postcard_test },
             "world_inputs": self.world.lock().unwrap().current(),
         });
         format!("window.__BUSYHOLM_BOOT__ = Object.freeze({boot});")
@@ -1446,11 +1448,16 @@ async fn bh_copy_postcard(window: WebviewWindow, core: CoreState<'_>, png: Strin
     {
         let (tx, rx) = std::sync::mpsc::channel();
         let app = core.app.clone();
+        let byte_count = clean.len();
         app.run_on_main_thread(move || {
             let r = crate::postcard::macos::copy_pasteboard(&clean);
             let _ = tx.send(r);
         }).map_err(|e| e.to_string())?;
-        rx.recv().map_err(|_| "the pasteboard did not answer".to_string())?
+        let r = rx.recv().map_err(|_| "the pasteboard did not answer".to_string())?;
+        if r.is_ok() {
+            log("postcard_copy", json!({ "bytes": byte_count }));
+        }
+        r
     }
     #[cfg(not(target_os = "macos"))]
     {

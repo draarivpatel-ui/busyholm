@@ -392,7 +392,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                     };
                     let kind = if declined { EventKind::Answered } else { EventKind::ToolEnd };
                     let mut event = base(&session, kind, EventSource::Log, ctx, et);
-                    active(&mut event, activity);
+                    if !declined { active(&mut event, activity); }
                     event.request_id = usable_id(item.id).map(|id| request_id(&session, id, ctx)); event
                 },
                 // These do not prove retries exhausted or a failed turn.

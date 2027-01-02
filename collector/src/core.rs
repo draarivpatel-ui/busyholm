@@ -1,7 +1,7 @@
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
-    common::{Activity,Confidence,NeedsYouReason,Tool,Version,Privacy},
+    common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT},pending::{OpenRequest,PendingOpenRequests}};
@@ -600,10 +600,11 @@ impl Collector {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
-        // durable log record must not be rejected behind the hook's fresh authority (review Q1). A declined
-        // command is just as durable, but only for the turn that asked: a copy of another turn answers nothing.
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1). The Codex
+        // decoder gives a turn id to an exact log answer only when a CommandExecution item says declined.
+        // That answer is just as durable, but only for the turn that asked: a copy of another turn answers nothing.
         let exact_log_answer=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
-        let declined_command=exact_log_answer&&e.detail.as_ref().and_then(|d|d.activity)==Some(Activity::Shell);
+        let declined_command=exact_log_answer&&e.agent==Tool::Codex&&e.turn_id.is_some();
         let decline_turn_matches=e.turn_id.is_some()&&i.asked_turn.is_some()&&e.turn_id==i.asked_turn;
         if declined_command&&!decline_turn_matches {self.rejected+=1;return Ok(self.emit(moments));}
         let log_answers=exact_log_answer;

@@ -773,3 +773,16 @@ fn restored_or_demo_waits_do_not_ring_at_startup() {
     let out = demo.on_snapshot_feed(&snap_with(T0, true, vec![asking(1, "claude", 1, Some(1))]), 0, &ON);
     assert!(out.rings.is_empty(), "demo mode never makes a real sound");
 }
+
+
+#[test]
+fn keyed_wait_restored_but_never_announced_rings_once() {
+    let mut nf = Notifier::new();
+    let restored = agent(1, "opencode", 1, "needs_you", Some(7), "question", "inferred");
+    let first = nf.on_snapshot_feed(&snap(T0, vec![restored.clone()]), 0, &ON);
+    assert_eq!(first.rings.len(), 1, "a keyed wait that was never announced still rings once");
+    assert_eq!(first.notices.len(), 1, "the same episode is announced visibly once");
+    let again = nf.on_snapshot_feed(&snap(T0 + 1, vec![restored]), 1, &ON);
+    assert!(again.rings.is_empty(), "a restored copy never rings twice");
+    assert!(again.notices.is_empty());
+}

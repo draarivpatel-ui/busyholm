@@ -820,27 +820,53 @@ function renderHistory() {
           : HISTORY;
 }
 
+const DELETE_AGAIN = "Close this and choose Delete everything again.";
+
+/** A refused delete preview cannot be retried inside its own dialog: the token is already used. */
+function deleteAgainError(error) {
+  let text = error || "Busyholm could not delete its data folder.";
+  if (!/preview|changed/i.test(text) || text.includes(DELETE_AGAIN)) return text;
+  text = text.replace(/\s*Please preview again\.\s*$/, "");
+  if (!/[.!?]$/.test(text)) text += ".";
+  return text + " " + DELETE_AGAIN;
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
-  delBtn.addEventListener("click", () => {
+  delBtn.addEventListener("click", async () => {
     errEl.replaceChildren();
+    if (previewBusy) return;
+    previewBusy = true;
+    let r;
+    try {
+      r = await core.disconnectPreview([]);
+    } finally {
+      previewBusy = false;
+    }
+    if (!r || !r.ok) {
+      fill(errEl, h("p.field-error", { role: "alert" }, icon("warning"), h("span", { text: (r && r.error) || "Busyholm could not check what would be disconnected." })));
+      return;
+    }
+    const notes = (r.preview && r.preview.notes) || [];
+    const token = r.preview && r.preview.token;
     openDialog({
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
           text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
+        ...notes.map((t) => h("p.file-note", { text: t })),
       ],
       okLabel: "Delete everything",
       okClass: "btn danger solid",
       opener: () => delBtn,
       onConfirm: async () => {
-        const res = await core.deleteEverything();
-        if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not delete its data folder." };
+        const res = await core.deleteEverything(token);
+        if (!res || !res.ok) return { ok: false, error: deleteAgainError((res && res.error) || "Busyholm could not delete its data folder.") };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();
-        announce("All hooks disconnected and Busyholm data folder deleted. Closing Busyholm.");
+        announce("Hooks disconnected and Busyholm's own data deleted. Closing Busyholm.");
         return { ok: true };
       },
     });

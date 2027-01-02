@@ -140,8 +140,10 @@ interface AlertRec {
   reason: NeedsYouReason;
   /** collector time the agent started waiting (Snapshot agent since, or the Moment's t) */
   since: number;
-  /** collector time of the moment or snapshot that raised it */
+  /** collector wall time of the moment or snapshot that raised it */
   t: number;
+  /** producer order of the message that raised it */
+  order: number;
   /** renderer time it was raised */
   at: number;
 }
@@ -170,8 +172,8 @@ interface Res {
   gone: boolean;
   removeAt: number | null;
   /** collector time of the last answered/error moment for this agent */
-  answeredT: number;
-  errorT: number;
+  answeredOrder: number;
+  errorOrder: number;
   /** shown on the strip (at most 4 per tool) */
   visible: boolean;
   lastIntent: Intent | null;
@@ -217,6 +219,7 @@ export class WorldModel {
   private lastTRaw = 0;
   private initialized = false;
   private layoutVersion = 0;
+  private newestOrder: number | null = null;
   lastInputAt = 0;
   private reduced: boolean;
 
@@ -290,7 +293,21 @@ export class WorldModel {
     return changed;
   }
 
+  private inputOrder(m: { t: number; order?: number }): number | null {
+    return typeof m.order === 'number' ? m.order : null;
+  }
+
+  /** Producer order is the one ordering every surface trusts. An older copy that arrives late is dropped whole. */
+  private acceptInput(m: { t: number; order?: number }): boolean {
+    const order = this.inputOrder(m);
+    if (order === null) return true;
+    if (this.newestOrder !== null && order < this.newestOrder) return false;
+    this.newestOrder = order;
+    return true;
+  }
+
   setSnapshot(s: Snapshot, t: number): void {
+    if (!this.acceptInput(s)) return;
     this.snap = s;
     this.lastInputAt = t;
     const seen = new Set<string>();
@@ -309,13 +326,13 @@ export class WorldModel {
       r.removeAt = null;
       r.parent = a.parent;
       r.helper = a.parent !== null;
-      this.applyAgentState(r, a, s.t, t);
+      this.applyAgentState(r, a, this.inputOrder(s) ?? s.t, t);
     }
     // collector truth first: drop alerts this (newer) snapshot shows answered, ended or gone, so that a
     // waiting resident who vanished is planned as leaving below instead of standing at the bell for good
     for (const [id, al] of this.alerts) {
       const a = s.agents.find((x) => x.id === id);
-      if (s.t >= al.t && (!a || a.state !== 'needs_you')) {
+      if ((this.inputOrder(s) ?? s.t) >= al.order && (!a || a.state !== 'needs_you')) {
         this.alerts.delete(id);
         const r = this.res.get(id);
         if (r && !a && r.state === 'needs_you') r.state = 'idle';
@@ -330,8 +347,8 @@ export class WorldModel {
     // alerts from the snapshot: add waiting agents the snapshot shows as waiting after their last answer
     for (const a of s.agents) {
       const r = this.res.get(a.id)!;
-      if (a.state === 'needs_you' && s.t > r.answeredT) {
-        if (!this.alerts.has(a.id)) this.raise({ agent: a.id, tool: a.tool, reason: a.reason ?? 'permission', since: a.since, t: s.t, at: t });
+      if (a.state === 'needs_you' && (this.inputOrder(s) ?? s.t) > r.answeredOrder) {
+        this.raise({ agent: a.id, tool: a.tool, reason: a.reason ?? 'permission', since: a.since, t: s.t, order: this.inputOrder(s) ?? s.t, at: t });
       }
     }
     // limited residents bring a shower over their provider's workshops
@@ -344,7 +361,9 @@ export class WorldModel {
   }
 
   pushMoment(m: Moment, t: number): void {
+    if (!this.acceptInput(m)) return;
     this.lastInputAt = t;
+    const mo = this.inputOrder(m) ?? m.t;
     switch (m.kind) {
       case 'needs_you': {
         let r = this.res.get(m.agent);
@@ -356,23 +375,23 @@ export class WorldModel {
           this.assignSlots();
           this.placeAtSpot(r, t, 'work');
         }
-        r.answeredT = Math.min(r.answeredT, m.t - 1);
+        r.answeredOrder = Math.min(r.answeredOrder, mo - 1);
         r.reason = m.reason;
         r.state = 'needs_you';
-        this.raise({ agent: m.agent, tool: m.tool, reason: m.reason, since: m.t, t: m.t, at: t });
+        this.raise({ agent: m.agent, tool: m.tool, reason: m.reason, since: m.t, t: m.t, order: mo, at: t });
         break;
       }
       case 'answered': {
-        this.alerts.delete(m.agent);
+        this.endWait(m.agent, mo);
         const r = this.res.get(m.agent);
         if (r) {
-          r.answeredT = m.t;
-          if (r.state === 'needs_you') r.state = 'working';
+          r.answeredOrder = Math.max(r.answeredOrder, mo);
+          if (r.state === 'needs_you' && !this.alerts.has(m.agent)) r.state = 'working';
         }
         break;
       }
       case 'turn_end': {
-        this.endWait(m.agent, m.t);
+        this.endWait(m.agent, mo);
         const r = this.res.get(m.agent);
         if (r && !this.reduced) {
           r.overlay = { kind: 'cheer', at: quantize(t), dur: loopLength(LOOPS.cheer) };
@@ -388,10 +407,10 @@ export class WorldModel {
         break;
       }
       case 'error': {
-        this.endWait(m.agent, m.t);
+        this.endWait(m.agent, mo);
         const r = this.res.get(m.agent);
         if (r) {
-          r.errorT = m.t;
+          r.errorOrder = mo;
           r.state = 'error';
         }
         break;
@@ -434,13 +453,13 @@ export class WorldModel {
   }
 
   /** A terminal moment (error, turn end) closes the wait now; an older one than the alert cannot. */
-  private endWait(agent: string, t: number): void {
+  private endWait(agent: string, order: number): void {
     const al = this.alerts.get(agent);
-    if (al && t >= al.t) {
+    if (al && order >= al.order) {
       this.alerts.delete(agent);
       // a snapshot older than this moment must not raise the alert again
       const r = this.res.get(agent);
-      if (r) r.answeredT = Math.max(r.answeredT, t);
+      if (r) r.answeredOrder = Math.max(r.answeredOrder, order);
     }
   }
 
@@ -501,8 +520,8 @@ export class WorldModel {
       leaving: false,
       gone: false,
       removeAt: null,
-      answeredT: -Infinity,
-      errorT: -Infinity,
+      answeredOrder: -Infinity,
+      errorOrder: -Infinity,
       visible: true,
       lastIntent: null,
       lastAnim: 'stand',
@@ -513,8 +532,8 @@ export class WorldModel {
 
   private applyAgentState(r: Res, a: SnapshotAgent, snapT: number, t: number): void {
     let state = a.state;
-    if (state === 'needs_you' && snapT <= r.answeredT) state = 'working';
-    if (state !== 'error' && r.state === 'error' && snapT <= r.errorT) state = 'error';
+    if (state === 'needs_you' && snapT <= r.answeredOrder) state = 'working';
+    if (state !== 'error' && r.state === 'error' && snapT <= r.errorOrder) state = 'error';
     const was = r.state;
     r.state = state;
     r.activity = a.activity;

@@ -310,6 +310,8 @@ export interface AgentEventLimit {
 export interface Snapshot {
   schema_version: 2;
   t: Ms;
+  /** Monotonic producer order for this copy of the state. Older producers omit it. */
+  order?: number;
   /** True while demo mode drives the snapshot. Surfaces show the Demo sign and send no OS notifications. */
   demo: boolean;
   agents: SnapshotAgent[];
@@ -398,6 +400,8 @@ export interface Attention {
 export interface MomentTurnEnd {
   schema_version: 1;
   kind: "turn_end";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   /** Snapshot agent id. Always paired with tool. */
   agent: InstanceId;
@@ -410,6 +414,8 @@ export interface MomentTurnEnd {
 export interface MomentNeedsYou {
   schema_version: 1;
   kind: "needs_you";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   agent: InstanceId;
   tool: Tool;
@@ -422,6 +428,8 @@ export interface MomentNeedsYou {
 export interface MomentAnswered {
   schema_version: 1;
   kind: "answered";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   agent: InstanceId;
   tool: Tool;
@@ -432,6 +440,8 @@ export interface MomentAnswered {
 export interface MomentAgentNotice {
   schema_version: 1;
   kind: "error" | "recovered";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   agent: InstanceId;
   tool: Tool;
@@ -444,6 +454,8 @@ export interface MomentAgentNotice {
 export type MomentLimitHit = {
   schema_version: 1;
   kind: "limit_hit";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   provider: Provider;
 } & ({ agent: InstanceId; tool: Tool } | { agent?: never; tool?: never });
@@ -452,6 +464,8 @@ export type MomentLimitHit = {
 export interface MomentLimitReset {
   schema_version: 1;
   kind: "limit_reset" | "weekly_reset";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   provider: Provider;
   agent?: never;
@@ -462,6 +476,8 @@ export interface MomentLimitReset {
 export interface MomentBuildComplete {
   schema_version: 1;
   kind: "build_complete";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   structure: StructureId;
   stage: 1 | 2 | 3;
@@ -473,6 +489,8 @@ export interface MomentBuildComplete {
 export interface MomentMilestone {
   schema_version: 1;
   kind: "milestone";
+  /** Monotonic producer order for this copy. Older producers omit it. */
+  order?: number;
   t: Ms;
   milestone: MilestoneId;
   agent?: never;

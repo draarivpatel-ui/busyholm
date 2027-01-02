@@ -33,6 +33,10 @@ pub struct Moment {
     pub schema_version: Version<1>,
     pub kind: MomentKind,
     pub t: Ms,
+    /// Monotonic producer order for this copy of the moment. Surfaces use it, never wall time,
+    /// to tell a newer close from an older open. Absent only in messages written by an older version.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub order: Option<u64>,
     /// Snapshot agent id. Always paired with `tool`.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
     pub agent: Option<InstanceId>,

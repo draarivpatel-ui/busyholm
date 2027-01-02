@@ -38,8 +38,9 @@ pub struct Changes {
     pub unchanged: usize,
     /// How many of our entries a removal pass found.
     pub removed: usize,
-    /// Events whose hook of ours a removal left in place, because it holds more than our own words.
-    pub left_events: Vec<String>,
+    /// One event name for every hook handler of ours a removal left in place, because it holds more
+    /// than our own words. A copied handler is counted as its own handler, not only as its event.
+    pub left_handlers: Vec<String>,
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -261,28 +262,48 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
 // hooks: remove
 // ---------------------------------------------------------------------------------------------
 
-/// Compare the tagged group wherever it is now. Another tool may have inserted groups
-/// ahead of it or added its own handlers, which disconnect leaves alone.
-pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a [crate::OwnedEntry]) -> Vec<&'a str> {
+/// Compare a tagged group wherever it is now. Another tool may have inserted groups
+/// ahead of it or added its own handlers, which disconnect leaves alone. A copy moved to
+/// an event the manifest does not name is still Busyholm's entry when its owner tag and words are.
+pub(crate) fn edited_hook_events(src: &str, doc: &Doc, tag: &str, owned: &[crate::OwnedEntry], written: &J, recorded: &[crate::OwnedEntry]) -> Vec<String> {
     let Some(hooks) = doc.root.last("hooks").and_then(|(_, m)| m.value.as_obj()) else { return Vec::new() };
-    owned.iter().filter_map(|entry| {
-        let event = entry.event.as_deref()?;
-        let groups = hooks.last(event)?.1.value.as_arr()?;
-        groups.items.iter().any(|g| {
+    let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
+    let mut edited = Vec::new();
+    for member in &hooks.members {
+        let event = member.key.as_str();
+        let Some(groups) = member.value.as_arr() else { continue };
+        let specific: Vec<_> = owned.iter().filter(|entry| entry.event.as_deref() == Some(event)).collect();
+        let changed = groups.items.iter().any(|g| {
             if !group_has_ours(src, g, tag) {
                 return false;
             }
             let Some(mut group) = node_value(src, g) else { return false };
-            let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
-            if hash(&group) == entry.sha256 {
+            let takeable = group["hooks"].as_array().is_some_and(|handlers| {
+                handlers.iter().any(|h| value_is_ours(h, tag) && has_only_our_words(h, written, recorded))
+            });
+            if !takeable {
+                return false;
+            }
+            let recorded_here = |v: &Value| {
+                if !specific.is_empty() {
+                    specific.iter().any(|entry| hash(v) == entry.sha256)
+                } else {
+                    owned.iter().any(|entry| hash(v) == entry.sha256)
+                }
+            };
+            if recorded_here(&group) {
                 return false;
             }
             if let Some(handlers) = group["hooks"].as_array_mut() {
                 handlers.retain(|h| value_is_ours(h, tag));
             }
-            hash(&group) != entry.sha256
-        }).then_some(event)
-    }).collect()
+            !recorded_here(&group)
+        });
+        if changed {
+            edited.push(member.key.clone());
+        }
+    }
+    edited
 }
 
 /// Remove every handler that carries `tag` and that `take` agrees to, and the matcher groups, event arrays and `hooks` object that
@@ -303,8 +324,8 @@ pub fn remove_hooks(src: &str, doc: &Doc, tag: &str, before: &Before, take: &dyn
             let Some(handlers) = group_handlers(g) else { continue };
             let tagged = handlers.items.iter().enumerate().filter_map(|(i, h)| Some((i, node_value(src, h).filter(|v| value_is_ours(v, tag))?)));
             let (ours, left): (Vec<_>, Vec<_>) = tagged.partition(|(_, v)| take(v));
-            if !left.is_empty() && !ch.left_events.contains(&m.key) {
-                ch.left_events.push(m.key.clone());
+            for _ in &left {
+                ch.left_handlers.push(m.key.clone());
             }
             let ours: BTreeSet<usize> = ours.into_iter().map(|(i, _)| i).collect();
             if ours.is_empty() {

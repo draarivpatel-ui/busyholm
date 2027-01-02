@@ -382,6 +382,7 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 MessageKind::Tokens => return token_events(stream, &session, message, et, ctx, diag),
                 MessageKind::Item => {
                     let item: Item<'_> = serde_json::from_str(message.item?.get()).ok()?;
+                    let declined = matches!(&item.kind, ItemKind::Command) && item.status == Some("declined") && turn_id.is_some();
                     let activity = match item.kind {
                         ItemKind::Command => Activity::Shell, ItemKind::File => Activity::Edit,
                         ItemKind::Image => Activity::Read, ItemKind::Subagent => Activity::Delegate,
@@ -389,8 +390,9 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                         ItemKind::Unknown => { diag.unknown_events = diag.unknown_events.saturating_add(1); return Some(Vec::new()); },
                         _ => return Some(Vec::new()),
                     };
-                    let mut event = base(&session, EventKind::ToolEnd, EventSource::Log, ctx, et);
-                    active(&mut event, activity);
+                    let kind = if declined { EventKind::Answered } else { EventKind::ToolEnd };
+                    let mut event = base(&session, kind, EventSource::Log, ctx, et);
+                    if !declined { active(&mut event, activity); }
                     event.request_id = usable_id(item.id).map(|id| request_id(&session, id, ctx)); event
                 },
                 // These do not prove retries exhausted or a failed turn.
@@ -425,10 +427,14 @@ fn map_record(stream: &mut RolloutStream, bytes: &[u8], ctx: &AdapterContext, ro
                 return Some(Vec::new());
             }
             if item.kind != Some("function_call_output") { return Some(Vec::new()); }
-            // Only a call the rollout named request_user_input emits Answered; other tools' outputs stay silent.
+            // Only a call the rollout named request_user_input emits Answered. The output of an ordinary
+            // call still proves that call ended; within the hook priority window the collector can reject it.
             if !stream.question_calls.iter().any(|id| id == call_id) {
-                // An ordinary tool output whose call this stream saw changes nothing and is remembered nowhere.
-                if stream.seen_calls.iter().any(|id| id == call_id) { return Some(Vec::new()); }
+                if stream.seen_calls.iter().any(|id| id == call_id) {
+                    let mut event = base(&session, EventKind::ToolEnd, EventSource::Log, ctx, et);
+                    event.request_id = Some(request_id(&session, call_id, ctx));
+                    return Some(vec![event]);
+                }
                 // The stream began after this call's function_call record (a tail window can start mid file).
                 // Pass on the bare call id once, never the output text; only an open or later opening
                 // question with exactly this id may use it. Marking the call seen keeps a re-read silent.
@@ -540,6 +546,7 @@ struct Item<'a> {
     /// The id of the call, the same as `tool_use_id` in its hooks.
     #[serde(default, borrow)] id: Option<&'a str>,
     #[serde(default, borrow)] tool: Option<&'a str>,
+    #[serde(default, borrow)] status: Option<&'a str>,
 }
 
 /// A rollout response item. Only the type, the call id and the function name are read; the output body is never parsed.

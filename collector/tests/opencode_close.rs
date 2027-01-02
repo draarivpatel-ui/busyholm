@@ -196,3 +196,128 @@ fn a_restored_opencode_wait_does_not_hide_a_new_limit_but_a_confirmed_one_does()
         assert_eq!(c.snapshot().agents[0].state, expected, "confirmed={confirmed}");
     }
 }
+
+/// Two overlapping requests survive a collector restart. The visible one stays in the v1 file an
+/// older Busyholm can read; the one behind it comes back from the sidecar.
+#[test]
+fn a_restart_brings_back_every_open_opencode_request() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut original = Collector::new(clock.clone(), 7);
+    original.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("needs_permission", 1, Some(70), clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("needs_answer", 1, Some(71), clock.now_ms())).unwrap();
+    assert_eq!(original.snapshot().agents[0].request_id, Some(hex(71)));
+
+    let visible = original.pending_alerts();
+    visible.validate().unwrap();
+    assert_eq!(visible.alerts.len(), 1, "the older file format keeps one visible alert for the session");
+    let open = original.pending_open();
+    open.validate().unwrap();
+    let open_json = serde_json::to_value(&open).unwrap();
+    assert_eq!(open_json["visible"].as_array().map(Vec::len), Some(1), "the complete file repeats the keyed visible request");
+    let visible71 = hex(71);
+    assert_eq!(open_json["visible"][0]["request_id"].as_str(), Some(visible71.as_str()));
+    assert_eq!(open.entries.len(), 1);
+    assert_eq!(open.entries[0].request_id, hex(70));
+
+    let wire = serde_json::to_string(&visible).unwrap();
+    assert!(!wire.contains(&hex(70)), "the hidden prompt is not written into the v1 file older versions read");
+    let disk_visible: collector::contracts::pending_alerts::PendingAlerts = serde_json::from_str(&wire).unwrap();
+    let mut disk = Collector::new(clock.clone(), 7);
+    disk.restore_pending(disk_visible).unwrap();
+    disk.restore_open(open).unwrap();
+    assert_eq!(disk.pending_open().entries.len(), 1, "the sidecar restores what the v1 file cannot hold");
+
+    assert_eq!(disk.snapshot().attention.needs_you, 1);
+    clock.advance(1000);
+    disk.ingest(event("answered", 1, Some(71), clock.now_ms())).unwrap();
+    let snap = disk.snapshot();
+    assert_eq!(snap.attention.needs_you, 1, "the older request is still open after the newer answer");
+    assert_eq!(snap.agents[0].state, AgentState::NeedsYou);
+    assert_eq!(snap.agents[0].request_id, Some(hex(70)));
+    assert_eq!(snap.agents[0].reason, Some(collector::contracts::common::NeedsYouReason::Permission));
+    assert_eq!(snap.agents[0].since, NOW + 2000, "the older request keeps its own age after it is revealed");
+    assert!(snap.agents[0].started_at <= snap.agents[0].since, "the session start moves back with the older request");
+    clock.advance(1000);
+    disk.ingest(event("answered", 1, Some(70), clock.now_ms())).unwrap();
+    let snap = disk.snapshot();
+    assert_eq!(snap.attention.needs_you, 0);
+    assert_eq!(snap.agents[0].state, AgentState::Working);
+}
+
+/// A keyed prompt can be followed by a request with no id. That visible request cannot be written in
+/// the keyed sidecar, so the hidden prompts of its own session are left out too. The file still passes
+/// its validator, and another session keeps its hidden wait.
+#[test]
+fn an_unkeyed_visible_request_does_not_break_the_keyed_sidecar() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    for session in [1, 2] {
+        c.ingest(event("session_start", session, None, clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("turn_start", session, None, clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("needs_permission", session, Some(session * 10), clock.now_ms())).unwrap();
+        clock.advance(100);
+        c.ingest(event("needs_answer", session, Some(session * 10 + 1), clock.now_ms())).unwrap();
+        clock.advance(100);
+    }
+    assert_eq!(c.pending_open().entries.len(), 2, "both sessions have one keyed prompt behind the visible one");
+
+    c.ingest(event("needs_answer", 1, None, clock.now_ms())).unwrap();
+    let open = c.pending_open();
+    open.validate().unwrap();
+    let wire = serde_json::to_vec(&open).unwrap();
+    let open: collector::PendingOpenRequests = serde_json::from_slice(&wire).unwrap();
+    open.validate().unwrap();
+    let first = hex(1);
+    let second = hex(2);
+    assert!(!open.visible.iter().any(|r| r.agent == first), "an unkeyed visible request has no keyed record");
+    assert!(!open.entries.iter().any(|r| r.agent == first), "hidden requests cannot be written without their visible record");
+    assert!(open.visible.iter().any(|r| r.agent == second && r.request_id == hex(21)), "the other session keeps its visible keyed request");
+    assert!(open.entries.iter().any(|r| r.agent == second && r.request_id == hex(20)), "the other session keeps its hidden wait");
+}
+
+/// The ordering surfaces share comes from the collector, not the wall clock. A close after a rollback
+/// has an older wall time and still a newer order.
+#[test]
+fn collector_message_order_does_not_follow_the_wall_clock_backwards() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut c = Collector::new(clock.clone(), 7);
+    let mut orders = Vec::new();
+    for kind in ["session_start", "turn_start", "needs_permission"] {
+        let request = if kind == "needs_permission" { Some(77) } else { None };
+        for out in c.ingest(event(kind, 1, request, clock.now_ms())).unwrap() {
+            match out {
+                collector::CollectorOutput::Moment(m) => orders.push(m.order.expect("moment order")),
+                collector::CollectorOutput::Snapshot(s) => orders.push(s.order.expect("snapshot order")),
+                _ => {}
+            }
+        }
+        clock.advance(10);
+    }
+    assert!(!orders.is_empty());
+    assert!(orders.windows(2).all(|w| w[0] < w[1]), "orders strictly increase: {orders:?}");
+    let before = *orders.iter().max().unwrap();
+
+    clock.set_wall(NOW - 7200000);
+    let mut after = Vec::new();
+    let mut answered_t = None;
+    for out in c.ingest(event("answered", 1, Some(77), clock.now_ms())).unwrap() {
+        match out {
+            collector::CollectorOutput::Moment(m) => {
+                if matches!(m.kind, collector::contracts::moment::MomentKind::Answered) { answered_t = Some(m.t); }
+                after.push(m.order.expect("moment order"));
+            }
+            collector::CollectorOutput::Snapshot(s) => after.push(s.order.expect("snapshot order")),
+            _ => {}
+        }
+    }
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|o| *o > before), " rollback must not lower order: before={before} after={after:?}");
+    assert_eq!(answered_t, Some(NOW - 7200000), "wall time itself did go back");
+}

@@ -11,7 +11,7 @@ pub use tail::{rollout_name, RolloutTailer, TailCheckpoint};
 
 use std::{collections::{BTreeMap, BTreeSet}, ffi::OsString, path::{Path, PathBuf}, time::{Duration, Instant}};
 use collector::{Adapter, AdapterContext, AdapterError, Waits};
-use collector::contracts::{AgentEvent, agent_event::EventKind, common::Tool};
+use collector::contracts::{AgentEvent, agent_event::{EventKind, EventSource}, common::Tool};
 use watch::RolloutWatch;
 
 /// At most one existence check per interval while a provisional root waits for its folder.
@@ -184,12 +184,18 @@ impl CodexAdapter {
 
     pub fn diagnostics(&self) -> Diagnostics { self.diagnostics }
 
-    fn observe_rollout(&mut self, session: Option<&decode::Session>, events: &mut [AgentEvent], ctx: &AdapterContext) {
+    fn observe_rollout(&mut self, session: Option<&decode::Session>, events: &mut Vec<AgentEvent>, ctx: &AdapterContext) {
         if let Some(session) = session {
             if !self.hook_relationships.contains(&session.instance) {
                 self.sessions.insert(session.instance.clone(), session.clone());
             }
         }
+        // A restart or fork can hold another run's output. It ends a permission only when this run itself
+        // saw a request of the same thread open; otherwise the line is silence, as in 0.1.15.
+        events.retain(|event| {
+            let copied_output = event.source == EventSource::Log && event.kind == EventKind::ToolEnd && event.detail.is_none();
+            !copied_output || self.waits.waiting().any(|id| id == &event.instance)
+        });
         for event in events {
             if self.hook_relationships.contains(&event.instance) {
                 let known = &self.sessions[&event.instance];

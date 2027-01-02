@@ -21,7 +21,7 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds. When recent uninterrupted use clearly reaches a limit before its reset, the usage row gives an approximate time. A switch in Settings under Agents, off by default, puts the current numbers after your own Claude Code status line text; your own command's text stays as it is. Codex has no status line for Busyholm to wrap.
 - **Ambient mode.** A fullscreen diorama view you open from the tray or with a shortcut.
 - **Papercut art, drawn in code.** There are no third-party art assets. The one bundled font, Fraunces, is under the SIL Open Font License.
-- **Private by construction.** Busyholm reads the agents' activity to count events and states. It never keeps, shows or sends prompts, replies, code, file paths or credentials. For its OpenCode plugin nothing is stored anywhere: what it knows lives only in the memory of the running OpenCode process and is gone when that process ends. There are no outbound network connections and no telemetry; the only listener is on loopback. The repository includes canary tests and an offline verification harness that enforce this (see "Privacy" below).
+- **Private by construction.** Busyholm reads the agents' activity to count events and states, not to keep or send their content. Its local restart and connection undo records are described in "Privacy" below. There are no outbound network connections and no telemetry; the only listener is on loopback. The repository includes canary tests and an offline verification harness that enforce this.
 
 ## Status
 
@@ -106,6 +106,8 @@ python3 tools/verify/run.py self-test      # negative controls for the verificat
 One renderer test drives headless Chrome and fails with "Playwright not found" until `playwright-core` is available. After `npm ci`, run `npm install --no-save playwright-core@1.64.0 axe-core@4.14.0` in the repository root, which leaves the lockfile alone, or set `PLAYWRIGHT_PATH` to a `playwright-core` package directory (see [`tools/lib/playwright.mjs`](tools/lib/playwright.mjs)). It draws the built pages, so it also needs the `--build-real` step from "Build and run".
 
 ## Privacy
+
+Busyholm does not keep, show or send the content of agent activity: prompts, replies, code or credentials. Open waits save only tool, host, ids, the kind of wait and times in `pending-alerts.json` and `pending-open.json`. Busyholm keeps local paths and checksums so it can undo the connection. If it wraps your status line, it also saves the original setting, including its command. It removes these install records when no connection needs them. Inside the OpenCode plugin, nothing is written or stored anywhere: what it knows lives only in the memory of the running OpenCode process. These records stay in the owner-only app data folder on this computer and are never sent.
 
 `npm run privacy:check -- <dir>` fails if any privacy canary appears in a file name or file content under `<dir>`. The agent-side fixtures plant a canary in every content field (prompts, replies, tool input, paths, ids, account fields), so a leak anywhere in the pipeline is caught. `python3 tools/verify/run.py all` additionally scans the source for networking APIs, samples real sockets while the shim and collector run, and checks third-party licences. See [`tools/verify/README.md`](tools/verify/README.md).
 

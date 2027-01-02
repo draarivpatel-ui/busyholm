@@ -121,8 +121,9 @@ pub struct Connector {
     layout: Layout,
     sources: Option<Sources>,
     home: PathBuf,
-    /// The one previewed plan that [`apply`](Connector::apply) may write: token, plan, and whether it installs.
-    pending: Option<(u64, Plan, bool)>,
+    /// The one previewed plan that [`apply`](Connector::apply) may write: token, plan, whether it installs,
+    /// and whether it is the all-parts disconnect preview Delete everything may use.
+    pending: Option<(u64, Plan, bool, bool)>,
     last_token: u64,
     /// INT-2: where to tell the collector which tools have our hook entries installed.
     hooks: Option<HooksLink>,
@@ -221,14 +222,14 @@ impl Connector {
         }
         let comps: Vec<Component> = parts.iter().map(|p| p.component()).collect();
         let plan = self.installer().plan_install(&comps, sources).map_err(|e| self.err(e))?;
-        Ok(self.keep(plan, true))
+        Ok(self.keep(plan, true, false))
     }
 
     /// Plan disconnecting `parts`; an empty slice means everything Busyholm installed. Writes nothing.
     pub fn preview_disconnect(&mut self, parts: &[Part]) -> Result<Preview, String> {
         let comps: Vec<Component> = parts.iter().map(|p| p.component()).collect();
         let plan = self.installer().plan_disconnect(&comps).map_err(|e| self.err(e))?;
-        Ok(self.keep(plan, false))
+        Ok(self.keep(plan, false, parts.is_empty()))
     }
 
     /// Why a part cannot be installed here: this build does not offer it, or the path of the data folder rules it out.
@@ -240,7 +241,7 @@ impl Connector {
         }
     }
 
-    fn keep(&mut self, plan: Plan, install: bool) -> Preview {
+    fn keep(&mut self, plan: Plan, install: bool, delete_all: bool) -> Preview {
         self.last_token += 1;
         let token = self.last_token;
         let preview = Preview {
@@ -249,7 +250,7 @@ impl Connector {
             notes: plan.notes.iter().map(|n| tilde_text(&self.home, n)).collect(),
             noop: plan.is_noop(),
         };
-        self.pending = Some((token, plan, install));
+        self.pending = Some((token, plan, install, delete_all));
         preview
     }
 
@@ -267,7 +268,7 @@ impl Connector {
     /// is an error and nothing is written. The token is used up either way.
     pub fn apply(&mut self, token: u64) -> Result<Status, String> {
         let (plan, install) = match self.pending.take() {
-            Some((t, plan, install)) if t == token => (plan, install),
+            Some((t, plan, install, _)) if t == token => (plan, install),
             other => {
                 // a token that is not the current one must not use up the current preview
                 self.pending = other;
@@ -294,13 +295,22 @@ impl Connector {
         self.installer().check_data_dir().map(|_| ()).map_err(|e| self.err(e))
     }
 
-    /// Step 1 of "Delete everything": disconnect all Busyholm hooks and status line entries first,
-    /// refusing if any connected entry remains, and detach the collector hooks link without reporting
-    /// (so a running collector does not rewrite `coverage.json`).
-    pub fn disconnect_for_delete(&mut self) -> Result<(), String> {
-        self.pending = None;
+    /// Step 1 of "Delete everything": write exactly the all-parts disconnect plan whose notes were
+    /// shown. The preview token is used once. If the files or the manifest changed after that preview,
+    /// the installer refuses before anything is stopped or deleted, and the caller can preview again.
+    pub fn disconnect_for_delete(&mut self, token: u64) -> Result<(), String> {
         self.check_data_dir()?;
-        let plan = self.installer().plan_disconnect(&[]).map_err(|e| self.err(e))?;
+        let (plan, install, delete_all) = match self.pending.take() {
+            Some((t, plan, install, delete_all)) if t == token => (plan, install, delete_all),
+            other => {
+                // a token that is not the current one must not use up the current preview
+                self.pending = other;
+                return Err(STALE.into());
+            }
+        };
+        if install || !delete_all {
+            return Err(STALE.into());
+        }
         if !plan.manifest_final.entries.is_empty() {
             let detail = if plan.notes.is_empty() {
                 "some connected entries could not be removed; the data folder was kept".to_string()
@@ -326,7 +336,8 @@ impl Connector {
     /// Disconnect every Busyholm hook and status line first, then remove Busyholm's files in the app's
     /// data folder (ledger, backups/, coverage.json, logs, settings).
     pub fn delete_everything(&mut self) -> Result<Status, String> {
-        self.disconnect_for_delete()?;
+        let pv = self.preview_disconnect(&[])?;
+        self.disconnect_for_delete(pv.token)?;
         self.delete_data_files()
     }
 

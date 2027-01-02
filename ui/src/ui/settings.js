@@ -855,7 +855,7 @@ function buildPrivacy() {
         if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not delete its data folder." };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();
-        announce("All hooks disconnected and Busyholm data folder deleted. Closing Busyholm.");
+        announce("Hooks disconnected and Busyholm's own data deleted. Closing Busyholm.");
         return { ok: true };
       },
     });

@@ -233,18 +233,19 @@ fn a_restart_brings_back_every_open_opencode_request() {
     disk.restore_open(open).unwrap();
     assert_eq!(disk.pending_open().entries.len(), 1, "the sidecar restores what the v1 file cannot hold");
 
-    let mut c = Collector::new(clock.clone(), 7);
-    c.restore_pending(visible).unwrap();
-    assert_eq!(c.snapshot().attention.needs_you, 1);
+    assert_eq!(disk.snapshot().attention.needs_you, 1);
     clock.advance(1000);
-    c.ingest(event("answered", 1, Some(71), clock.now_ms())).unwrap();
-    let snap = c.snapshot();
+    disk.ingest(event("answered", 1, Some(71), clock.now_ms())).unwrap();
+    let snap = disk.snapshot();
     assert_eq!(snap.attention.needs_you, 1, "the older request is still open after the newer answer");
     assert_eq!(snap.agents[0].state, AgentState::NeedsYou);
     assert_eq!(snap.agents[0].request_id, Some(hex(70)));
+    assert_eq!(snap.agents[0].reason, Some(collector::contracts::common::NeedsYouReason::Permission));
+    assert_eq!(snap.agents[0].since, NOW + 2000, "the older request keeps its own age after it is revealed");
+    assert!(snap.agents[0].started_at <= snap.agents[0].since, "the session start moves back with the older request");
     clock.advance(1000);
-    c.ingest(event("answered", 1, Some(70), clock.now_ms())).unwrap();
-    let snap = c.snapshot();
+    disk.ingest(event("answered", 1, Some(70), clock.now_ms())).unwrap();
+    let snap = disk.snapshot();
     assert_eq!(snap.attention.needs_you, 0);
     assert_eq!(snap.agents[0].state, AgentState::Working);
 }

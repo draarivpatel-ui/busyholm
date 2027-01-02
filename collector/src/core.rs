@@ -681,7 +681,8 @@ impl Collector {
                 if let Some(request)=i.opencode_pending.pop() {
                     // It already rang when it opened. Keep the agent waiting silently, with its own age.
                     i.view.request_id=Some(request.request_id);i.view.reason=Some(request.reason);
-                    i.view.since=request.since.min(wall);i.confirmed_at=request.last_confirmed_at;i.alert_at=request.last_confirmed_at;
+                    i.view.since=request.since.min(wall);i.view.started_at=i.view.started_at.min(request.since);
+                    i.confirmed_at=request.last_confirmed_at;i.alert_at=request.last_confirmed_at;
                     self.dirty=true;return Ok(self.emit(moments));
                 }
             }

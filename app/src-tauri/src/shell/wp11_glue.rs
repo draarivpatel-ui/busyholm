@@ -5,9 +5,13 @@ use super::{core, log};
 use crate::connect::{self, Connector, Part};
 use crate::notify::{Notice, Notifier, Prefs};
 use crate::sound::{self, Bell, RingOutcome};
+use busyholm_contracts::common::Privacy;
 use busyholm_contracts::{Moment, Snapshot};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
@@ -39,10 +43,12 @@ pub fn setup(app: &AppHandle, data_dir: PathBuf, first_run_window: bool, hooks: 
     }
     // INT-2: tell the collector what the install manifest says, before and without waiting for it to start.
     connector.report_hooks();
+    let mut notifier = Notifier::ordered();
+    notifier.restore_announced(read_announced_requests(&data_dir));
     app.manage(Wp11 {
         data_dir: data_dir.clone(),
         connector: Mutex::new(connector),
-        notifier: Mutex::new(Notifier::ordered()),
+        notifier: Mutex::new(notifier),
         sound: Mutex::new(sound::system_bell(&data_dir)),
         started: Instant::now(),
     });
@@ -73,6 +79,7 @@ pub fn on_snapshot(app: &AppHandle, s: &Snapshot) {
     let settings = core(app).settings();
     let prefs = Prefs::from(&settings);
     let out = st.notifier.lock().unwrap().on_snapshot_feed(s, st.now(), &prefs);
+    persist_announced(&st, out.rings.len());
     ring(st, &settings, out.rings.len());
     deliver(app, out.notices);
 }
@@ -82,8 +89,110 @@ pub fn on_moment(app: &AppHandle, m: &Moment) {
     let settings = core(app).settings();
     let prefs = Prefs::from(&settings);
     let out = st.notifier.lock().unwrap().on_moment_feed(m, st.now(), &prefs);
+    persist_announced(&st, out.rings.len());
     ring(st, &settings, out.rings.len());
     deliver(app, out.notices);
+}
+
+const ANNOUNCED_FILE_NAME: &str = "announced-requests.json";
+const MAX_ANNOUNCED_FILE_ENTRIES: usize = 1024;
+const MAX_ANNOUNCED_FILE_BYTES: usize = 256 * 1024;
+static ANNOUNCED_WRITE: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnouncedRequest {
+    agent: String,
+    request_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnnouncedRequestsFile {
+    schema_version: u32,
+    privacy: Privacy,
+    saved_at: u64,
+    announced: Vec<AnnouncedRequest>,
+}
+
+fn announced_id(s: &str) -> bool {
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn announced_file_valid(file: &AnnouncedRequestsFile) -> bool {
+    if file.schema_version != 1
+        || file.privacy != Privacy::default()
+        || !(946684800000..=4102444800000).contains(&file.saved_at)
+        || file.announced.len() > MAX_ANNOUNCED_FILE_ENTRIES
+    {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    file.announced.iter().all(|r| announced_id(&r.agent) && announced_id(&r.request_id) && seen.insert((&r.agent, &r.request_id)))
+}
+
+fn read_announced_requests(data_dir: &Path) -> Vec<(String, String)> {
+    let path = data_dir.join(ANNOUNCED_FILE_NAME);
+    let plain_small_file = std::fs::symlink_metadata(&path).map(|meta| meta.file_type().is_file() && meta.len() <= MAX_ANNOUNCED_FILE_BYTES as u64).unwrap_or(false);
+    if !plain_small_file {
+        return Vec::new();
+    }
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Vec::new(),
+    };
+    let file: AnnouncedRequestsFile = match serde_json::from_slice(&bytes) {
+        Ok(file) => file,
+        Err(_) => return Vec::new(),
+    };
+    if !announced_file_valid(&file) {
+        return Vec::new();
+    }
+    file.announced.into_iter().map(|r| (r.agent, r.request_id)).collect()
+}
+
+fn write_announced_requests(data_dir: &Path, entries: &[(String, String)]) -> Result<(), String> {
+    let _guard = ANNOUNCED_WRITE.lock().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let file = AnnouncedRequestsFile {
+        schema_version: 1,
+        privacy: Privacy::default(),
+        saved_at: now,
+        announced: entries.iter().map(|(agent, request_id)| AnnouncedRequest { agent: agent.clone(), request_id: request_id.clone() }).collect(),
+    };
+    let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
+    let path = data_dir.join(ANNOUNCED_FILE_NAME);
+    let tmp = data_dir.join(format!(".announced-requests.json.tmp-{}", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        let _ = std::fs::remove_file(&tmp);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut out = options.open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        out.write_all(&bytes).and_then(|_| out.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        drop(out);
+        #[cfg(windows)]
+        let _ = std::fs::remove_file(&path);
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+fn persist_announced(st: &tauri::State<'_, Wp11>, rings: usize) {
+    if rings == 0 {
+        return;
+    }
+    let entries = st.notifier.lock().unwrap().announced_requests();
+    if let Err(e) = write_announced_requests(&st.data_dir, &entries) {
+        log("announced_requests_error", json!({ "error": e }));
+    }
 }
 
 /// The sound decision uses the fresh settings and the local wall clock at this moment. Writing
@@ -494,6 +603,28 @@ mod tests {
         assert!(res.is_err(), "the changed file must refuse the stale preview");
         assert!(!stopped && !emitted && !exited, "nothing may be stopped, emitted or exited before a fresh preview");
         assert!(layout.claude_settings().exists(), "the agent file was left alone");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn announced_requests_round_trip_is_private_and_a_bad_file_is_empty() {
+        let base = std::env::temp_dir().join(format!("bh-announced-requests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let entries = vec![
+            ("00000000000000000000000000000001".to_string(), "00000000000000000000000000000a01".to_string()),
+            ("00000000000000000000000000000002".to_string(), "00000000000000000000000000000a02".to_string()),
+        ];
+        write_announced_requests(&base, &entries).unwrap();
+        assert_eq!(read_announced_requests(&base), entries);
+        let mode = std::fs::metadata(base.join(ANNOUNCED_FILE_NAME)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!base.join(format!(".announced-requests.json.tmp-{}", std::process::id())).exists());
+
+        std::fs::write(base.join(ANNOUNCED_FILE_NAME), b"not json").unwrap();
+        assert!(read_announced_requests(&base).is_empty());
+        std::fs::remove_file(base.join(ANNOUNCED_FILE_NAME)).unwrap();
+        assert!(read_announced_requests(&base).is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 

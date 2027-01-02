@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- After a restart, Busyholm remembers which keyed requests already rang. Older OpenCode requests that were announced before the restart do not ring again when they come forward, while one that never rang still rings once.
+
 ## 0.1.16
 
 - After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits on the release page).

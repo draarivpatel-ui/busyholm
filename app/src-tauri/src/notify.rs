@@ -27,10 +27,9 @@
 //! late snapshot built between two copies from closing an ask that a newer copy proved still open.
 //!
 //! Decisions beyond the written rules, each pinned by a test:
-//! - Inferred (restored after a restart) `needs_you` is tracked silently, never announced, and
-//!   never reminded. A later live signal (Moment or exact snapshot) for the SAME request id stays
-//!   quiet too; a live signal with a different or missing id is treated as new and does notify,
-//!   because staying quiet there could swallow a real ask.
+//! - Inferred (restored after a restart) `needs_you` with no request id is tracked silently. A
+//!   keyed inferred request rings and notifies once when the restored announcement memory does not
+//!   know it; one already announced before the restart stays quiet, as does a later copy of it.
 //! - An episode opened while a pref was off or a demo snapshot was newest is tracked but silent.
 //!   Turning a pref on later never fires for it, and it never gets a reminder.
 //! - A reminder is scheduled only if the first notice went out with `renotify` on, and it is only
@@ -58,6 +57,7 @@ pub const ERROR_COOLDOWN_MS: u64 = 60_000;
 const MAX_EPISODES: usize = 256;
 /// Answered (agent, request) pairs and per-agent answered times kept at most.
 const MAX_ANSWERED: usize = 512;
+const MAX_ANNOUNCED: usize = 1024;
 /// Long-turn dedupe keys kept at most.
 const MAX_LONG_SEEN: usize = 256;
 /// How long the answered memory lives, in monotonic time.
@@ -148,6 +148,7 @@ pub struct Notifier {
     episodes: HashMap<String, Episode>,
     /// (agent, request, monotonic time) of answered, replaced or snapshot-closed requests, oldest first.
     answered: VecDeque<(String, String, u64)>,
+    announced: VecDeque<(String, String)>,
     answered_at: HashMap<String, AnsweredAt>,
     /// agent id to (tool, ordinal of the main agent), from the newest snapshots.
     known: HashMap<String, (Tool, u16)>,
@@ -197,6 +198,17 @@ impl Notifier {
     /// Use only on the original feed, never with snapshots delayed by the UI throttle.
     pub fn ordered() -> Self {
         Self { sequence: Some(0), ..Self::default() }
+    }
+
+    pub fn restore_announced(&mut self, entries: Vec<(String, String)>) {
+        self.announced.clear();
+        for (agent, request) in entries {
+            self.push_announced(&agent, &request);
+        }
+    }
+
+    pub fn announced_requests(&self) -> Vec<(String, String)> {
+        self.announced.iter().map(|(agent, request)| (agent.clone(), request.clone())).collect()
     }
 
     fn order(&mut self, wall: u64) -> u64 {
@@ -364,8 +376,14 @@ impl Notifier {
             }
         }
 
-        let announce = sig.live && prefs.needs_you && !self.demo;
-        let ring = (sig.live && !self.demo).then(|| Ring { agent: sig.agent.to_owned(), tool: sig.tool, reason: sig.reason });
+        let unheard = sig.live || sig.request.is_some();
+        let announce = unheard && prefs.needs_you && !self.demo;
+        let ring = (unheard && !self.demo).then(|| Ring { agent: sig.agent.to_owned(), tool: sig.tool, reason: sig.reason });
+        if ring.is_some() {
+            if let Some(request) = sig.request {
+                self.push_announced(sig.agent, request);
+            }
+        }
         let mut ep = Episode {
             request: sig.request.map(str::to_owned),
             tool: sig.tool,
@@ -434,11 +452,25 @@ impl Notifier {
         }
     }
 
+    fn push_announced(&mut self, agent: &str, request: &str) {
+        if self.announced.iter().any(|(a, r)| a == agent && r == request) {
+            return;
+        }
+        self.announced.push_back((agent.to_owned(), request.to_owned()));
+        while self.announced.len() > MAX_ANNOUNCED {
+            self.announced.pop_front();
+        }
+    }
+
     /// A signal about a request that was already answered (or replaced), or that is not newer than
     /// the agent's last answer when it cannot name its request.
     fn is_answered(&self, agent: &str, request: Option<&str>, t: u64) -> bool {
         if let Some(r) = request {
             if self.answered.iter().any(|(a, q, _)| a == agent && q == r) {
+                return true;
+            }
+            let open_copy = self.episodes.get(agent).is_some_and(|ep| ep.request.as_deref() == Some(r));
+            if !open_copy && self.announced.iter().any(|(a, q)| a == agent && q == r) {
                 return true;
             }
         }

@@ -427,21 +427,25 @@ fn e3_demo_state_is_still_tracked_so_the_same_ask_does_not_notify_after_demo_end
 // ---------------------------------------------------------------- (f) inferred
 
 #[test]
-fn f_inferred_needs_you_never_notifies() {
+fn keyed_wait_restored_but_never_announced_rings_once() {
     let mut nf = Notifier::new();
     let inferred = agent(1, "claude", 1, "needs_you", Some(1), "permission", "inferred");
-    for i in 0..5u64 {
+    let first = nf.on_snapshot_feed(&snap(T0, vec![inferred.clone()]), 0, &ON);
+    assert_eq!(first.notices.len(), 1);
+    assert_eq!(first.rings.len(), 1);
+    for i in 1..5u64 {
         assert!(nf.on_snapshot(&snap(T0 + i, vec![inferred.clone()]), i, &ON).is_empty());
     }
-    assert_eq!(nf.next_due(), None, "no reminder for something never announced");
-    assert!(nf.tick(400_000, &ON).is_empty());
+    assert_eq!(nf.next_due(), Some(RENOTIFY_AFTER_MS), "the one announcement gets the usual reminder");
+    assert_eq!(kinds(&nf.tick(RENOTIFY_AFTER_MS, &ON)), vec![NoticeKind::Reminder]);
 }
 
 #[test]
-fn f2_tracked_silently_so_a_later_exact_copy_of_the_same_request_stays_quiet() {
+fn f2_announced_inferred_wait_and_later_exact_copy_stay_quiet() {
     let mut nf = Notifier::new();
+    nf.restore_announced(vec![(id(1), id(7001))]);
     let inferred = agent(1, "claude", 1, "needs_you", Some(1), "permission", "inferred");
-    nf.on_snapshot(&snap(T0, vec![inferred]), 0, &ON);
+    assert!(nf.on_snapshot(&snap(T0, vec![inferred]), 0, &ON).is_empty());
     assert!(nf.on_snapshot(&snap(T0 + 1, vec![asking(1, "claude", 1, Some(1))]), 1, &ON).is_empty());
     assert!(nf.on_moment(&needs(T0 + 2, 1, "claude", Some(1), "permission"), 2, &ON).is_empty());
     assert_eq!(nf.next_due(), None);
@@ -758,12 +762,13 @@ fn rings_follow_new_waits_not_the_notification_switch_or_finished_and_failed_age
 }
 
 #[test]
-fn restored_or_demo_waits_do_not_ring_at_startup() {
+fn restored_announced_or_demo_waits_do_not_ring_at_startup() {
     let mut nf = Notifier::new();
+    nf.restore_announced(vec![(id(1), id(7007))]);
     let restored = agent(1, "claude", 1, "needs_you", Some(7), "permission", "inferred");
     let out = nf.on_snapshot_feed(&snap(T0, vec![restored]), 0, &ON);
     assert!(out.notices.is_empty());
-    assert!(out.rings.is_empty(), "a wait restored after a restart is silent");
+    assert!(out.rings.is_empty(), "a request announced before the restart is silent");
     let confirmed = nf.on_moment_feed(&needs(T0 + 10, 1, "claude", Some(7), "permission"), 10, &ON);
     assert!(confirmed.rings.is_empty(), "confirming that same restored request is silent too");
     let new = nf.on_moment_feed(&needs(T0 + 20, 1, "claude", Some(8), "question"), 20, &ON);
@@ -774,15 +779,70 @@ fn restored_or_demo_waits_do_not_ring_at_startup() {
     assert!(out.rings.is_empty(), "demo mode never makes a real sound");
 }
 
+#[test]
+fn restart_keeps_announced_hidden_requests_quiet_for_two_opencode_agents_with_claude_and_codex_waiting() {
+    let mut first = Notifier::ordered();
+    let mut now = 0u64;
+    for (n, base) in [(3u32, 1u32), (4, 11)] {
+        for step in 0..3u32 {
+            now += 1;
+            let out = first.on_moment_feed(&needs(T0 + now, n, "opencode", Some(base + step), "question"), now, &ON);
+            assert_eq!(out.rings.len(), 1, "each first-run request rings when it arrives");
+        }
+    }
+    for (n, tool, req) in [(1u32, "claude", 21u32), (2, "codex", 22)] {
+        now += 1;
+        let out = first.on_moment_feed(&needs(T0 + now, n, tool, Some(req), "question"), now, &ON);
+        assert_eq!(out.rings.len(), 1);
+    }
+
+    let mut second = Notifier::ordered();
+    second.restore_announced(first.announced_requests());
+    let restored = vec![
+        agent(1, "claude", 1, "needs_you", Some(21), "question", "inferred"),
+        agent(2, "codex", 1, "needs_you", Some(22), "question", "inferred"),
+        agent(3, "opencode", 1, "needs_you", Some(3), "question", "inferred"),
+        agent(4, "opencode", 2, "needs_you", Some(13), "question", "inferred"),
+    ];
+    let out = second.on_snapshot_feed(&snap(T0 + 100, restored), 100, &ON);
+    assert!(out.notices.is_empty(), "restoring announced requests shows no new notices");
+    assert!(out.rings.is_empty(), "restoring announced requests rings nothing");
+
+    let exact = vec![
+        asking(1, "claude", 1, Some(21)),
+        asking(2, "codex", 1, Some(22)),
+        asking(3, "opencode", 1, Some(3)),
+        asking(4, "opencode", 2, Some(13)),
+    ];
+    let out = second.on_snapshot_feed(&snap(T0 + 101, exact), 101, &ON);
+    assert!(out.rings.is_empty(), "exact copies of the same restored requests stay quiet");
+
+    for (t, three, four) in [(102u64, 2u32, 12u32), (103, 1, 11)] {
+        let promoted = vec![
+            asking(1, "claude", 1, Some(21)),
+            asking(2, "codex", 1, Some(22)),
+            asking(3, "opencode", 1, Some(three)),
+            asking(4, "opencode", 2, Some(four)),
+        ];
+        let out = second.on_snapshot_feed(&snap(T0 + t, promoted), t, &ON);
+        assert!(out.notices.is_empty(), "announced hidden requests stay quiet when they come forward");
+        assert!(out.rings.is_empty(), "announced hidden requests never ring again");
+    }
+}
 
 #[test]
-fn keyed_wait_restored_but_never_announced_rings_once() {
-    let mut nf = Notifier::new();
-    let restored = agent(1, "opencode", 1, "needs_you", Some(7), "question", "inferred");
-    let first = nf.on_snapshot_feed(&snap(T0, vec![restored.clone()]), 0, &ON);
-    assert_eq!(first.rings.len(), 1, "a keyed wait that was never announced still rings once");
-    assert_eq!(first.notices.len(), 1, "the same episode is announced visibly once");
-    let again = nf.on_snapshot_feed(&snap(T0 + 1, vec![restored]), 1, &ON);
-    assert!(again.rings.is_empty(), "a restored copy never rings twice");
-    assert!(again.notices.is_empty());
+fn hidden_request_saved_before_its_ring_still_rings_once_after_a_restart() {
+    let mut second = Notifier::ordered();
+    second.restore_announced(vec![(id(3), id(7003))]);
+    let restored = agent(3, "opencode", 1, "needs_you", Some(3), "question", "inferred");
+    let out = second.on_snapshot_feed(&snap(T0, vec![restored]), 0, &ON);
+    assert!(out.rings.is_empty(), "the visible request was announced before the restart");
+
+    let promoted = asking(3, "opencode", 1, Some(2));
+    let out = second.on_snapshot_feed(&snap(T0 + 1, vec![promoted.clone()]), 1, &ON);
+    assert_eq!(out.rings.len(), 1, "the hidden request had never rung, so it rings when it comes forward");
+    assert_eq!(out.notices.len(), 1);
+    let out = second.on_snapshot_feed(&snap(T0 + 2, vec![promoted]), 2, &ON);
+    assert!(out.rings.is_empty(), "even that request never rings twice");
+    assert!(out.notices.is_empty());
 }

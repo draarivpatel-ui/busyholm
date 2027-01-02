@@ -46,3 +46,35 @@ fn a_first_turn_that_is_over_shows_as_finished_in_whatever_order_its_hooks_arriv
         }
     }
 }
+
+fn ask(turn: u32, request: u32) -> AgentEvent {
+    let mut e = event("needs_answer", Some(turn), "hook");
+    e.request_id = Some(hex(request));
+    e
+}
+
+/// A prompt copy of the same turn is not an answer to the question that turn asked. This covers the
+/// real hook order of `request_user_input`: its PreToolUse can arrive before UserPromptSubmit, and a
+/// duplicate UserPromptSubmit can arrive after it.
+#[test]
+fn a_same_turn_codex_prompt_copy_never_closes_its_own_question() {
+    for first_prompt in [false, true] {
+        let clock = Arc::new(FakeClock::new(NOW));
+        let mut c = Collector::new(clock.clone(), 17);
+        c.ingest(event("session_start", None, "hook")).unwrap();
+        clock.advance(5);
+        if first_prompt { c.ingest(event("turn_start", Some(1), "hook")).unwrap(); clock.advance(5); }
+        c.ingest(ask(1, 77)).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::NeedsYou);
+        clock.advance(5);
+        c.ingest(event("turn_start", Some(1), "hook")).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::NeedsYou, "late hook copy, first_prompt={first_prompt}");
+        clock.advance(5);
+        c.ingest(event("turn_start", Some(1), "log")).unwrap();
+        assert_eq!(c.snapshot().agents[0].state, AgentState::NeedsYou, "rollout copy, first_prompt={first_prompt}");
+        clock.advance(5);
+        c.ingest(event("turn_start", Some(2), "hook")).unwrap();
+        clock.advance(2100);
+        assert_eq!(c.snapshot().agents[0].state, AgentState::Working, "a genuinely new prompt can still answer it");
+    }
+}

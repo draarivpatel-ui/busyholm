@@ -568,9 +568,10 @@ impl Collector {
         // Limited. A real new failure is still shown when it names the current turn or no turn is
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
-        // The watcher can catch up after the hook priority window. The rollout start
-        // of the very same Codex turn cannot be a new prompt answering its request.
-        if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
+        // The watcher can catch up after the hook priority window, and a prompt hook itself can be
+        // posted late or twice. A start of the very same Codex turn cannot be a new prompt answering
+        // its request, whether it comes from the rollout or from a hook.
+        if e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::NeedsYou&&e.turn_id.is_some()&&(same_turn||i.asked_turn==e.turn_id) {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         // The plugin of OpenCode posts concurrently. A start from before the request came is a late post, no answer to it.

@@ -30,7 +30,6 @@ pub enum WaitKind {
     // Current Claude Code describes the dialog for the whole session, without a call id.
     PermissionPrompt,
     InputNeeded,
-    DialogOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +93,6 @@ pub fn parse_registry_entry(bytes: &[u8]) -> Result<RegistryEntry, MapError> {
         Some("busy") | Some("working") | Some("running") => RegStatus::Busy,
         Some("idle") | Some("done") => RegStatus::Idle,
         Some("waiting") | Some("blocked") => RegStatus::Waiting(match raw.waiting_for.as_deref() {
-            Some("dialog open") => Some(WaitKind::DialogOpen),
             Some("permission prompt") => Some(WaitKind::PermissionPrompt),
             Some("input needed") => Some(WaitKind::InputNeeded),
             Some("permission") => Some(WaitKind::Permission),
@@ -198,7 +196,7 @@ impl RegistryTracker {
         let mut current = BTreeMap::new();
         let mut closed = BTreeMap::new();
         for e in entries {
-            if e.proc_start.is_empty() || !processes.iter().any(|p| p.pid == e.pid && p.start == e.proc_start
+            if e.proc_start.is_empty() || !processes.iter().any(|p| p.pid == e.pid && crate::process::same_process_start(&e.proc_start, &p.start)
                 && !p.exe.is_empty() && crate::process::may_be_claude(&p.exe)) {
                 continue;
             }
@@ -207,7 +205,7 @@ impl RegistryTracker {
                 RegStatus::Waiting(Some(WaitKind::PermissionPrompt)) => EventKind::NeedsPermission,
                 RegStatus::Waiting(Some(WaitKind::InputNeeded)) => EventKind::NeedsAnswer,
                 _ => {
-                    if matches!(e.status, RegStatus::Idle | RegStatus::Busy | RegStatus::Waiting(Some(WaitKind::DialogOpen))) {
+                    if matches!(e.status, RegStatus::Idle | RegStatus::Busy) {
                         closed.insert(id, e.status_updated_at);
                     }
                     continue;

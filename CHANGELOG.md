@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On a Mac, the strip now shows a permission or question already open in Claude Code when Busyholm starts or you connect its hooks. It appears quietly until Claude sends an alert.
+- On a Mac, the strip now shows a permission or question already open in Claude Code when Busyholm starts or you connect its hooks. It appears without a sound. It rings only if Claude's own reminder has not gone out yet.
 
 ## 0.1.16
 

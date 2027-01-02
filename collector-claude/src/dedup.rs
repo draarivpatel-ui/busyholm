@@ -42,6 +42,7 @@ enum ReqKind {
 struct Req {
     kind: ReqKind,
     id: Option<String>,
+    asked_at: u64,
     answered_at: Option<u64>,
     /// Only inferred copies so far (the registry's waiting status): the collector raised no alert from them.
     inferred: bool,
@@ -71,10 +72,13 @@ struct Inst {
 }
 
 impl Inst {
-    fn answer_requests(&mut self, mono_ms: u64, request: Option<&String>) {
+    fn answer_requests(&mut self, mono_ms: u64, answer: Option<&PendingEvent>) {
+        let request = answer.and_then(|e| e.request_id.as_ref());
+        // A file change can predate a hook even when we read it afterwards.
+        let changed = answer.filter(|e| matches!(e.source, EventSource::Registry | EventSource::Poll)).and_then(|e| e.et);
         for r in &mut self.reqs {
             let other_tool = matches!((&r.id, request), (Some(a), Some(b)) if a != b);
-            if other_tool || r.answered_at.is_some() {
+            if other_tool || r.answered_at.is_some() || changed.is_some_and(|at| at <= r.asked_at) {
                 continue;
             }
             r.answered_at = Some(mono_ms);
@@ -274,6 +278,7 @@ impl Dedup {
                     self.stats.request_dupes += 1;
                     return false;
                 }
+                let request = Req { kind, id: ev.request_id.clone(), asked_at: now, answered_at: None, inferred };
                 let existing = st.reqs.iter_mut().find(|r| r.kind == kind);
                 match existing {
                     Some(r) if r.answered_at.is_none() => {
@@ -291,8 +296,9 @@ impl Dedup {
                                 return false;
                             }
                             r.inferred = false;
+                            r.asked_at = now;
                         } else {
-                            *r = Req { kind, id: ev.request_id.clone(), answered_at: None, inferred };
+                            *r = request;
                         }
                     }
                     Some(r) => {
@@ -301,9 +307,9 @@ impl Dedup {
                             self.stats.late_notifications += 1;
                             return false;
                         }
-                        *r = Req { kind, id: ev.request_id.clone(), answered_at: None, inferred };
+                        *r = request;
                     }
-                    None => st.reqs.push(Req { kind, id: ev.request_id.clone(), answered_at: None, inferred }),
+                    None => st.reqs.push(request),
                 }
                 let after_end = st.last_end.as_ref().is_some_and(|end| end.3 == st.turn_generation);
                 let last_end_turn = if after_end {
@@ -332,7 +338,7 @@ impl Dedup {
                     && st.reqs.iter().any(|r| r.answered_at.is_none() && r.id.is_some()) {
                     return false;
                 }
-                st.answer_requests(mono_ms, ev.request_id.as_ref());
+                st.answer_requests(mono_ms, Some(ev));
             }
             _ => {}
         }

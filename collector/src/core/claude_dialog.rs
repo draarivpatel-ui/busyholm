@@ -12,19 +12,15 @@ impl Collector {
         if e.kind == E::Answered {
             if let Some(i) = self.instances.get_mut(&e.instance) {
                 if i.claude_dialog.take().is_some() { self.dirty = true; }
-            }
-            // An older saved reminder can survive Escape while Busyholm is closed. Only
-            // positive, newer evidence can close a hook. A missing file alone cannot.
-            for i in self.instances.values_mut().filter(|i| i.view.tool == Tool::Claude
-                && i.view.root_id == e.root_id && i.view.session_id.as_ref() == Some(&e.instance)
-                && i.view.state == S::NeedsYou && e.et.is_some_and(|at| at > i.alert_at)) {
-                // Close the notifier episode now. A new request may come before the
-                // next snapshot, even before the strip has drawn this one.
-                let mut m = notice(M::Answered, wall, Some(i));
-                m.request_id = i.view.request_id.clone();
-                moments.push(m);
-                i.state(S::Unknown, wall, mono, Confidence::Inferred);
-                self.dirty = true;
+                // Only a newer busy or idle observation can retire a saved reminder.
+                // The session file cannot say whether a helper has been answered.
+                if i.view.state == S::NeedsYou && e.et.is_some_and(|at| at > i.alert_at) {
+                    let mut m = notice(M::Answered, wall, Some(i));
+                    m.request_id = i.view.request_id.clone();
+                    moments.push(m);
+                    i.state(S::Unknown, wall, mono, Confidence::Inferred);
+                    self.dirty = true;
+                }
             }
         } else {
             self.ensure(e, wall, mono, false)?;

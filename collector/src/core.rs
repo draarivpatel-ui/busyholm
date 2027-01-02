@@ -562,14 +562,6 @@ impl Collector {
                 if let Some(p)=self.instances.get_mut(parent) {p.last_signal=mono;p.last_activity=mono;}
             }
         }
-        // A keyed answer takes the corresponding display hint with it, also for a
-        // restored helper. A parallel tool with a different id cannot do that.
-        if e.agent==Tool::Claude&&matches!(e.kind,E::Answered|E::ToolEnd)&&e.request_id.is_some()
-            &&self.instances[&e.instance].view.request_id==e.request_id {
-            if let Some(parent)=e.session_id.as_ref().and_then(|id|self.instances.get_mut(id)) {
-                parent.claude_dialog=None;
-            }
-        }
         let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
         if e.agent==Tool::Claude&&e.source==EventSource::Hook
             &&e.detail.as_ref().and_then(|d|d.notification)==Some(Notification::PermissionPrompt) {
@@ -686,6 +678,11 @@ impl Collector {
             }
         }
         if answering&&matched_request {
+            // A helper's result cannot answer the main session's dialog.
+            if e.agent==Tool::Claude&&e.request_id.is_some()&&e.request_id==i.view.request_id
+                &&i.claude_dialog.is_some_and(|(reason,_)|Some(reason)==i.view.reason) {
+                i.claude_dialog=None;
+            }
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
             if let Some(r)=i.view.request_id.as_ref().or(e.request_id.as_ref()) {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}

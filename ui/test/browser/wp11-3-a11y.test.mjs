@@ -226,6 +226,7 @@ test('keyboard: settings reaches every control in DOM order and shows focus', as
   const p = await h.page({ snapshot: await busy(), settings, connect: connected(), surface: 'settings' }, { viewport: { width: 560, height: 640 } });
   await p.goto(h.base + 'settings.html');
   await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+  await p.waitForSelector('#disconnect-all:not([disabled])');
   await expectTabOrder(p, 'settings', REQUIRED_SETTINGS_CONTROLS);
   assert.deepEqual(p.errors, []);
   await p.ctx.close();

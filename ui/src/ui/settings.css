@@ -133,6 +133,25 @@ select { -webkit-appearance: none; appearance: none; min-width: 124px; padding: 
 select:disabled, .text:disabled, .time:disabled { opacity: .5; }
 [aria-invalid="true"] { border-color: var(--error); }
 
+@media (max-width: 420px) {
+  .side { width: 136px; padding-left: 4px; padding-right: 4px; }
+  .nav-btn { gap: 7px; padding-left: 4px; padding-right: 4px; }
+  .pane { padding: 16px 6px 24px; }
+  .row { padding-left: 6px; padding-right: 6px; }
+  .row-text { flex: 1 1 100%; }
+  .row-control { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+  fieldset > * { min-width: 0; }
+  .opt-text { overflow-wrap: anywhere; }
+  .row:has(> .row-control > .switch:only-child) > .row-text { flex: 1 1 0; }
+  .row:has(> .row-control > .switch:only-child) > .row-control { flex: none; }
+  .select-wrap, select, .text, .time { max-width: 100%; }
+  .select-wrap, select, .text { width: 100%; }
+  select { min-width: 0; padding-right: 22px; padding-left: 6px; }
+  .row-control .range { flex: 0 0 100%; }
+  .row-control .value { flex: 0 0 100%; }
+  .btn { max-width: 100%; white-space: normal; }
+}
+
 /* Dialogs */
 dialog.dialog {
   width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 40px); padding: 0; border: 1px solid var(--hairline-strong); border-radius: 14px;

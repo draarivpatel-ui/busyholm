@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14
+
+- The Details window wraps long project names and status lines instead of cutting them off.
+- A narrow Settings window stacks menus, sliders, fields and buttons under their text, so they no longer run off the side.
+- First run fits a narrow window, including the buttons at the bottom and the three strip sizes. Very long file paths wrap instead of running off their cards.
+
 ## 0.1.13
 
 - OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs (not yet for OpenCode Desktop on a Mac or Linux). They stay while another running OpenCode also speaks for the session, and a question from a helper that another server still runs stays.

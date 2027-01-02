@@ -144,3 +144,22 @@ test('Delete everything says to close and start again after a changed file refus
   assert.ok(dialog.includes('This preview is out of date, so nothing was changed. Close this and choose Delete everything again.'), dialog);
   assert.ok(!dialog.includes('Please preview again. Close this'), dialog);
 });
+
+
+test('Delete everything does not repeat a refusal already shown in the question', async () => {
+  const lead = 'The Claude settings differ from the copy Busyholm wrapped.';
+  const long = 'The entry in the shell integration file differs from the copy Busyholm added, so Busyholm will not remove it.';
+  const { ids } = await openSettings('delete-note-once', async (cmd) => {
+    if (cmd === 'bh_connect_status') return { parts: [] };
+    if (cmd === 'bh_disconnect_preview') return { token: 1, noop: false, notes: [lead, long], files: [{ path: 'settings.json' }] };
+    if (cmd === 'bh_delete_everything') throw 'install manifest: ' + [lead, long].join('; ');
+    return null;
+  });
+  await ids.get('delete-everything').click();
+  await ids.get('confirm-ok').click();
+  await setImmediate();
+  const dialog = document.body.options.at(-1).text;
+  assert.equal(dialog.split(long).length - 1, 1, dialog);
+  assert.ok(dialog.includes('Nothing was disconnected or deleted. Close this and choose Delete everything again.'), dialog);
+  assert.ok(!dialog.includes('install manifest:'), dialog);
+});

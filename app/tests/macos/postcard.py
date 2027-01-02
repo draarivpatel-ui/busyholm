@@ -49,7 +49,7 @@ class PostcardApp:
         self.tag = "postcard-e2e"
         self.log = OUT / f"{self.tag}.log"
         self.data = OUT / f"data-{self.tag}"
-        args = [A.BIN, "--data-dir", str(self.data), "--test-log", str(self.log), "--mock-collector", "--mock-static",
+        args = [A.BIN, "--data-dir", str(self.data), "--test-log", str(self.log), "--mock-collector",
                 "--exit-after", "55", "--open", "postcard"]
         env = dict(os.environ)
         env["BUSYHOLM_POSTCARD_TEST"] = "1"

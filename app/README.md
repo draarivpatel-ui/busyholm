@@ -28,18 +28,19 @@ Pages are plain HTML loaded from `dist/`. `withGlobalTauri` is on, so a page nee
 |---|---|---|---|
 | `strip` | `strip.html` | WP-10 (`world/`) | Transparent background. Non-activating: it never receives keyboard focus. |
 | `ambient` | `ambient.html` | WP-10 / WP-12 | Fullscreen on the strip's display, created on demand and destroyed on exit. Manual by default (SPEC Revision 1 item 5). |
+| `postcard` | `postcard.html` | WP-10 | macOS only. Preview, save and copy a print-size papercut postcard of the current island. |
 | `popover` | `popover.html` | WP-11 (`ui/`) | Attached to the tray icon; closes when it loses focus. |
 | `settings` | `settings.html` | WP-11 | Ordinary window. |
 | `details` | `details.html` | WP-11 | Ordinary focusable window for keyboard users (SPEC Revision 1 item 8), also the fallback surface where the strip is unsupported (Linux Wayland without a tested compositor). |
 
-`scripts/assemble-frontend.mjs` copies `world/dist/{strip,ambient}.html` and `ui/dist/{popover,settings,details}.html` (with their assets) over the placeholders when those folders exist. The placeholders stay available under `dist/placeholder/` for the acceptance tests.
+`scripts/assemble-frontend.mjs` copies `world/dist/{strip,ambient,postcard}.html` and `ui/dist/{popover,settings,details}.html` (with their assets) over the placeholders when those folders exist. The placeholders stay available under `dist/placeholder/` for the acceptance tests.
 
 ### Boot data
 
 Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 
 ```
-{ surface: "strip" | "ambient" | "popover" | "settings" | "details",
+{ surface: "strip" | "ambient" | "postcard" | "popover" | "settings" | "details",
   os: "macos" | "windows" | "linux",
   settings: Settings v2,
   strip: { supported: bool, layer: "on_top" | "behind_windows" | "reserve_space", w, h, scale } | null,
@@ -77,8 +78,10 @@ Before any page script runs, the core sets `window.__BUSYHOLM_BOOT__`:
 | `bh_get_settings` | none | Settings v2 | |
 | `bh_set_settings` | `{ settings: Settings v2, base?: Settings v2 }` | Settings v2 or an error string | Send the copy edited as `base` so unrelated tray and window changes survive. Without it the whole object is replaced. The core validates, writes atomically and broadcasts `bh:settings`. |
 | `bh_history` | none | the payload of `bh:history` | |
-| `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" }` | nothing | |
-| `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient). |
+| `bh_open` | `{ surface: "details" \| "settings" \| "popover" \| "ambient" \| "postcard" }` | nothing | `postcard` is honoured on macOS only. |
+| `bh_close` | none | nothing | Closes the calling window (popover, settings, details, ambient, postcard). |
+| `bh_save_postcard` | `{ png: base64 }` | path or `null` | Postcard window only. macOS save panel; the PNG is rebuilt with image chunks only. |
+| `bh_copy_postcard` | `{ png: base64 }` | nothing | Postcard window only. Copies the same privacy-boundary PNG as `public.png`. |
 | `bh_agent_apps` | none | `{ [agent id]: app name }` | The agents that can be reached and the name of the app they run in. Empty on Windows and Linux. |
 | `bh_go_to_agent` | `{ agent }` | bool | Brings that app forward. `false` when it is not known or has quit; asked from the strip, the details window then opens instead. |
 | `bh_page_event` | `{ name }` | nothing | Diagnostics for the acceptance tests: one of `resident_click`, `card_open`, `card_close`, `ambient_input`. The core writes it to the test log (when one is set) and ignores other names. |

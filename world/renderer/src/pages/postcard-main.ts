@@ -210,17 +210,50 @@ function probe(now: number) {
   return dl;
 }
 
-function renderPanelAt(spec: PanelSpec, unit: number, now: number): PanelBitmap {
-  const width = Math.max(1, Math.round(spec.w * unit));
-  const height = Math.max(1, Math.round(spec.h * unit));
-  const c = document.createElement('canvas');
-  const r = createRenderer(rendererOptions(width, height, spec.cameraX, now, c));
-  applyState(r);
-  // Give back the planes, atlas and sprite cache before the next panel. The pixels on the page
-  // canvas remain; the large offscreen machinery does not.
-  r.setVisible(false);
-  r.destroy();
-  return { canvas: c, width, height };
+interface PanelSession {
+  key: string;
+  canvasEl: HTMLCanvasElement;
+  renderer: Renderer;
+  width: number;
+  height: number;
+}
+
+/** Collage panels share a size, and the renderer's static paper planes do not depend on the camera.
+ * Reusing those planes is what keeps a print-size collage from doing the same village build five times. */
+function panelSessions() {
+  const sessions = new Map<string, PanelSession>();
+  const render = (spec: PanelSpec, unit: number, now: number): PanelBitmap => {
+    const width = Math.max(1, Math.round(spec.w * unit));
+    const height = Math.max(1, Math.round(spec.h * unit));
+    const key = `${width}x${height}`;
+    let s = sessions.get(key);
+    if (!s) {
+      const canvasEl = document.createElement('canvas');
+      canvasEl.width = width;
+      canvasEl.height = height;
+      const renderer = createRenderer(rendererOptions(width, height, spec.cameraX, now, canvasEl));
+      applyState(renderer);
+      s = { key, canvasEl, renderer, width, height };
+      sessions.set(key, s);
+    } else {
+      s.renderer.setCameraX?.(spec.cameraX);
+    }
+    const out = document.createElement('canvas');
+    out.width = width;
+    out.height = height;
+    const g = out.getContext('2d');
+    if (!g) throw new Error('could not copy a postcard panel');
+    g.drawImage(s.canvasEl, 0, 0);
+    return { canvas: out, width, height };
+  };
+  const destroy = () => {
+    for (const s of sessions.values()) {
+      s.renderer.setVisible(false);
+      s.renderer.destroy();
+    }
+    sessions.clear();
+  };
+  return { render, destroy };
 }
 
 function selectedShape(): PostcardShape {
@@ -254,15 +287,20 @@ async function renderNow(): Promise<void> {
     const widthUnits = panelWorldWidth(shape);
     const starts = chooseCameraStarts(dl, widthUnits, 4);
     const stampX = stampCamera(dl, stampWorldWidth(shape));
-    await composePostcard(card, {
-      shape,
-      message: clampMessage(messageEl.value),
-      date: new Date(now),
-      seed: world?.seed ?? DEMO_SEED,
-      cameraStarts: starts,
-      stampCameraX: stampX,
-      renderPanel: (p, unit) => renderPanelAt(p, unit, now),
-    });
+    const panels = panelSessions();
+    try {
+      await composePostcard(card, {
+        shape,
+        message: clampMessage(messageEl.value),
+        date: new Date(now),
+        seed: world?.seed ?? DEMO_SEED,
+        cameraStarts: starts,
+        stampCameraX: stampX,
+        renderPanel: (p, unit) => panels.render(p, unit, now),
+      });
+    } finally {
+      panels.destroy();
+    }
     const season = String(dl.sky.season);
     const weather = String(dl.sky.weather).replace('_', ' ');
     card.setAttribute('aria-label', `Postcard preview of your island in ${season}, ${weather}.`);

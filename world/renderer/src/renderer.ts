@@ -286,6 +286,11 @@ export function createRenderer(opts: RendererOptions): Renderer {
     captureFrame(): DisplayList {
       return model.step(nowS(), true);
     },
+    setCameraX(x: number) {
+      model.setCameraX(x);
+      // Manual postcard renderers draw the same instant again with only the chosen window changed.
+      if (manual) tick(clock.now(), gov.mode());
+    },
     stats(): FrameStats {
       const s = gov.stats();
       return { ticks: s.ticks, drawn: s.drawn, lastDrawAt, mode: gov.mode() };

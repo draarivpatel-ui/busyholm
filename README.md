@@ -11,6 +11,8 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 
 ![Ambient view](docs/screenshots/ambient.png)
 
+![A postcard made from the invented demo island](docs/screenshots/postcard.png)
+
 ## Features
 
 - **A strip along the bottom of the screen.** It floats above other windows without stealing focus, is click-through (on macOS except for the bell and the residents that wait at it), hides itself while another app is fullscreen, and can hide itself until an agent needs you, fails or hits a limit.
@@ -20,6 +22,7 @@ A cozy papercut river island that lives along the bottom of your screen and grow
 - **A start from your past activity, if you want it.** Off until you switch it on, in onboarding or in Settings under Privacy. Busyholm then reads the Claude Code and Codex logs of the 30 days before your island started, once and in the background, and keeps only counts per day: finished turns, sessions and working time. When Claude Code and Codex worked at the same time, the hours of both are added together. The counts stand on a Founders' Stone and bring at most 50 planks, 24 stone and 6 seeds.
 - **Usage limits as weather.** The five-hour and weekly limit usage that the agents report shows up as sky and clouds. When recent uninterrupted use clearly reaches a limit before its reset, the usage row gives an approximate time. A switch in Settings under Agents, off by default, puts the current numbers after your own Claude Code status line text; your own command's text stays as it is. Codex has no status line for Busyholm to wrap.
 - **Ambient mode.** A fullscreen diorama view you open from the tray or with a shortcut.
+- **Save a postcard.** On macOS, make a papercut 1920 × 1080 or 1080 × 1350 PNG of your island as it is now, preview it first, then save or copy it without project names, folders, accounts, exact times or PNG metadata.
 - **Papercut art, drawn in code.** There are no third-party art assets. The one bundled font, Fraunces, is under the SIL Open Font License.
 - **Private by construction.** Busyholm reads the agents' activity to count events and states, not to keep or send their content. Its local restart and connection undo records are described in "Privacy" below. There are no outbound network connections and no telemetry; the only listener is on loopback. The repository includes canary tests and an offline verification harness that enforce this.
 

@@ -220,6 +220,8 @@ export interface Renderer {
   advance(ms: number): void;
   /** The current display list without drawing it again (postcards and state captures). */
   captureFrame(): DisplayList;
+  /** move a held ambient camera (postcard panels reuse one renderer; normal ambient cameras do not use this) */
+  setCameraX?(x: number): void;
   stats(): FrameStats;
   /** per-frame debug log (newest last); empty unless options.debug */
   debugLog(): DebugFrame[];

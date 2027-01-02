@@ -32,6 +32,19 @@ test('the fixed postcard camera is exact and does not follow alerts', () => {
   assert.equal(dl.cameraMoving, false);
 });
 
+test('a held camera can move exactly for a reused panel renderer', () => {
+  const r = createRenderer({
+    surface: 'ambient', width: 640, height: 480, dpr: 1, scheduler: 'manual', date: () => new Date(T0),
+    ambient: { worldScale: 3, panSpeed: 0, resScale: 1, startX: 123, holdCamera: true },
+  });
+  r.setWorld(hamlet());
+  r.setSnapshot(snapshot([agent(1)]));
+  r.advance(720);
+  r.setCameraX?.(400);
+  assert.equal(Math.round(r.captureFrame().camX), 400);
+  r.destroy();
+});
+
 test('camera collage covers every structure of a grown island whole in at least one panel', () => {
   const dl = capture();
   const visible = panelWorldWidth('wide');

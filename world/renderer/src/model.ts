@@ -234,6 +234,14 @@ export class WorldModel {
     this.reduced = on;
   }
 
+  /** Move a held ambient camera. The next step clamps it exactly as a freshly made held camera would. */
+  setCameraX(x: number): void {
+    if (!this.opts.ambientView) return;
+    this.opts.ambientView.startX = x;
+    this.cam.x = x;
+    this.cam.vx = 0;
+  }
+
   /** Settings that can change while the page runs. The sky follows through targetSky(); residents change species now. */
   setSettings(s: LiveSettings): void {
     if (s.hemisphere) this.opts.hemisphere = s.hemisphere;

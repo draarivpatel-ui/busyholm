@@ -265,7 +265,7 @@ jobs:
       - name: Install system CJK fonts for the Japanese fallback check
         run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji
       - name: Render the fixed postcard states in Chrome
-        run: node tools/build.mjs && node tools/postcard-shots.mjs "$RUNNER_TEMP/postcard-cards"
+        run: node tools/build.mjs && node tools/postcard-shots.mjs "$RUNNER_TEMP/postcard-cards" && node tools/postcard-browser-test.mjs
         working-directory: world/renderer
         env:
           PLAYWRIGHT_PATH: ${{ github.workspace }}/ui/test/browser/tools/node_modules/playwright-core

@@ -112,7 +112,7 @@ export function startPage(surface: 'strip' | 'ambient'): { r: Renderer; now: () 
         w: innerWidth, h: innerHeight,
         ...appliedCounts,
       } });
-    }, 2000);
+    }, 1000); // acceptance-only timer: startup frames are flushed before scripted windows open
   }
 
   if (tauri && surface === 'strip') {

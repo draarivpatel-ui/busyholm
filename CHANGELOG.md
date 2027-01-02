@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On a Mac, Save a postcard makes a papercut PNG of your island as it is now. The preview offers 1920 × 1080 and 1080 × 1350, keeps the last size, and can copy the picture. The card and its file metadata leave out project names, folders, accounts, exact times, limits and counts.
+
 ## 0.2.0
 
 - Settings has a new switch, Only when needed, under Strip. It is off at first. Turned on, it hides the strip until an agent needs you, fails or hits a limit. A finished turn does not bring it back.

@@ -31,6 +31,7 @@ const P = {
   moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z"/>',
   strip: '<rect x="3" y="15" width="18" height="5" rx="1.5"/><path d="M6 15c1.5-2 3-2 4.5 0 1.5-2.5 4-2.5 6 0"/>',
   island: '<path d="M2 17c3-1 5-1 7 0s4 1 6 0 4-1 7 0"/><path d="M5 14c1.5-4 4-6 7-6s5.5 2 7 6"/><path d="M12 8V4l3 1.5L12 7"/>',
+  postcard: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M6 15c2.2-2 4.2-2 6 0s3.8 2 6 0"/><circle cx="9" cy="9" r="1.4"/><path d="M16 7h3v4h-3z"/>',
   plank: '<rect x="3" y="9" width="18" height="6" rx="1"/><path d="M7 9v6m10-6v6"/>',
   shield: '<path d="M12 3 5 6v5c0 5 3 8.5 7 10 4-1.5 7-5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/>',
   plug: '<path d="M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-10 0V8Zm5 8v5"/>',

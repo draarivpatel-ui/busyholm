@@ -1,0 +1,398 @@
+/**
+ * Postcard preview page. It derives the same World as the strip, makes a short-lived manual
+ * renderer for each paper panel at print resolution, and sends only PNG bytes to the shell.
+ * No project, account, path or agent text is ever placed on the card.
+ */
+import { createRenderer, type Renderer, type RendererOptions } from '../browser.ts';
+import type { Choices, Ledger, Moment, Settings, Snapshot, World } from '../../../../contracts/ts/src/types.ts';
+import { grow } from '../../../grow/src/index.ts';
+import { demoTimeline, BASE_DATE, DEMO_SEED } from './demo.ts';
+import {
+  clampMessage,
+  chooseCameraStarts,
+  composePostcard,
+  panelWorldWidth,
+  stampCamera,
+  stampWorldWidth,
+  POSTCARDS,
+  POSTCARD_WORLD_SCALE,
+  type PanelBitmap,
+  type PanelSpec,
+  type PostcardShape,
+} from '../postcard.ts';
+
+interface WorldInputs {
+  seed: number;
+  ledger: Ledger;
+  choices: Choices;
+}
+interface Boot {
+  surface: string;
+  os: string;
+  settings: Settings;
+  world_inputs?: WorldInputs | null;
+}
+interface TauriGlobal {
+  core: { invoke(cmd: string, args?: unknown): Promise<unknown> };
+  event: { listen(name: string, fn: (e: { payload: unknown }) => void): Promise<() => void> };
+}
+declare global {
+  interface Window {
+    __BUSYHOLM_BOOT__?: Boot;
+    __TAURI__?: TauriGlobal;
+    __bhPostcard?: {
+      ready: Promise<void>;
+      render(shape?: PostcardShape): Promise<void>;
+      pngBase64(): Promise<string>;
+      canvasRect(): { x: number; y: number; w: number; h: number };
+      info(): unknown;
+    };
+  }
+}
+
+const boot = window.__BUSYHOLM_BOOT__;
+const tauri = window.__TAURI__;
+const q = new URLSearchParams(location.search);
+const card = document.getElementById('card') as HTMLCanvasElement;
+const statusEl = document.getElementById('status') as HTMLElement;
+const messageEl = document.getElementById('message') as HTMLInputElement;
+const saveEl = document.getElementById('save') as HTMLButtonElement;
+const copyEl = document.getElementById('copy') as HTMLButtonElement;
+const closeEl = document.getElementById('close') as HTMLButtonElement;
+const shapeEls = [...document.querySelectorAll<HTMLInputElement>('input[name="shape"]')];
+
+const invoke = (cmd: string, args?: unknown) => (tauri ? tauri.core.invoke(cmd, args) : Promise.reject(new Error('no core connected')));
+
+function worldFrom(inp: unknown): World | null {
+  const w = inp as WorldInputs | null;
+  if (!w || typeof w.seed !== 'number' || !w.ledger || !w.choices) return null;
+  try {
+    return grow(w.seed, w.ledger, w.choices);
+  } catch (e) {
+    console.warn('busyholm postcard: grow() rejected the world inputs', e);
+    return null;
+  }
+}
+
+function emptySnapshot(t: number, demo: boolean): Snapshot {
+  return {
+    schema_version: 2,
+    t,
+    demo,
+    agents: [],
+    tools: [],
+    limits: [],
+    attention: { needs_you: 0, oldest_since: null },
+  };
+}
+
+function youngWorld(): World | null {
+  try {
+    return grow(DEMO_SEED, {
+      schema_version: 1,
+      privacy: { containsText: false },
+      seed: DEMO_SEED,
+      founded_day: '2026-10-01',
+      hooks_first_connected_day: null,
+      days: {},
+      backfill: null,
+    }, { schema_version: 1, privacy: { containsText: false }, log: [] });
+  } catch {
+    return null;
+  }
+}
+
+function firstDemoSnapshot(tl: ReturnType<typeof demoTimeline>): Snapshot {
+  const s = [...tl.steps].reverse().find((x) => x.kind === 'snapshot');
+  if (!s || s.kind !== 'snapshot') throw new Error('demo has no snapshot');
+  return s.snapshot;
+}
+
+function tunedSnapshot(s: Snapshot, now: number): Snapshot {
+  const out = JSON.parse(JSON.stringify(s)) as Snapshot;
+  out.t = now;
+  const weekly = q.has('weekly') ? Number(q.get('weekly')) : null;
+  const five = q.has('five') ? Number(q.get('five')) : null;
+  out.limits = out.limits.map((l) => ({
+    ...l,
+    used_pct: l.window === 'weekly' && weekly !== null ? weekly : l.window === '5h' && five !== null ? five : l.used_pct,
+    observed_at: now - 1000,
+    resets_at: now + 2 * 3600000,
+    stale: false,
+  }));
+  return out;
+}
+
+function fixedTime(): number {
+  if (tauri && !q.has('date') && !q.has('hour') && !q.has('month')) return Date.now();
+  let base = q.has('date') ? Number(q.get('date')) : BASE_DATE + 12_000;
+  if (!Number.isFinite(base)) base = BASE_DATE + 12_000;
+  const d = new Date(base);
+  if (q.has('month')) d.setMonth(Math.max(0, Math.min(11, Number(q.get('month')))));
+  if (q.has('hour')) {
+    d.setHours(Number(q.get('hour')));
+    d.setMinutes(20);
+    d.setSeconds(0);
+    d.setMilliseconds(0);
+  }
+  return d.getTime();
+}
+
+let settings: Settings | undefined = boot?.settings;
+let world: World | null = worldFrom(boot?.world_inputs);
+let snapshot: Snapshot | null = null;
+if (!tauri) {
+  const scenario = q.get('scenario') ?? 'demo';
+  const tl = demoTimeline({ five: q.has('five') ? Number(q.get('five')) : undefined, weekly: q.has('weekly') ? Number(q.get('weekly')) : undefined });
+  world = scenario === 'young' ? youngWorld() : scenario === 'before' ? tl.worlds.before : tl.worlds.after;
+  snapshot = scenario === 'young' ? emptySnapshot(BASE_DATE, true) : firstDemoSnapshot(tl);
+}
+
+function reducedMotion(): boolean {
+  const mode = settings?.other?.reduced_motion ?? 'follow_os';
+  return mode === 'always' || (typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function rendererOptions(width: number, height: number, startX: number, now: number, canvasEl: HTMLCanvasElement | null): RendererOptions {
+  return {
+    surface: 'ambient',
+    width,
+    height,
+    dpr: 1,
+    maxDpr: 1,
+    canvas: canvasEl,
+    scheduler: 'manual',
+    date: () => new Date(now),
+    seed: world?.seed ?? DEMO_SEED,
+    reducedMotion: reducedMotion(),
+    hemisphere: settings?.sky?.hemisphere ?? (q.get('hemisphere') === 'south' ? 'south' : 'north'),
+    skyMode: q.get('sky') === 'clock' ? 'clock_only' : settings?.sky?.mode ?? 'usage_and_clock',
+    species: settings?.agents?.species ?? {},
+    ambient: {
+      worldScale: POSTCARD_WORLD_SCALE,
+      groundFrac: 0.7,
+      panSpeed: 0,
+      resScale: 1,
+      startX,
+      holdCamera: true,
+    },
+  };
+}
+
+function applyState(r: Renderer): void {
+  if (world) r.setWorld(world);
+  if (snapshot) r.setSnapshot(snapshot);
+  // One short settle: residents are at their planned places and rotating parts have a natural angle.
+  r.advance(720);
+}
+
+function probe(now: number) {
+  const r = createRenderer(rendererOptions(640, 480, 0, now, null));
+  applyState(r);
+  const dl = r.captureFrame();
+  r.destroy();
+  return dl;
+}
+
+function renderPanelAt(spec: PanelSpec, unit: number, now: number): PanelBitmap {
+  const width = Math.max(1, Math.round(spec.w * unit));
+  const height = Math.max(1, Math.round(spec.h * unit));
+  const c = document.createElement('canvas');
+  const r = createRenderer(rendererOptions(width, height, spec.cameraX, now, c));
+  applyState(r);
+  // Give back the planes, atlas and sprite cache before the next panel. The pixels on the page
+  // canvas remain; the large offscreen machinery does not.
+  r.setVisible(false);
+  r.destroy();
+  return { canvas: c, width, height };
+}
+
+function selectedShape(): PostcardShape {
+  return shapeEls.find((x) => x.checked)?.value === 'portrait' ? 'portrait' : 'wide';
+}
+
+function setStatus(s: string): void {
+  statusEl.textContent = s;
+}
+
+let rendering = false;
+let queued = false;
+let lastInfo: unknown = null;
+
+async function renderNow(): Promise<void> {
+  if (rendering) {
+    queued = true;
+    return;
+  }
+  rendering = true;
+  setStatus('Making the postcard…');
+  saveEl.disabled = true;
+  copyEl.disabled = true;
+  // Let the status paint before the synchronous print-resolution canvas work begins.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  try {
+    const shape = selectedShape();
+    const now = fixedTime();
+    if (snapshot) snapshot = tunedSnapshot(snapshot, now);
+    const dl = probe(now);
+    const widthUnits = panelWorldWidth(shape);
+    const starts = chooseCameraStarts(dl, widthUnits, 4);
+    const stampX = stampCamera(dl, stampWorldWidth(shape));
+    await composePostcard(card, {
+      shape,
+      message: clampMessage(messageEl.value),
+      date: new Date(now),
+      seed: world?.seed ?? DEMO_SEED,
+      cameraStarts: starts,
+      stampCameraX: stampX,
+      renderPanel: (p, unit) => renderPanelAt(p, unit, now),
+    });
+    const season = String(dl.sky.season);
+    const weather = String(dl.sky.weather).replace('_', ' ');
+    card.setAttribute('aria-label', `Postcard preview of your island in ${season}, ${weather}.`);
+    lastInfo = { shape, width: card.width, height: card.height, starts, stampX, season, weather, memory: 'renderers destroyed' };
+    setStatus('Ready.');
+  } catch (e) {
+    console.error('busyholm postcard render failed', e);
+    setStatus('The postcard could not be made. Close this window and try again.');
+  } finally {
+    saveEl.disabled = false;
+    copyEl.disabled = false;
+    rendering = false;
+    if (queued) {
+      queued = false;
+      void renderNow();
+    }
+  }
+}
+
+function scheduleRender(): void {
+  window.setTimeout(() => void renderNow(), 120);
+}
+
+async function pngBase64(): Promise<string> {
+  const blob = await new Promise<Blob | null>((resolve) => card.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('the canvas did not make a PNG');
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
+}
+
+async function save(): Promise<void> {
+  saveEl.disabled = true;
+  try {
+    const path = (await invoke('bh_save_postcard', { png: await pngBase64() })) as string | null;
+    setStatus(path ? 'Saved.' : 'Save cancelled.');
+  } catch (e) {
+    setStatus(e instanceof Error ? e.message : String(e));
+  } finally {
+    saveEl.disabled = false;
+  }
+}
+
+async function copy(): Promise<void> {
+  copyEl.disabled = true;
+  try {
+    await invoke('bh_copy_postcard', { png: await pngBase64() });
+    setStatus('Copied.');
+  } catch (e) {
+    setStatus(e instanceof Error ? e.message : String(e));
+  } finally {
+    copyEl.disabled = false;
+  }
+}
+
+function close(): void {
+  if (tauri) void invoke('bh_close').catch(() => undefined);
+  else window.close();
+}
+
+async function loadCoreState(): Promise<void> {
+  if (!tauri) return;
+  const on = (name: string, fn: (p: unknown) => void) => tauri.event.listen(name, (e) => fn(e.payload)).catch(() => () => undefined);
+  try {
+    const s = (await invoke('bh_get_snapshot').catch(() => null)) as Snapshot | null;
+    if (s) snapshot = s;
+  } catch { /* no snapshot yet */ }
+  try {
+    const inp = await invoke('bh_get_world_inputs').catch(() => null);
+    const w = worldFrom(inp);
+    if (w) world = w;
+  } catch { /* keep boot world */ }
+  void on('bh:snapshot', (p) => {
+    snapshot = p as Snapshot;
+    scheduleRender();
+  });
+  void on('bh:world-inputs', (p) => {
+    const w = worldFrom(p);
+    if (w) {
+      world = w;
+      scheduleRender();
+    }
+  });
+  void on('bh:settings', (p) => {
+    settings = p as Settings;
+    scheduleRender();
+  });
+}
+
+function initialiseControls(): void {
+  const remembered = (() => {
+    try { return localStorage.getItem('busyholm.postcard.shape'); } catch { return null; }
+  })();
+  if (remembered === 'portrait' || remembered === 'wide') for (const x of shapeEls) x.checked = x.value === remembered;
+  for (const x of shapeEls) x.addEventListener('change', () => {
+    try { localStorage.setItem('busyholm.postcard.shape', selectedShape()); } catch { /* private mode */ }
+    scheduleRender();
+  });
+  messageEl.addEventListener('input', () => {
+    const clean = clampMessage(messageEl.value);
+    if (clean !== messageEl.value) messageEl.value = clean;
+    scheduleRender();
+  });
+  saveEl.addEventListener('click', () => void save());
+  copyEl.addEventListener('click', () => void copy());
+  closeEl.addEventListener('click', close);
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    }
+  });
+  if (!tauri) {
+    saveEl.disabled = true;
+    copyEl.disabled = true;
+    saveEl.title = 'Saving needs the Busyholm app';
+    copyEl.title = 'Copying needs the Busyholm app';
+  }
+}
+
+async function bootPage(): Promise<void> {
+  initialiseControls();
+  try {
+    if ('fonts' in document) {
+      await Promise.race([
+        document.fonts.load('600 24px Fraunces'),
+        new Promise((resolve) => setTimeout(resolve, 900)),
+      ]);
+    }
+  } catch { /* system serif fallback */ }
+  await loadCoreState();
+  await renderNow();
+}
+
+const ready = bootPage();
+window.__bhPostcard = {
+  ready,
+  render: async (shape) => {
+    if (shape) for (const x of shapeEls) x.checked = x.value === shape;
+    await renderNow();
+  },
+  pngBase64,
+  canvasRect() {
+    const b = card.getBoundingClientRect();
+    return { x: b.x, y: b.y, w: b.width, h: b.height };
+  },
+  info: () => lastInfo,
+};

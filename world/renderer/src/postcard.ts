@@ -1,0 +1,382 @@
+/**
+ * Save-a-postcard composition. The island panels are rendered by the live renderer into canvases
+ * elsewhere; this module owns the fixed print sizes, camera placement, papercut card chrome,
+ * postmark, privacy-safe user line and panel layout. Sizes are logical units: the print scale is 4.
+ */
+import type { DisplayList } from './model.ts';
+import { CANON_W } from './layout.ts';
+import { tok, mix, css } from '../../art/src/color.ts';
+import { Paper, roundRect, type Ctx2D } from '../../art/src/paper.ts';
+import { FONTS } from '../../art/src/tokens.ts';
+
+export type PostcardShape = 'wide' | 'portrait';
+
+export interface PostcardSpec {
+  shape: PostcardShape;
+  width: number;
+  height: number;
+  /** logical card size; unit = width_px / logical_width */
+  lw: number;
+  lh: number;
+}
+
+export const POSTCARDS: Record<PostcardShape, PostcardSpec> = {
+  wide: { shape: 'wide', width: 1920, height: 1080, lw: 480, lh: 270 },
+  portrait: { shape: 'portrait', width: 1080, height: 1350, lw: 270, lh: 337.5 },
+};
+
+export interface PanelSpec {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rot: number;
+  cameraX: number;
+  kind: 'panel' | 'stamp';
+}
+
+export interface PanelBitmap {
+  canvas: CanvasImageSource;
+  width: number;
+  height: number;
+}
+
+export interface ComposeInput {
+  shape: PostcardShape;
+  message: string;
+  date: Date;
+  seed: number;
+  cameraStarts: number[];
+  stampCameraX: number;
+  /** Render one panel at exactly round(w * unit) x round(h * unit) pixels. */
+  renderPanel: (p: PanelSpec, unit: number) => Promise<PanelBitmap> | PanelBitmap;
+}
+
+/** Ambient world scale used for postcards. At 4:3 it shows 480 canonical units across. */
+export const POSTCARD_WORLD_SCALE = 3;
+
+export function visibleUnits(w: number, h: number): number {
+  return (1080 / POSTCARD_WORLD_SCALE) * (w / h);
+}
+
+function panelBoxes(shape: PostcardShape): Omit<PanelSpec, 'cameraX' | 'kind'>[] {
+  if (shape === 'wide') {
+    const w = 160;
+    const h = 118;
+    return [
+      { x: 14, y: 14, w, h, rot: -0.35 },
+      { x: 180, y: 14, w, h, rot: 0.25 },
+      { x: 14, y: 138, w, h, rot: 0.3 },
+      { x: 180, y: 138, w, h, rot: -0.25 },
+    ];
+  }
+  const w = 120;
+  const h = 90;
+  return [
+    { x: 12, y: 58, w, h, rot: -0.35 },
+    { x: 138, y: 58, w, h, rot: 0.25 },
+    { x: 12, y: 154, w, h, rot: 0.3 },
+    { x: 138, y: 154, w, h, rot: -0.25 },
+  ];
+}
+
+/** Panel rectangles in reading order: west to east, top row first. */
+export function panelSpecs(shape: PostcardShape, starts: number[]): PanelSpec[] {
+  return panelBoxes(shape).map((p, i) => ({ ...p, cameraX: starts[i] ?? 0, kind: 'panel' as const }));
+}
+
+export function stampSpec(shape: PostcardShape, cameraX: number): PanelSpec {
+  return shape === 'wide'
+    ? { x: 387, y: 25, w: 66, h: 78, rot: 1.6, cameraX, kind: 'stamp' }
+    : { x: 194, y: 16, w: 60, h: 72, rot: 1.6, cameraX, kind: 'stamp' };
+}
+
+export function panelWorldWidth(shape: PostcardShape): number {
+  const p = panelBoxes(shape)[0];
+  return visibleUnits(p.w, p.h);
+}
+
+export function stampWorldWidth(shape: PostcardShape): number {
+  const s = stampSpec(shape, 0);
+  return visibleUnits(s.w, s.h);
+}
+
+/** A safe camera for the stamp: the newest built thing, or the bell/campfire on a young island. */
+export function stampCamera(dl: DisplayList, widthUnits: number): number {
+  const max = Math.max(0, CANON_W - widthUnits);
+  const important = dl.layout.structures.filter((s) => s.kind !== 'plot');
+  const newest = important[important.length - 1];
+  const x = newest?.x ?? dl.layout.bell.x;
+  return Math.max(0, Math.min(max, x - widthUnits / 2));
+}
+
+interface Interval {
+  a: number;
+  b: number;
+  weight: number;
+}
+
+function importantIntervals(dl: DisplayList): Interval[] {
+  const out: Interval[] = [];
+  for (const s of dl.layout.structures) {
+    const half = s.def.w / 2 + 7;
+    out.push({ a: s.x - half, b: s.x + half, weight: s.kind === 'plot' ? 2 : 5 });
+  }
+  for (const d of dl.layout.decorations) out.push({ a: d.x - 18, b: d.x + 18, weight: 2 });
+  for (const r of dl.residents) out.push({ a: r.x - 17, b: r.x + 17, weight: r.helper ? 2 : 4 });
+  return out;
+}
+
+/**
+ * Choose overlapping ambient camera windows for the collage. The search is small and deterministic:
+ * start from evenly spaced windows, then coordinate-descend in five-unit steps. The cost strongly
+ * punishes an important object missing or clipped at a paper edge, lightly punishes duplication,
+ * gaps and needless overlap. Trees may crop naturally and are not in the cost.
+ */
+export function chooseCameraStarts(dl: DisplayList, widthUnits: number, count = 4): number[] {
+  const maxStart = Math.max(0, CANON_W - widthUnits);
+  if (count <= 1 || maxStart <= 0) return Array.from({ length: count }, () => maxStart / 2);
+  const minStep = Math.max(40, widthUnits * 0.34);
+  const starts = Array.from({ length: count }, (_, i) => (maxStart * i) / (count - 1));
+  const intervals = importantIntervals(dl);
+  if (!intervals.length) return starts.map((x) => Math.round(x));
+
+  const cost = (xs: number[]): number => {
+    let c = 0;
+    for (const it of intervals) {
+      let whole = 0;
+      let cut = 0;
+      for (const x of xs) {
+        const inside = it.a >= x && it.b <= x + widthUnits;
+        const touches = it.b > x && it.a < x + widthUnits;
+        if (inside) whole++;
+        else if (touches) cut++;
+      }
+      if (!whole) c += 1000 * it.weight + (it.b - it.a) * 5;
+      c += cut * 70 * it.weight;
+      if (whole > 1) c += (whole - 1) * 7 * it.weight;
+    }
+    for (let i = 1; i < xs.length; i++) {
+      const seam = xs[i] - (xs[i - 1] + widthUnits);
+      c += seam >= 0 ? seam * 1.4 : -seam * 0.11;
+    }
+    c += Math.max(0, -xs[0]) * 2;
+    c += Math.max(0, xs[xs.length - 1] + widthUnits - CANON_W) * 2;
+    return c;
+  };
+
+  const valid = (xs: number[]): boolean => {
+    for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] < minStep) return false;
+    return xs.every((x) => x >= 0 && x <= maxStart);
+  };
+
+  let best = starts.slice();
+  let bestCost = cost(best);
+  for (let round = 0; round < 12; round++) {
+    let moved = false;
+    for (let i = 0; i < count; i++) {
+      let bestX = best[i];
+      for (let d = -90; d <= 90; d += 5) {
+        if (!d) continue;
+        const trial = best.slice();
+        trial[i] = Math.max(0, Math.min(maxStart, best[i] + d));
+        if (!valid(trial)) continue;
+        const c = cost(trial);
+        if (c < bestCost - 0.01) {
+          bestCost = c;
+          bestX = trial[i];
+        }
+      }
+      if (bestX !== best[i]) {
+        best[i] = bestX;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return best.map((x) => Math.round(x));
+}
+
+/** Grapheme-safe clipping of the optional line (emoji and combined marks count as one letter). */
+export function clampMessage(s: string, max = 40): string {
+  const clean = s.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  type Seg = { segment: string };
+  const intl = Intl as unknown as { Segmenter?: new (locales?: string, opts?: { granularity: string }) => { segment(s: string): Iterable<Seg> } };
+  if (intl.Segmenter) {
+    const parts = [...new intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean)].map((x) => x.segment);
+    return parts.slice(0, max).join('');
+  }
+  return Array.from(clean).slice(0, max).join('');
+}
+
+/** The subset Fraunces covers Basic Latin only. Use the system face for the whole line otherwise. */
+export function messageFont(message: string): string {
+  for (const ch of message) {
+    const cp = ch.codePointAt(0) ?? 0;
+    const ok = (cp >= 0x20 && cp <= 0x7e) || cp === 0x2019 || cp === 0x00b7 || cp === 0x2026;
+    if (!ok) return FONTS.ui;
+  }
+  return FONTS.display;
+}
+
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+/** Month and year only; never a day, hour, minute or exact timestamp. */
+export function postmarkText(date: Date): [string, string] {
+  return [MONTHS[date.getMonth()] ?? '', String(date.getFullYear())];
+}
+
+function inkAlpha(alpha: number): string {
+  return css(tok('ink'), alpha);
+}
+
+function paperPiece(P: Paper, x: number, y: number, w: number, h: number, r: number, seed: number): Path2D {
+  return P.piece(roundRect(x, y, w, h, r), mix(tok('cream'), tok('speciesHighlight'), 0.34), { shadow: 1.25, rim: 0.7, seed });
+}
+
+function drawPanel(g: Ctx2D, P: Paper, spec: PanelSpec, img: PanelBitmap, unit: number, seed: number): void {
+  g.save();
+  g.translate(spec.x + spec.w / 2, spec.y + spec.h / 2);
+  g.rotate((spec.rot * Math.PI) / 180);
+  g.translate(-spec.w / 2, -spec.h / 2);
+  paperPiece(P, -2.4, -2.4, spec.w + 4.8, spec.h + 4.8, 2.4, seed);
+  const clip = P.path(roundRect(0, 0, spec.w, spec.h, 1.3), { seed: seed + 1, wobble: 0.45 });
+  g.save();
+  g.clip(clip);
+  g.drawImage(img.canvas, 0, 0, spec.w, spec.h);
+  g.restore();
+  g.save();
+  g.strokeStyle = inkAlpha(0.12);
+  g.lineWidth = 0.28;
+  g.stroke(clip);
+  g.restore();
+  g.restore();
+  void unit;
+}
+
+function drawPerforation(g: Ctx2D, x: number, y: number, w: number, h: number): void {
+  g.save();
+  g.fillStyle = css(mix(tok('cream'), tok('speciesHighlight'), 0.45), 0.95);
+  const step = 4.2;
+  const r = 0.9;
+  for (let xx = x + 2; xx < x + w - 1; xx += step) {
+    for (const yy of [y + 0.7, y + h - 0.7]) {
+      g.beginPath();
+      g.arc(xx, yy, r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  for (let yy = y + 2; yy < y + h - 1; yy += step) {
+    for (const xx of [x + 0.7, x + w - 0.7]) {
+      g.beginPath();
+      g.arc(xx, yy, r, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  g.restore();
+}
+
+function drawStamp(g: Ctx2D, P: Paper, spec: PanelSpec, img: PanelBitmap, seed: number): void {
+  g.save();
+  g.translate(spec.x + spec.w / 2, spec.y + spec.h / 2);
+  g.rotate((spec.rot * Math.PI) / 180);
+  g.translate(-spec.w / 2, -spec.h / 2);
+  P.piece(roundRect(-2, -2, spec.w + 4, spec.h + 4, 1.6), 'speciesHighlight', { shadow: 1.0, rim: 0.5, seed });
+  drawPerforation(g, -2, -2, spec.w + 4, spec.h + 4);
+  const clip = P.path(roundRect(2, 2, spec.w - 4, spec.h - 10, 0.8), { seed: seed + 2, wobble: 0.25 });
+  g.save();
+  g.clip(clip);
+  g.drawImage(img.canvas, 2, 2, spec.w - 4, spec.h - 10);
+  g.restore();
+  g.fillStyle = inkAlpha(0.76);
+  g.font = `600 ${spec.h * 0.075}px ${FONTS.display}`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('Busyholm', spec.w / 2, spec.h - 4.7);
+  g.restore();
+}
+
+function drawPostmark(g: Ctx2D, shape: PostcardShape, date: Date): void {
+  const [month, year] = postmarkText(date);
+  const cx = shape === 'wide' ? 374 : 181;
+  const cy = shape === 'wide' ? 47 : 38;
+  const r = shape === 'wide' ? 18 : 17;
+  g.save();
+  g.strokeStyle = inkAlpha(0.48);
+  g.fillStyle = inkAlpha(0.58);
+  g.lineWidth = 0.75;
+  g.beginPath();
+  g.arc(cx, cy, r, 0, Math.PI * 2);
+  g.stroke();
+  g.lineWidth = 0.45;
+  g.beginPath();
+  g.arc(cx, cy, r - 3.2, 0, Math.PI * 2);
+  g.stroke();
+  // three cancellation waves run left from the circle, a postmark rather than an underline
+  g.lineWidth = 0.65;
+  for (let row = -1; row <= 1; row++) {
+    g.beginPath();
+    const yy = cy + row * 5.2;
+    for (let i = 0; i <= 28; i++) {
+      const x = cx - r - 31 + i * 1.25;
+      const y = yy + Math.sin(i * 0.75) * 1.0;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.stroke();
+  }
+  g.font = `600 ${shape === 'wide' ? 5.3 : 5}px ${FONTS.display}`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(month, cx, cy - 2.3);
+  g.fillText(year, cx, cy + 3.4);
+  g.restore();
+}
+
+function drawMessage(g: Ctx2D, shape: PostcardShape, raw: string): void {
+  const message = clampMessage(raw);
+  if (!message) return;
+  const box = shape === 'wide' ? { x: 356, y: 167, w: 102, h: 70 } : { x: 20, y: 277, w: 230, h: 38 };
+  const family = messageFont(message);
+  let size = shape === 'wide' ? 6.4 : 7.4;
+  g.save();
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (;;) {
+    g.font = `600 ${size}px ${family}`;
+    if (g.measureText(message).width <= box.w || size <= 4.1) break;
+    size -= 0.25;
+  }
+  g.fillStyle = inkAlpha(0.78);
+  g.fillText(message, box.x + box.w / 2, box.y + box.h / 2);
+  g.restore();
+}
+
+/** Compose the final PNG pixels. Every bitmap comes from a fresh renderer panel, never a screenshot. */
+export async function composePostcard(out: HTMLCanvasElement, input: ComposeInput): Promise<void> {
+  const spec = POSTCARDS[input.shape];
+  out.width = spec.width;
+  out.height = spec.height;
+  const unit = spec.width / spec.lw;
+  const g = out.getContext('2d') as Ctx2D;
+  g.setTransform(unit, 0, 0, unit, 0, 0);
+  g.imageSmoothingEnabled = true;
+  g.imageSmoothingQuality = 'high';
+  // the card itself: cream stock with a slightly lighter inset sheet, so the border is paper too
+  g.fillStyle = css(mix(tok('cream'), tok('woodLight'), 0.08));
+  g.fillRect(0, 0, spec.lw, spec.lh);
+  const P = new Paper(g, unit, input.seed || 1123);
+  P.piece(roundRect(4.2, 4.2, spec.lw - 8.4, spec.lh - 8.4, 2.6), mix(tok('cream'), tok('speciesHighlight'), 0.2), { shadow: 0.55, rim: 0.35, seed: input.seed + 5 });
+
+  const panels = panelSpecs(input.shape, input.cameraStarts);
+  for (let i = 0; i < panels.length; i++) {
+    const img = await input.renderPanel(panels[i], unit);
+    drawPanel(g, P, panels[i], img, unit, input.seed + 31 + i * 17);
+  }
+  const st = stampSpec(input.shape, input.stampCameraX);
+  const stampImg = await input.renderPanel(st, unit);
+  drawStamp(g, P, st, stampImg, input.seed + 101);
+  drawPostmark(g, input.shape, input.date);
+  drawMessage(g, input.shape, input.message);
+  P.grain(0, 0, spec.lw, spec.lh, 0.18);
+}

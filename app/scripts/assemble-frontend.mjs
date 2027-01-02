@@ -14,9 +14,9 @@ import { execFileSync } from "node:child_process";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The five window pages (README "Page contract"). */
-export const REQUIRED_PAGES = ["strip.html", "ambient.html", "popover.html", "settings.html", "details.html"];
-const WORLD_PAGES = ["strip.html", "ambient.html"];
+/** The six window pages (README "Page contract"). */
+export const REQUIRED_PAGES = ["strip.html", "ambient.html", "postcard.html", "popover.html", "settings.html", "details.html"];
+const WORLD_PAGES = ["strip.html", "ambient.html", "postcard.html"];
 const UI_PAGES = ["popover.html", "settings.html", "details.html"];
 const NOT_SHIPPED = /^(bench|capture)\./;
 

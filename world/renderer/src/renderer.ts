@@ -65,7 +65,7 @@ export function createRenderer(opts: RendererOptions): Renderer {
     hemisphere: opts.hemisphere ?? 'north',
     skyMode: opts.skyMode ?? 'usage_and_clock',
     date,
-    ambientView: opts.surface === 'ambient' ? { visibleW: xf.W, panSpeed: xf.ambient!.panSpeed, startX: xf.ambient!.startX } : undefined,
+    ambientView: opts.surface === 'ambient' ? { visibleW: xf.W, panSpeed: xf.ambient!.panSpeed, startX: xf.ambient!.startX, holdCamera: xf.ambient!.holdCamera } : undefined,
     pxPerUnit: xf.s * xf.res,
   });
 
@@ -282,6 +282,9 @@ export function createRenderer(opts: RendererOptions): Renderer {
     },
     advance(ms: number) {
       if (vt) vt.advance(ms);
+    },
+    captureFrame(): DisplayList {
+      return model.step(nowS(), true);
     },
     stats(): FrameStats {
       const s = gov.stats();

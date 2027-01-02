@@ -11,6 +11,7 @@
  */
 import type { HitRects, Moment, Snapshot, Tool, World, RectKind, Species as ContractSpecies } from '../../../contracts/ts/src/types.ts';
 import type { Species } from '../../art/src/residents.ts';
+import type { DisplayList } from './model.ts';
 
 export type { HitRects, Moment, Snapshot, Tool, World, RectKind, Species };
 
@@ -45,6 +46,8 @@ export interface AmbientParams {
   resScale: number;
   /** camera start (canonical units, left edge); default: the bell post in view */
   startX?: number;
+  /** capture/postcard mode: keep the camera exactly at startX instead of panning or following alerts */
+  holdCamera?: boolean;
 }
 
 /** The settings the renderer applies while it runs. */
@@ -213,6 +216,8 @@ export interface Renderer {
   resize(width: number, height: number, dpr: number): void;
   /** manual scheduler: advance virtual time by ms, running every tick that falls due */
   advance(ms: number): void;
+  /** The current display list without drawing it again (postcards and state captures). */
+  captureFrame(): DisplayList;
   stats(): FrameStats;
   /** per-frame debug log (newest last); empty unless options.debug */
   debugLog(): DebugFrame[];

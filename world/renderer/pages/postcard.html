@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Save a postcard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+@font-face{font-family:Fraunces;src:url("ui/fonts/Fraunces-SemiBold-Soft.subset.woff2") format("woff2");font-weight:600;font-style:normal;font-display:swap}
+:root{color-scheme:light dark;--ink:#2B2A33;--cream:#F7EEDC;--paper:#fff8ea;--soft:#e0cdae;--accent:#3d84a8;--focus:#8fbfa6}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI Variable","Segoe UI","Noto Sans",system-ui,sans-serif;color:var(--ink);background:linear-gradient(145deg,#efe0c5,#f9f0dd 55%,#e8d4b4);overflow:auto}
+main{width:min(94vw,680px);margin:0 auto;padding:20px 0 28px}h1{font-family:Fraunces,"Iowan Old Style",Georgia,serif;font-size:clamp(1.65rem,4vw,2.25rem);line-height:1.05;margin:0 0 16px;text-align:center}
+.preview{display:grid;place-items:center;margin:0 0 16px}canvas{display:block;width:min(100%,62vh);max-height:58vh;height:auto;border-radius:8px;box-shadow:0 16px 40px rgb(43 42 51/.22),0 2px 8px rgb(43 42 51/.18);background:var(--cream)}
+.controls{display:grid;gap:14px;background:rgb(255 248 234/.72);border:1px solid rgb(43 42 51/.12);border-radius:16px;padding:14px;box-shadow:0 1px 3px rgb(43 42 51/.08)}
+fieldset{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}legend,float{float:left}legend{font-weight:700;margin-right:8px;padding:0}.choice{display:flex;gap:6px;align-items:center;min-height:32px}.choice span{white-space:normal}input[type=radio]{accent-color:var(--accent);width:1.1em;height:1.1em}
+label{font-weight:700}.line{display:grid;gap:6px}.hint{font-size:.88rem;opacity:.78}.line input{font:inherit;color:inherit;border:1px solid rgb(43 42 51/.24);border-radius:10px;padding:9px 10px;background:rgb(255 255 255/.55)}
+.actions{display:flex;flex-wrap:wrap;gap:9px}.actions button{font:inherit;font-weight:700;border:1px solid rgb(43 42 51/.18);border-radius:999px;padding:9px 14px;background:var(--paper);color:var(--ink);cursor:pointer}.actions button.primary{background:var(--ink);color:var(--cream)}.actions button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+#status{min-height:1.4em;margin:0;text-align:center}@media (prefers-reduced-motion:no-preference){canvas{transition:width 160ms ease}.actions button{transition:transform 120ms ease}.actions button:not(:disabled):active{transform:scale(.98)}}@media (prefers-color-scheme:dark){body{background:linear-gradient(145deg,#252330,#343041);color:#f4ead7}.controls{background:rgb(43 42 51/.66);border-color:rgb(247 238 220/.18)}.line input{background:rgb(255 255 255/.08);border-color:rgb(247 238 220/.28)}.actions button{background:#3b3846;color:#f4ead7;border-color:rgb(247 238 220/.2)}.actions button.primary{background:#f4ead7;color:#2b2a33}}
+</style>
+</head>
+<body>
+<main>
+  <h1>Save a postcard</h1>
+  <div class="preview"><canvas id="card" width="1920" height="1080" role="img" aria-label="Postcard preview of your island."></canvas></div>
+  <section class="controls" aria-label="Postcard choices">
+    <fieldset>
+      <legend>Size</legend>
+      <label class="choice"><input type="radio" name="shape" value="wide" checked><span>1920 × 1080</span></label>
+      <label class="choice"><input type="radio" name="shape" value="portrait"><span>1080 × 1350</span></label>
+    </fieldset>
+    <div class="line">
+      <label for="message">One short line</label>
+      <input id="message" type="text" value="" autocomplete="off" aria-describedby="message-hint">
+      <span class="hint" id="message-hint">Empty is fine. Up to 40 letters.</span>
+    </div>
+    <div class="actions">
+      <button type="button" id="save" class="primary">Save…</button>
+      <button type="button" id="copy">Copy picture</button>
+      <button type="button" id="close">Close</button>
+    </div>
+  </section>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script src="postcard.js"></script>
+</body>
+</html>

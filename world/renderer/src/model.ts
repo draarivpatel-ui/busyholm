@@ -62,7 +62,7 @@ export interface ModelOptions {
   /** wall clock for the sky, season and night routine */
   date: () => Date;
   /** ambient camera: visible width in canonical units, pan speed in units per second */
-  ambientView?: { visibleW: number; panSpeed: number; startX?: number };
+  ambientView?: { visibleW: number; panSpeed: number; startX?: number; holdCamera?: boolean };
   /** device pixels per unit (cloud drift is stepped one device pixel at a time) */
   pxPerUnit: number;
 }
@@ -1090,8 +1090,14 @@ export class WorldModel {
         return x;
       };
       if (this.cam.x < 0) this.cam.x = unclipped(Math.max(lo, Math.min(hi, this.layout.bell.x - visibleW * 0.4)), null);
+      if (this.opts.ambientView.holdCamera) {
+        this.cam.x = Math.max(lo, Math.min(hi, this.opts.ambientView.startX ?? this.cam.x));
+        this.cam.vx = 0;
+      }
       const waiting = draws.filter((d) => d.intent === 'alert');
-      if (reduced) {
+      if (this.opts.ambientView.holdCamera) {
+        // a postcard panel is a chosen window, not the roaming ambient camera
+      } else if (reduced) {
         let target = waiting.length ? waiting[0].x - visibleW / 2 : (lo + hi) / 2;
         if (waiting.length && bellRange) target = Math.max(bellRange[0], Math.min(bellRange[1], target));
         this.cam.x = Math.max(lo, Math.min(hi, target));

@@ -27,6 +27,8 @@ const log = [];
 applyAppearance(settings, core.boot().os);
 fill($("btn-settings"), icon("settings"), h("span", { text: "Settings" }));
 fill($("btn-ambient"), icon("moon"), h("span", { text: "Ambient scene" }));
+fill($("btn-postcard"), icon("postcard"), h("span", { text: "Save a postcard" }));
+if (core.boot().os !== "macos") $("btn-postcard").hidden = true;
 
 const strip = core.boot().strip;
 if (strip && strip.supported === false) {
@@ -252,6 +254,7 @@ $("agent-list").addEventListener("focusin", (e) => {
 
 $("btn-settings").addEventListener("click", () => core.open("settings"));
 $("btn-ambient").addEventListener("click", () => core.open("ambient"));
+$("btn-postcard").addEventListener("click", () => core.open("postcard"));
 $("btn-strip").addEventListener("click", async () => {
   const next = JSON.parse(JSON.stringify(settings));
   next.strip.enabled = !next.strip.enabled;

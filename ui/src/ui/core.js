@@ -8,8 +8,8 @@
 
 import { SCENARIOS, DEMO_SETTINGS, DEMO_CONNECT_STATUS, DEMO_WORLD_INPUTS, DEMO_RUNOUTS } from "./scenarios.js";
 
-const SURFACES = ["strip", "ambient", "popover", "settings", "details"];
-const OPEN_SURFACES = ["details", "settings", "popover", "ambient"];
+const SURFACES = ["strip", "ambient", "postcard", "popover", "settings", "details"];
+const OPEN_SURFACES = ["details", "settings", "popover", "ambient", "postcard"];
 
 function clone(v) {
   return v == null ? v : JSON.parse(JSON.stringify(v));

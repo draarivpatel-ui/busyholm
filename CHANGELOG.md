@@ -2,6 +2,8 @@
 
 ## 0.1.15
 
+- On a Mac, Busyholm finds OpenCode's plugin folder when a shell profile moves it with `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` and the app is opened from the Dock or at login. A plugin in the old folder is shown there, so you can disconnect it first.
+- A login shell that stops at the first failed command, as Nushell does, no longer hides a moved Claude Code or Codex folder when only one of them is moved.
 - The new file tag stays on one line beside a long path.
 
 ## 0.1.14

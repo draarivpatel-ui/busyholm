@@ -177,7 +177,9 @@ function rendererOptions(width: number, height: number, startX: number, now: num
     scheduler: 'manual',
     date: () => new Date(now),
     seed: world?.seed ?? DEMO_SEED,
-    reducedMotion: reducedMotion(),
+    // A postcard is already still; reduced motion is respected because nothing here animates.
+    // Keeping the model in its normal still-frame mode lets weather and natural poses appear.
+    reducedMotion: false,
     hemisphere: settings?.sky?.hemisphere ?? (q.get('hemisphere') === 'south' ? 'south' : 'north'),
     skyMode: q.get('sky') === 'clock' ? 'clock_only' : settings?.sky?.mode ?? 'usage_and_clock',
     species: settings?.agents?.species ?? {},

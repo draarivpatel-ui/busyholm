@@ -53,7 +53,7 @@ export interface ComposeInput {
 }
 
 /** Ambient world scale used for postcards: the ambient view's own close papercut scale. */
-export const POSTCARD_WORLD_SCALE = 4.6;
+export const POSTCARD_WORLD_SCALE = 4.2;
 
 export function visibleUnits(w: number, h: number): number {
   return (1080 / POSTCARD_WORLD_SCALE) * (w / h);
@@ -61,20 +61,19 @@ export function visibleUnits(w: number, h: number): number {
 
 function panelBoxes(shape: PostcardShape): Omit<PanelSpec, 'cameraX' | 'kind'>[] {
   if (shape === 'wide') {
-    const w = 160;
     const h = 118;
     return [
-      { x: 14, y: 14, w, h, rot: -0.35 },
-      { x: 180, y: 14, w, h, rot: 0.25 },
-      { x: 14, y: 138, w, h, rot: 0.3 },
-      { x: 180, y: 138, w, h, rot: -0.25 },
+      { x: 12, y: 14, w: 172, h, rot: -0.35 },
+      { x: 190, y: 14, w: 172, h, rot: 0.25 },
+      { x: 12, y: 138, w: 172, h, rot: 0.3 },
+      { x: 190, y: 138, w: 172, h, rot: -0.25 },
     ];
   }
   return [
-    { x: 12, y: 96, w: 120, h: 84, rot: -0.35 },
-    { x: 138, y: 96, w: 120, h: 84, rot: 0.25 },
-    { x: 12, y: 186, w: 120, h: 84, rot: 0.3 },
-    { x: 138, y: 186, w: 120, h: 84, rot: -0.25 },
+    { x: 10, y: 92, w: 124, h: 96, rot: -0.35 },
+    { x: 136, y: 92, w: 124, h: 96, rot: 0.25 },
+    { x: 10, y: 194, w: 124, h: 96, rot: 0.3 },
+    { x: 136, y: 194, w: 124, h: 96, rot: -0.25 },
   ];
 }
 
@@ -127,7 +126,7 @@ function importantIntervals(dl: DisplayList): Interval[] {
 
 /**
  * Choose overlapping ambient camera windows for the collage. The search is small and deterministic:
- * start from evenly spaced windows, then coordinate-descend in five-unit steps. The cost strongly
+ * start from several deterministic spreads, then coordinate-descend in five-unit steps. The cost strongly
  * punishes an important object missing or clipped at a paper edge, lightly punishes duplication,
  * gaps and needless overlap. Trees may crop naturally and are not in the cost.
  */
@@ -135,9 +134,9 @@ export function chooseCameraStarts(dl: DisplayList, widthUnits: number, count = 
   const maxStart = Math.max(0, CANON_W - widthUnits);
   if (count <= 1 || maxStart <= 0) return Array.from({ length: count }, () => maxStart / 2);
   const minStep = Math.max(40, widthUnits * 0.34);
-  const starts = Array.from({ length: count }, (_, i) => (maxStart * i) / (count - 1));
   const intervals = importantIntervals(dl);
-  if (!intervals.length) return starts.map((x) => Math.round(x));
+  const even = Array.from({ length: count }, (_, i) => (maxStart * i) / (count - 1));
+  if (!intervals.length) return even.map((x) => Math.round(x));
 
   const cost = (xs: number[]): number => {
     let c = 0;
@@ -168,31 +167,76 @@ export function chooseCameraStarts(dl: DisplayList, widthUnits: number, count = 
     return xs.every((x) => x >= 0 && x <= maxStart);
   };
 
-  let best = starts.slice();
-  let bestCost = cost(best);
-  for (let round = 0; round < 12; round++) {
-    let moved = false;
-    for (let i = 0; i < count; i++) {
-      let bestX = best[i];
-      for (let d = -90; d <= 90; d += 5) {
-        if (!d) continue;
-        const trial = best.slice();
-        trial[i] = Math.max(0, Math.min(maxStart, best[i] + d));
-        if (!valid(trial)) continue;
-        const c = cost(trial);
-        if (c < bestCost - 0.01) {
-          bestCost = c;
-          bestX = trial[i];
+  const normalize = (input: number[]): number[] => {
+    const xs = input.slice().sort((a, b) => a - b).map((x) => Math.max(0, Math.min(maxStart, x)));
+    for (let i = 1; i < xs.length; i++) xs[i] = Math.max(xs[i], xs[i - 1] + minStep);
+    if (xs[xs.length - 1] > maxStart) {
+      xs[xs.length - 1] = maxStart;
+      for (let i = xs.length - 2; i >= 0; i--) xs[i] = Math.min(xs[i], xs[i + 1] - minStep);
+      for (let i = 1; i < xs.length; i++) xs[i] = Math.max(xs[i], xs[i - 1] + minStep);
+    }
+    return xs;
+  };
+
+  const descend = (input: number[]): { xs: number[]; cost: number } => {
+    const best = normalize(input);
+    let bestCost = cost(best);
+    for (let round = 0; round < 16; round++) {
+      let moved = false;
+      for (let i = 0; i < count; i++) {
+        let bestX = best[i];
+        for (let d = -140; d <= 140; d += 5) {
+          if (!d) continue;
+          const trial = best.slice();
+          trial[i] = Math.max(0, Math.min(maxStart, best[i] + d));
+          if (!valid(trial)) continue;
+          const c = cost(trial);
+          if (c < bestCost - 0.01) {
+            bestCost = c;
+            bestX = trial[i];
+          }
+        }
+        if (bestX !== best[i]) {
+          best[i] = bestX;
+          moved = true;
         }
       }
-      if (bestX !== best[i]) {
-        best[i] = bestX;
-        moved = true;
-      }
+      if (!moved) break;
     }
-    if (!moved) break;
+    return { xs: best, cost: bestCost };
+  };
+
+  // Coordinate descent can park a panel beside empty edge scenery while two important places need
+  // overlapping windows. Try a small deterministic set of evenly spread and content-weighted starts.
+  const centres = intervals.map((it) => (it.a + it.b) / 2);
+  const lo = Math.min(...centres);
+  const hi = Math.max(...centres);
+  const spanStart = Math.max(0, lo - widthUnits * 0.18);
+  const spanEnd = Math.min(maxStart, hi - widthUnits * 0.82);
+  const content = spanEnd > spanStart
+    ? Array.from({ length: count }, (_, i) => spanStart + ((spanEnd - spanStart) * i) / (count - 1))
+    : even;
+  let seed = (dl.layout.seed ^ 0x9e3779b9) >>> 0;
+  const rnd = () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let z = seed;
+    z = Math.imul(z ^ (z >>> 15), z | 1);
+    z ^= z + Math.imul(z ^ (z >>> 7), z | 61);
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+  };
+  const candidates = [even, content];
+  for (let r = 0; r < 14; r++) {
+    candidates.push(even.map((x, i) => {
+      const span = Math.min(widthUnits * 0.8, maxStart / Math.max(1, count - 1));
+      return x + (rnd() - 0.5) * span + (i === count - 1 ? -rnd() * widthUnits * 0.35 : 0);
+    }));
   }
-  return best.map((x) => Math.round(x));
+  let best = descend(even);
+  for (const c of candidates.slice(1)) {
+    const got = descend(c);
+    if (got.cost < best.cost - 0.01) best = got;
+  }
+  return best.xs.map((x) => Math.round(x));
 }
 
 /** Grapheme-safe clipping of the optional line (emoji and combined marks count as one letter). */
@@ -334,7 +378,7 @@ function drawPostmark(g: Ctx2D, shape: PostcardShape, date: Date): void {
 function drawMessage(g: Ctx2D, shape: PostcardShape, raw: string): void {
   const message = clampMessage(raw);
   if (!message) return;
-  const box = shape === 'wide' ? { x: 356, y: 167, w: 102, h: 70 } : { x: 20, y: 277, w: 230, h: 38 };
+  const box = shape === 'wide' ? { x: 356, y: 167, w: 102, h: 70 } : { x: 20, y: 301, w: 230, h: 28 };
   const family = messageFont(message);
   let size = shape === 'wide' ? 6.4 : 7.4;
   g.save();

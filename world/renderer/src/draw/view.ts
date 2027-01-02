@@ -455,7 +455,7 @@ export class CanvasView implements View {
     const g = this.g;
     const k = this.k();
     const xf = this.xf;
-    const cx = sky.sun.x * xf.W;
+    const cx = xf.ambient?.celestialWorldLock === true ? sky.sun.x * CANON_W - dl.camX : sky.sun.x * xf.W;
     const r = rng(hash(dl.layout.seed, 4711));
     const top = 102.5;
     const bot = xf.y1;

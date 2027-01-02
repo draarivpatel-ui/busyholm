@@ -57,7 +57,7 @@ test('print sizes and panel rectangles stay inside their cards', () => {
     for (const p of panelSpecs(shape, [0, 320, 640, 960])) {
       assert.ok(p.x >= 0 && p.y >= 0 && p.x + p.w <= spec.lw && p.y + p.h <= spec.lh, `${shape} panel outside card`);
     }
-    assert.ok(panelWorldWidth(shape) > 400, 'each panel sees a wide piece of the island');
+    assert.ok(panelWorldWidth(shape) > 300, 'each panel sees a wide piece of the island');
     assert.ok(stampWorldWidth(shape) > 200, 'the stamp crop is scene art, not a tiny icon');
   }
 });

@@ -108,7 +108,7 @@ pub mod macos {
     use std::ffi::{c_char, CStr};
     use std::path::Path;
 
-    unsafe fn string_arg(s: &str) -> objc2_foundation::NSString {
+    unsafe fn string_arg(s: &str) -> objc2::rc::Retained<NSString> {
         NSString::from_str(s)
     }
 

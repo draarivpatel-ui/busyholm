@@ -27,7 +27,7 @@ use ops::{Before, Changes};
 use serde_json::Value;
 pub use span::Edit;
 use span::{Doc, Parsed};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -893,6 +893,8 @@ impl Installer {
     // ----- disconnect -------------------------------------------------------------------------
 
     /// Plan a disconnect of `comps` (empty means everything in the manifest). Removes only entries we own.
+    /// A Busyholm hook or status line whose own settings were edited is still ours to remove: the plan
+    /// names that loss. Only a handler or line that now also holds the user's own command is left behind.
     pub fn plan_disconnect(&self, comps: &[Component]) -> Result<Plan, InstallError> {
         self.check_installer_paths()?;
         let manifest_before = self.load_manifest()?;
@@ -1060,19 +1062,26 @@ impl Installer {
             match e.target {
                 InstallTarget::ClaudeHooks | InstallTarget::CodexHooks => {
                     hooks_sel = true;
+                    let edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default(), &written[0].1, recorded);
                     let c = ops::remove_hooks(&text, &doc, tag, &before, &take);
-                    let mut edited = ops::edited_hook_events(&text, &doc, tag, e.owned.as_deref().unwrap_or_default());
-                    edited.retain(|ev| !c.left_events.iter().any(|left| left == ev));
                     if !edited.is_empty() {
                         // Disconnect all displays the plan notes without the individual file diffs.
-                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}.", edited.join(", "), path.display()));
+                        notes.push(format!("Disconnect will remove the edited Busyholm hooks for {} in {}, including the changes made to them after they were connected.", edited.join(", "), path.display()));
                     }
-                    if !c.left_events.is_empty() {
-                        kept.push(e.id.clone());
+                    if !c.left_handlers.is_empty() {
+                        if !kept.iter().any(|id| id == &e.id) {
+                            kept.push(e.id.clone());
+                        }
                         // Claude hooks carry Busyholm's args beside the command, so a wrapper that keeps them
                         // has not finished what the sentence asks; Codex hooks are one shell line (no args).
                         let args = if e.target == InstallTarget::ClaudeHooks { " with none of Busyholm's args" } else { "" };
-                        kept_notes.push(format!("the command of the Busyholm hooks for {} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so they were left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", c.left_events.join(", ")));
+                        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+                        for ev in &c.left_handlers {
+                            *counts.entry(ev.as_str()).or_default() += 1;
+                        }
+                        let total = c.left_handlers.len();
+                        let detail = counts.iter().map(|(ev, n)| if *n == 1 { (*ev).to_string() } else { format!("{ev} ({n} handlers)") }).collect::<Vec<_>>().join(", ");
+                        kept_notes.push(format!("the command of the Busyholm hooks for {detail} differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so {total} handler{} of ours {} left in place. Your own command may be inside: put only your own command there{args}, or remove the hook if nothing in it is yours, then disconnect again.", if total == 1 { "" } else { "s" }, if total == 1 { "was" } else { "were" }));
                     }
                     all.removed += c.removed;
                     all.edits.extend(c.edits);
@@ -1107,11 +1116,15 @@ impl Installer {
                     let ours = [self.shell, Shell::GitBash, Shell::PowerShell].map(|shell| self.statusline_command(shell, tag, sha.as_deref().zip(prev.as_deref())));
                     let now = doc.root.last("statusLine").and_then(|(_, m)| ops::statusline_command(&text[m.value.start()..m.value.end()]));
                     let known = now.is_some_and(|now| ours.contains(&now));
-                    if !known && !(sha.is_some() && ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone())) {
+                    let exact = ops::statusline_hash(&text, &doc) == owned.map(|o| o.sha256.clone());
+                    if !known && !(sha.is_some() && exact) {
                         kept.push(e.id.clone());
                         let saved = sha.as_deref().map(|s| format!(" What you had there when you connected is saved until then in {}.", self.layout.backup_path(s).display()));
                         kept_notes.push(format!("the status line there differs from what Busyholm would write now, because it was edited, an older copy came back or Busyholm's folder moved, so it was left in place. Your own command may be inside it: put only your own command there, or remove the status line if nothing in it is yours, then disconnect again.{}", saved.unwrap_or_default()));
                         continue;
+                    }
+                    if known && !exact && sha.is_none() {
+                        notes.push(format!("Disconnect will remove the edited Busyholm status line in {}, including the changes made to it after it was connected.", path.display()));
                     }
                     status_sel = true;
                     let c = ops::remove_statusline(&text, &doc, tag, replaced.as_deref(), owned.map(|o| o.sha256.as_str()));
@@ -1752,6 +1765,8 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "ledger.json.corrupt",
     "pending-alerts.json",
     "pending-alerts.json.corrupt",
+    "pending-open.json",
+    "pending-open.json.corrupt",
     "coverage.json",
     "coverage.json.corrupt",
     "codex-resumed.json",
@@ -1763,6 +1778,7 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "salt",
     "install-manifest.json",
     "settings.json",
+    "announced-requests.json",
     ".sound-bell-migrated-v1",
     "bell.wav",
     "onboarding.json",
@@ -1782,6 +1798,7 @@ fn is_known_top_file(name: &str) -> bool {
     if let Some(rest) = name
         .strip_prefix(".settings.json.tmp-")
         .or_else(|| name.strip_prefix(".onboarding.json.tmp-"))
+        .or_else(|| name.strip_prefix(".announced-requests.json.tmp-"))
         .or_else(|| name.strip_prefix(".bell.wav.tmp-"))
         .or_else(|| name.strip_prefix("..sound-bell-migrated-v1.tmp-"))
     {

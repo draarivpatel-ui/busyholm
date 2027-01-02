@@ -87,6 +87,60 @@ fn a_refused_call_does_not_hold_the_alert() {
     assert_eq!(run.tool("PostToolUse", "d"), AgentState::Working);
 }
 
+
+/// A known decline is the end of that command even while the hook is still fresh. The turn must match:
+/// without it the same kind of record can be a copy of older work.
+#[test]
+fn a_declined_command_ends_its_own_permission_inside_the_hook_window() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "declined");
+    assert_eq!(run.hook("PermissionRequest", json!({"tool_name": "Bash", "turn_id": "turn-1"})), AgentState::NeedsYou);
+    run.clock.advance(1_200);
+    let done = json!({"type": "item_completed", "turn_id": "turn-1", "thread_id": "main",
+        "item": {"type": "CommandExecution", "id": "declined", "command": ["pwd"], "status": "declined"}});
+    assert_eq!(run.log("event_msg", done), AgentState::Working);
+}
+
+
+/// A rollout without the newer item shape still proves that the call ended once the hook priority
+/// window is over. The output body is never read.
+#[test]
+fn an_ordinary_output_ends_the_permission_after_the_hook_window() {
+    let mut run = Run::new();
+    run.log("response_item", json!({"type": "function_call", "name": "exec_command", "call_id": "legacy"}));
+    run.tool("PreToolUse", "legacy");
+    assert_eq!(run.hook("PermissionRequest", json!({"tool_name": "Bash", "turn_id": "turn-1"})), AgentState::NeedsYou);
+    run.clock.advance(6_000);
+    assert_eq!(run.log("response_item", json!({"type": "function_call_output", "call_id": "legacy", "output": "rejected by user"})), AgentState::Working);
+}
+
+
+/// The same record of another turn is a copy or unrelated work, never the answer to this request.
+#[test]
+fn a_decline_of_another_turn_does_not_end_the_permission() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "declined");
+    assert_eq!(run.hook("PermissionRequest", json!({"tool_name": "Bash", "turn_id": "turn-1"})), AgentState::NeedsYou);
+    run.clock.advance(6_000);
+    let done = json!({"type": "item_completed", "turn_id": "turn-other", "thread_id": "main",
+        "item": {"type": "CommandExecution", "id": "declined", "command": ["pwd"], "status": "declined"}});
+    assert_eq!(run.log("event_msg", done), AgentState::NeedsYou);
+}
+
+/// The decline of one parallel command must not hide another permission that can still be open.
+#[test]
+fn a_decline_leaves_the_bell_up_while_another_permission_of_the_turn_is_open() {
+    let mut run = Run::new();
+    run.tool("PreToolUse", "declined");
+    run.tool("PreToolUse", "other");
+    run.hook("PermissionRequest", json!({"tool_name": "Bash", "turn_id": "turn-1"}));
+    assert_eq!(run.hook("PermissionRequest", json!({"tool_name": "Bash", "turn_id": "turn-1"})), AgentState::NeedsYou);
+    run.clock.advance(1_200);
+    let done = json!({"type": "item_completed", "turn_id": "turn-1", "thread_id": "main",
+        "item": {"type": "CommandExecution", "id": "declined", "command": ["pwd"], "status": "declined"}});
+    assert_eq!(run.log("event_msg", done), AgentState::NeedsYou);
+}
+
 #[test]
 fn a_request_inside_a_subagent_is_the_subagents() {
     let mut run = Run::new();

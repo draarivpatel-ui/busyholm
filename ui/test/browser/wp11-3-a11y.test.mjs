@@ -86,6 +86,84 @@ async function tabWalk(p, max = 80) {
   return seen;
 }
 
+
+/** Mark the expected tab stops in DOM order. A radio group is one tab stop, as the browser treats it. */
+async function markTabStops(p) {
+  return p.evaluate(() => {
+    const visible = (el) => {
+      if (!el || el.closest('[hidden]')) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== 'none' && cs.visibility === 'visible' && el.getClientRects().length > 0;
+    };
+    const all = [...document.querySelectorAll('button, input, select, textarea, a[href], [tabindex]')].filter((el) => visible(el) && !el.disabled && el.tabIndex >= 0);
+    const stops = [];
+    const chosenRadio = new Map();
+    for (const el of all) {
+      if (el.type === 'radio') {
+        if (!chosenRadio.has(el.name)) {
+          const group = all.filter((x) => x.type === 'radio' && x.name === el.name);
+          chosenRadio.set(el.name, group.find((x) => x.checked) || group[0]);
+        }
+        if (chosenRadio.get(el.name) !== el) continue;
+      }
+      el.dataset.kbdOrder = String(stops.length);
+      stops.push(el);
+    }
+    return stops.map((el, i) => ({ key: String(i), label: el.id || el.dataset.path || el.dataset.section || el.getAttribute('aria-label') || el.textContent.trim().replace(/\s+/g, ' ').slice(0, 50) }));
+  });
+}
+
+async function readFocus(p) {
+  return p.evaluate(() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return { key: 'body', outlineWidth: 0, outlineStyle: 'none', label: 'body' };
+    const cs = getComputedStyle(el);
+    return { key: el.dataset.kbdOrder || 'unmarked', outlineWidth: parseFloat(cs.outlineWidth), outlineStyle: cs.outlineStyle, label: el.id || el.dataset.path || el.textContent.trim().replace(/\s+/g, ' ').slice(0, 50) };
+  });
+}
+
+const REQUIRED_SETTINGS_CONTROLS = [
+  '[data-section="agents"]', '[data-section="strip"]', '[data-section="sky"]', '[data-section="sound"]',
+  '[data-section="notifications"]', '[data-section="ambient"]', '[data-section="privacy"]', '[data-section="other"]',
+  '#part-claude_hooks-b', '#part-claude_statusline-b', '#part-codex_hooks-b', '#statusline-usage', '#disconnect-all', '#run-setup',
+  '[data-path="agents.species.claude"]', '[data-path="agents.species.codex"]', '[data-path="agents.species.opencode"]',
+  '[data-path="agents.species.antigravity"]', '[data-path="agents.species.gemini"]', '[data-path="agents.species.other"]',
+  '[data-path="strip.enabled"]', '[data-path="strip.only_when_needed"]', '[data-path="strip.height"]', '[data-path="strip.layer_mode"]:checked',
+  '[data-path="strip.hover_fade"]', '[data-path="strip.show_over_fullscreen"]',
+  '[data-path="sky.mode"]:checked', '[data-path="sky.hemisphere"]:checked',
+  '[data-path="sound.bell"]', '[data-path="sound.volume"]', '[data-path="sound.quiet_hours"]',
+  '[data-path="sound.quiet_hours.start"]', '[data-path="sound.quiet_hours.end"]',
+  '[data-path="notifications.needs_you"]', '[data-path="notifications.renotify"]', '[data-path="notifications.long_turn"]', '[data-path="notifications.errors"]',
+  '[data-path="ambient.idle_minutes"]', '[data-path="ambient.shortcut"]',
+  '[data-path="privacy.history_backfill"]', '#delete-everything',
+  '[data-path="other.launch_at_login"]', '[data-path="other.reduced_motion"]:checked', '#notices-btn',
+];
+
+async function expectTabOrder(p, label, required = []) {
+  await p.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
+  const expected = await markTabStops(p);
+  assert.ok(expected.length > 0, label + ': the page has keyboard controls');
+  for (const selector of required) {
+    const key = await p.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      return el && el.dataset.kbdOrder !== undefined ? el.dataset.kbdOrder : null;
+    }, selector);
+    assert.ok(key !== null, label + ': required control is a keyboard stop: ' + selector);
+  }
+  const actual = [];
+  for (let i = 0; i < expected.length * 4 && actual.length < expected.length; i++) {
+    await p.keyboard.press('Tab');
+    const focus = await readFocus(p);
+    if (!actual.length || actual[actual.length - 1].key !== focus.key) actual.push(focus);
+  }
+  assert.deepEqual(actual.map((x) => x.key), expected.map((x) => x.key), label + ': Tab reaches every control in DOM order; expected ' + JSON.stringify(expected) + ' got ' + JSON.stringify(actual));
+  for (const x of actual) assert.ok(x.outlineWidth >= 2 && x.outlineStyle !== 'none', label + ': focus is visible on ' + x.label);
+  await p.keyboard.press('Shift+Tab');
+  const back = await readFocus(p);
+  assert.equal(back.key, expected.length > 1 ? expected[expected.length - 2].key : expected[0].key, label + ': Shift+Tab moves back out of the last control');
+  return { expected, actual };
+}
+
 test('keyboard: details window reaches every control and moves through agents with the arrow keys', async () => {
   const s = await busy();
   const p = await h.page({ snapshot: s, settings: DEFAULT_SETTINGS, connect: connected(), surface: 'details' }, { viewport: { width: 440, height: 560 } });
@@ -137,6 +215,34 @@ test('keyboard: settings changes a switch, opens Disconnect all, traps focus, Es
   await p.focus('#confirm-ok');
   await p.keyboard.press('Enter');
   await p.waitForFunction(() => window.__fake.calls.some((c) => c.cmd === 'bh_connect_apply'));
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+
+test('keyboard: settings reaches every control in DOM order and shows focus', async () => {
+  const settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  settings.sound.quiet_hours = { start: '22:00', end: '07:00' };
+  const p = await h.page({ snapshot: await busy(), settings, connect: connected(), surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'settings.html');
+  await p.waitForFunction(() => window.__bhSettings && window.__bhSettings.saved);
+  await p.waitForSelector('#disconnect-all:not([disabled])');
+  await expectTabOrder(p, 'settings', REQUIRED_SETTINGS_CONTROLS);
+  assert.deepEqual(p.errors, []);
+  await p.ctx.close();
+});
+
+
+test('keyboard: onboarding reaches every control in DOM order on the choose and strip steps', async () => {
+  const p = await h.page({ snapshot: await busy(), settings: DEFAULT_SETTINGS, connect: CONNECT, onboarded: false, surface: 'settings' }, { viewport: { width: 560, height: 640 } });
+  await p.goto(h.base + 'onboarding.html');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'welcome');
+  await p.click('#ob-next');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'choose');
+  await expectTabOrder(p, 'onboarding choose');
+  await p.goto(h.base + 'onboarding.html?step=strip');
+  await p.waitForFunction(() => document.documentElement.dataset.obStep === 'strip');
+  await expectTabOrder(p, 'onboarding strip');
   assert.deepEqual(p.errors, []);
   await p.ctx.close();
 });

@@ -945,3 +945,95 @@ fn delete_everything_removes_an_interrupted_status_line_backup() {
         assert_eq!(std::fs::read(file).unwrap(), b"keep");
     }
 }
+
+/// A status line Busyholm wrapped around the person's own command is not an added Busyholm line,
+/// even when only its padding changed after connecting.
+#[test]
+fn a_wrapped_status_line_with_a_padding_edit_is_not_called_an_edited_busyholm_line() {
+    let sb = sandbox();
+    sb.write_settings(br#"{"statusLine":{"type":"command","command":"echo mine","padding":1}}"#);
+    sb.install(&[Component::ClaudeStatusline]);
+    let mut v = parse(&sb.read_settings());
+    v["statusLine"]["padding"] = 3.into();
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(
+        !plan.notes.iter().any(|n| n.contains("will remove") && n.contains("status line")),
+        "a wrapped own line is not an edited line Busyholm added: {:?}",
+        plan.notes
+    );
+    sb.installer().apply(&plan).unwrap();
+    assert_eq!(parse(&sb.read_settings()), json!({"statusLine":{"type":"command","command":"echo mine","padding":3}}));
+}
+
+/// A Busyholm entry edited only in its own settings is removed, with the loss named in the one plan.
+#[test]
+fn an_edited_hook_or_added_status_line_is_named_before_it_is_removed() {
+    let sb = sandbox();
+    sb.write_settings(b"{}\n");
+    sb.install(&[Component::ClaudeHooks, Component::ClaudeStatusline]);
+    let mut v = parse(&sb.read_settings());
+    v["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 9.into();
+    v["statusLine"]["padding"] = 3.into();
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(plan.manifest_final.entries.is_empty(), "{:?}", plan.manifest_final.entries);
+    let hook = plan.notes.iter().find(|n| n.contains("will remove") && n.contains("Stop")).unwrap_or_else(|| panic!("{:?}", plan.notes));
+    assert!(hook.contains("changes made to them"), "{hook}");
+    let line = plan.notes.iter().find(|n| n.contains("will remove") && n.contains("status line")).unwrap_or_else(|| panic!("{:?}", plan.notes));
+    assert!(line.contains("changes made to it"), "{line}");
+    sb.installer().apply(&plan).unwrap();
+    assert_eq!(parse(&sb.read_settings()), json!({}));
+}
+
+
+/// Copying a Busyholm group to another event does not put it outside the warning. The copied
+/// timeout is the user's edit, so Disconnect and Delete everything must name it before removal.
+#[test]
+fn an_edited_copy_under_another_event_is_named_before_it_is_removed() {
+    for delete in [false, true] {
+        let sb = sandbox();
+        sb.write_settings(b"{}\n");
+        sb.install(&[Component::ClaudeHooks]);
+        let mut v = parse(&sb.read_settings());
+        let mut copy = v["hooks"]["Stop"][0].clone();
+        copy["hooks"][0]["timeout"] = 23.into();
+        v["hooks"]["PreCompact"] = json!([copy]);
+        std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+        let plan = sb.installer().plan_disconnect(&[]).unwrap();
+        assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("PreCompact")), "delete={delete}: {:?}", plan.notes);
+        if delete { sb.installer().delete_everything().unwrap(); } else { sb.installer().apply(&plan).unwrap(); }
+        assert_eq!(parse(&sb.read_settings()), json!({}), "delete={delete}");
+    }
+}
+
+/// Two handlers may share one event name. Removing the edited copy must not make the wrapped copy lose
+/// its manifest record or its explanatory note.
+#[test]
+fn a_left_handler_keeps_its_record_and_note_counted_per_handler() {
+    let sb = sandbox();
+    sb.write_settings(b"{}\n");
+    sb.install(&[Component::ClaudeHooks]);
+    let mut v = parse(&sb.read_settings());
+    let groups = v["hooks"]["Stop"].as_array_mut().unwrap();
+    groups.push(groups[0].clone());
+    groups[0]["hooks"][0]["timeout"] = 9.into();
+    let wrapped = &mut groups[1]["hooks"][0];
+    let shim = std::mem::replace(&mut wrapped["command"], "/users/own/wrap.sh".into());
+    wrapped["args"].as_array_mut().unwrap().insert(0, shim);
+    std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+    let plan = sb.installer().plan_disconnect(&[]).unwrap();
+    assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("Stop")), "{:?}", plan.notes);
+    let note = plan.notes.iter().find(|n| n.contains("left in place") && n.contains("Stop")).unwrap_or_else(|| panic!("{:?}", plan.notes));
+    assert!(note.contains("1 handler"), "{note}");
+    assert!(plan.manifest_final.entries.iter().any(|e| e.target == InstallTarget::ClaudeHooks), "the leftover handler keeps its manifest entry: {:?}", plan.manifest_final.entries);
+    sb.installer().apply(&plan).unwrap();
+    let after = parse(&sb.read_settings());
+    let left = &after["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(left["command"], "/users/own/wrap.sh");
+    assert!(sb.manifest().entries.iter().any(|e| e.target == InstallTarget::ClaudeHooks));
+}

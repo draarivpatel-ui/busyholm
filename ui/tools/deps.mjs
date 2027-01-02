@@ -1,8 +1,9 @@
 // Dev-only tools for the UI browser tests and screenshots: playwright-core 1.64.0 and
-// axe-core 4.14.0. Nothing is installed by this repo (a root npm install would touch the shared
-// lockfile). Lookup order: PLAYWRIGHT_PATH / AXE_PATH (a package directory), ui/node_modules,
-// then the repo's node_modules. To run the browser tests, install both packages in ui/ with
-// `npm install --no-save playwright-core@1.64.0 axe-core@4.14.0`, or point the env vars at them.
+// axe-core 4.14.0. Neither the root nor the ui package installs them; their own small lock lives in
+// ui/test/browser/tools, outside the workspaces and outside the licence scan. Lookup order:
+// PLAYWRIGHT_PATH / AXE_PATH (a package directory), ui/node_modules, then the repo's node_modules.
+// To run the browser tests, install that folder with `npm ci --ignore-scripts --prefix
+// ui/test/browser/tools` and point the env vars at its two package directories, as CI does.
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';

@@ -1,5 +1,5 @@
 // SPEC 9.1 WP-11 test 4: settings round-trip atomically. The form shows exactly what the core
-// holds; every change sends ONE complete, schema-valid Settings v1 that differs from the last
+// holds; every change sends ONE complete, schema-valid Settings v2 that differs from the last
 // accepted one in exactly the changed field; a rejected save changes nothing and the form goes
 // back to the last accepted values; a reload shows what was saved.
 import { test, before, after } from 'node:test';
@@ -51,7 +51,7 @@ test('the form shows every stored value', async () => {
     [...document.querySelectorAll('[data-path]')].map((e) => ({ path: e.dataset.path, type: e.type || e.tagName, value: e.type === 'checkbox' ? e.checked : e.type === 'radio' ? (e.checked ? e.value : null) : e.value })),
   );
   const paths = new Set(shown.map((s) => s.path));
-  for (const must of ['strip.enabled', 'strip.height', 'strip.layer_mode', 'strip.hover_fade', 'strip.show_over_fullscreen', 'sky.mode', 'sky.hemisphere', 'sound.bell', 'sound.volume', 'sound.quiet_hours', 'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors', 'ambient.idle_minutes', 'other.launch_at_login', 'other.reduced_motion', 'agents.species.codex']) {
+  for (const must of ['strip.enabled', 'strip.only_when_needed', 'strip.height', 'strip.layer_mode', 'strip.hover_fade', 'strip.show_over_fullscreen', 'sky.mode', 'sky.hemisphere', 'sound.bell', 'sound.volume', 'sound.quiet_hours', 'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors', 'ambient.idle_minutes', 'other.launch_at_login', 'other.reduced_motion', 'agents.species.codex']) {
     assert.ok(paths.has(must), 'a control for ' + must);
   }
   assert.ok(!paths.has('privacy.project_names'), 'P2-6: Show project names row removed');
@@ -97,20 +97,20 @@ test('the status line usage switch stands alone and saves its own preference', a
   const call = await p.evaluate(() => window.__fake.calls.find((c) => c.cmd === 'bh_set_statusline_usage'));
   assert.equal(call.args.enabled, true);
   await p.waitForFunction(() => document.querySelector('#statusline-usage').checked === true);
-  assert.equal((await saves(p)).length, settingsSaves, 'not a Settings v1 field');
+  assert.equal((await saves(p)).length, settingsSaves, 'not a Settings v2 field');
   assert.deepEqual(p.errors, []);
   await p.ctx.close();
 });
 
 // Every switch that can be used, in page order.
 const USABLE_SWITCHES = [
-  'strip.enabled', 'strip.hover_fade', 'strip.show_over_fullscreen',
+  'strip.enabled', 'strip.only_when_needed', 'strip.hover_fade', 'strip.show_over_fullscreen',
   'sound.bell', 'sound.quiet_hours',
   'notifications.needs_you', 'notifications.renotify', 'notifications.long_turn', 'notifications.errors',
   'privacy.history_backfill', 'other.launch_at_login',
 ];
 
-test('every switch sends one whole, valid Settings v1 that changes only that field', async () => {
+test('every switch sends one whole, valid Settings v2 that changes only that field', async () => {
   const p = await open(START);
   const switches = await p.evaluate(() => [...document.querySelectorAll('input[type="checkbox"][data-path]:not([disabled])')].map((e) => e.dataset.path));
   assert.deepEqual(switches, USABLE_SWITCHES);
@@ -122,7 +122,7 @@ test('every switch sends one whole, valid Settings v1 that changes only that fie
     await p.waitForFunction((n) => window.__fake.calls.filter((c) => c.cmd === 'bh_set_settings').length > n, before);
     const sent = (await saves(p)).at(-1);
     const v = validate('settings', sent);
-    assert.ok(v.ok, path + ': sent settings must be valid Settings v1: ' + JSON.stringify(v.issues));
+    assert.ok(v.ok, path + ': sent settings must be valid Settings v2: ' + JSON.stringify(v.issues));
     const changed = diff(prev, sent);
     assert.deepEqual(changed, [path], path + ' must change only itself');
     await p.waitForFunction((s) => JSON.stringify(window.__bhSettings.saved) === JSON.stringify(s), sent);

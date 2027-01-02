@@ -1,5 +1,5 @@
 //! The Tauri glue: window manager (strip, ambient, popover, settings, details), layer modes,
-//! visibility (user, fullscreen, ambient), display follow, the click-through poller, the tray, the
+//! visibility (user, fullscreen, ambient, attention), display follow, the click-through poller, the tray, the
 //! hub outlet and the page commands. Pure decisions live in `geometry`, `clickthrough` and `hub`;
 //! per-OS calls live in `platform`.
 use std::collections::BTreeSet;
@@ -36,6 +36,7 @@ enum Hide {
     Disabled,
     Fullscreen,
     Ambient,
+    OnlyWhenNeeded,
 }
 impl Hide {
     fn reason(&self) -> &'static str {
@@ -43,6 +44,7 @@ impl Hide {
             Hide::Disabled => "hidden",
             Hide::Fullscreen => "fullscreen",
             Hide::Ambient => "ambient",
+            Hide::OnlyWhenNeeded => "only_when_needed",
         }
     }
 }
@@ -55,6 +57,11 @@ struct StripState {
     hidden: BTreeSet<Hide>,
     shown: bool,
     attention: bool,
+    /// False until the first snapshot arrives. Unknown attention is treated as visible, so a wait
+    /// that a collector has not reported yet is never hidden behind the new setting.
+    attention_known: bool,
+    needed: bool,
+    only_hide_at: Option<Instant>,
     monitors_sig: String,
 }
 
@@ -119,6 +126,7 @@ pub struct Core {
     tray: Mutex<Option<TrayItems>>,
     relayout_gen: AtomicU64,
     fullscreen_gen: AtomicU64,
+    only_when_gen: AtomicU64,
     /// World inputs for pages (seed, ledger, choices); see `world_inputs`.
     world: Mutex<crate::world_inputs::Tracker>,
     world_gen: AtomicU64,
@@ -350,7 +358,15 @@ impl Core {
         if !s.strip.enabled {
             self.strip.lock().unwrap().hidden.insert(Hide::Disabled);
         }
+        let needs_attention = {
+            let st = self.strip.lock().unwrap();
+            !st.attention_known || st.needed
+        };
+        if s.strip.only_when_needed && !needs_attention {
+            self.strip.lock().unwrap().hidden.insert(Hide::OnlyWhenNeeded);
+        }
         self.apply_visibility();
+        self.refresh_only_when_needed();
         if !self.watch_registered.swap(true, Ordering::SeqCst) {
             let (c1, c2) = (self.clone(), self.clone());
             platform::watch(&self.app, &w, Arc::new(move || c1.schedule_relayout()), Arc::new(move || c2.schedule_fullscreen_check()));
@@ -544,17 +560,87 @@ impl Core {
         found
     }
 
-    fn on_attention(self: &Arc<Self>, needs_you: bool) {
+    fn cancel_only_when_needed_hide(&self) {
+        self.only_when_gen.fetch_add(1, Ordering::SeqCst);
+        self.strip.lock().unwrap().only_hide_at = None;
+    }
+
+    /// Any thread. Hide four seconds after attention clears; a new need cancels that timer.
+    fn schedule_only_when_needed_hide(self: &Arc<Self>) {
+        let at = Instant::now() + Duration::from_secs(crate::strip_need::HIDE_AFTER_SECS);
+        self.strip.lock().unwrap().only_hide_at = Some(at);
+        let g = self.only_when_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let me = self.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(crate::strip_need::HIDE_AFTER_SECS));
+            let me2 = me.clone();
+            let _ = me.app.run_on_main_thread(move || {
+                if me2.only_when_gen.load(Ordering::SeqCst) != g {
+                    return;
+                }
+                let enabled = me2.settings().strip.only_when_needed;
+                // Check and hide under one lock: a need that arrives in between must find the reason
+                // set and take it away again, never see "not hidden yet" and then be hidden.
+                // The deadline goes even when the switch is off, or it would pass for a running timer later.
+                let hide = {
+                    let mut st = me2.strip.lock().unwrap();
+                    let due = st.only_hide_at == Some(at);
+                    if due {
+                        st.only_hide_at = None;
+                    }
+                    let calm = enabled && due && st.attention_known && !st.needed;
+                    if calm {
+                        st.hidden.insert(Hide::OnlyWhenNeeded);
+                    }
+                    calm
+                };
+                if hide {
+                    me2.apply_visibility();
+                }
+            });
+        });
+    }
+
+    /// Any thread. Compose the new setting with the existing hide reasons: every reason hides,
+    /// while attention only removes the reason owned by this setting.
+    fn refresh_only_when_needed(self: &Arc<Self>) {
+        let enabled = self.settings().strip.only_when_needed;
+        let (needs_attention, hidden, scheduled) = {
+            let st = self.strip.lock().unwrap();
+            (
+                !st.attention_known || st.needed,
+                st.hidden.contains(&Hide::OnlyWhenNeeded),
+                st.only_hide_at.is_some(),
+            )
+        };
+        if !enabled || needs_attention {
+            if scheduled {
+                self.cancel_only_when_needed_hide();
+            }
+            if hidden {
+                self.set_hidden(Hide::OnlyWhenNeeded, false);
+            }
+            return;
+        }
+        if !hidden && !scheduled {
+            self.schedule_only_when_needed_hide();
+        }
+    }
+
+    fn on_attention(self: &Arc<Self>, needs_you: bool, strip_needed: bool) {
         let changed = {
             let mut st = self.strip.lock().unwrap();
             let c = st.attention != needs_you;
             st.attention = needs_you;
+            st.attention_known = true;
+            st.needed = strip_needed;
             c
         };
         if changed && self.requested_layer() == LayerMode::BehindWindows {
             let me = self.clone();
             let _ = self.app.run_on_main_thread(move || me.apply_layer());
         }
+        self.refresh_only_when_needed();
     }
 }
 
@@ -949,6 +1035,9 @@ impl Core {
             }
             self.set_hidden(Hide::Disabled, !new.strip.enabled);
         }
+        if old.strip.only_when_needed != new.strip.only_when_needed {
+            self.refresh_only_when_needed();
+        }
         if old.strip.height != new.strip.height || old.strip.display != new.strip.display {
             self.relayout(true);
         }
@@ -1117,7 +1206,7 @@ impl Outlet for TauriOutlet {
         let _ = self.app.emit("bh:snapshot", s);
         log("snapshot", json!({ "agents": s.agents.len(), "needs_you": s.attention.needs_you }));
         if let Some(c) = self.app.try_state::<Arc<Core>>() {
-            c.inner().on_attention(s.attention.needs_you > 0);
+            c.inner().on_attention(s.attention.needs_you > 0, crate::strip_need::needed(s));
         }
         wp11_glue::tray_attention(&self.app, s.attention.needs_you);
     }
@@ -1416,6 +1505,7 @@ pub fn run() {
                 tray: Mutex::new(None),
                 relayout_gen: AtomicU64::new(0),
                 fullscreen_gen: AtomicU64::new(0),
+                only_when_gen: AtomicU64::new(0),
                 world: Mutex::new(crate::world_inputs::Tracker::new(data_dir.clone())),
                 world_gen: AtomicU64::new(0),
                 watch_registered: AtomicBool::new(false),

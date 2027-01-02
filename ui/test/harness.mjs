@@ -1,4 +1,4 @@
-// WP-11 browser test harness: builds ui/dist, serves it on 127.0.0.1, drives headless Chrome
+// WP-11 browser test harness: builds ui/dist, serves it on 127.0.0.1, drives a headless browser
 // with the fake core (test/fake-core.js) installed before page scripts run.
 import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
@@ -40,10 +40,13 @@ export async function start() {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   let browser;
   try {
-    const { chromium } = await loadPlaywright();
-    // Without a path, Playwright looks for an installed Chrome in the usual place of the system.
-    const executablePath = findChromiumExecutable();
-    browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }), headless: true });
+    const pw = await loadPlaywright();
+    const browserName = process.env.BH_BROWSER || 'chromium';
+    const browserType = pw[browserName];
+    if (!browserType) throw new Error('unknown browser ' + browserName);
+    // Without a path, Chromium looks for an installed Chrome in the usual place of the system.
+    const executablePath = browserName === 'chromium' ? findChromiumExecutable() : undefined;
+    browser = await browserType.launch({ ...(executablePath ? { executablePath } : browserName === 'chromium' ? { channel: 'chrome' } : {}), headless: true });
   } catch (error) {
     server.close();
     throw error;
@@ -54,7 +57,7 @@ export async function start() {
     browser,
     /** A fresh page with the fake core. init: { snapshot, settings, worldInputs, connect, onboarded, os, boot }. */
     async page(init, opts = {}) {
-      const ctx = await browser.newContext({ viewport: opts.viewport || { width: 360, height: 480 }, deviceScaleFactor: opts.dpr || 1, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'no-preference' });
+      const ctx = await browser.newContext({ viewport: opts.viewport || { width: 360, height: 480 }, deviceScaleFactor: opts.dpr || 1, colorScheme: opts.colorScheme || 'light', reducedMotion: opts.reducedMotion || 'no-preference', ...(opts.locale ? { locale: opts.locale } : {}) });
       const page = await ctx.newPage();
       const errors = [];
       page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
@@ -85,7 +88,7 @@ export async function fixtures(contract) {
   return names.map((n) => ({ name: n, data: JSON.parse(readFileSync(join(dir, n), 'utf8')) }));
 }
 
-export const DEFAULT_SETTINGS = JSON.parse(readFileSync(join(REPO, 'fixtures', 'contracts', 'settings.v1', 'valid', '001-defaults-full.json'), 'utf8'));
+export const DEFAULT_SETTINGS = JSON.parse(readFileSync(join(REPO, 'fixtures', 'contracts', 'settings.v2', 'valid', '001-defaults-full.json'), 'utf8'));
 
 export const CONNECT = {
   parts: [

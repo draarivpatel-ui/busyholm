@@ -129,8 +129,8 @@ export const SCENARIOS = {
 SCENARIOS.six = SCENARIOS.attention;
 
 export const DEMO_SETTINGS = {
-  schema_version: 1,
-  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false },
+  schema_version: 2,
+  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false, only_when_needed: false },
   sky: { mode: "usage_and_clock", hemisphere: "north" },
   sound: { bell: true, volume: 0.7, quiet_hours: null },
   notifications: { needs_you: true, renotify: true, long_turn: true, errors: true },

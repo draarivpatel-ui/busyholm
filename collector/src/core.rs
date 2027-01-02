@@ -1,11 +1,12 @@
-use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
+use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
-use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
+use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT},pending::{OpenRequest,PendingOpenRequests}};
 use jiff::ToSpan;
+mod claude_dialog;
 // A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
 fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
     i.restored&&i.view.reason==Some(NeedsYouReason::Question)&&i.view.root_id==e.root_id
@@ -30,11 +31,15 @@ struct Instance {
     authority:(u8,u64), authority_turn:Option<String>,
     /// The turn that the open request named.
     asked_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
+    // Only projected into the snapshot. Never a pending alert or a ledger event.
+    claude_dialog:Option<(NeedsYouReason,u64)>,
+    // Wall time of the answer, monotonic deadline to show an unchanged file again.
+    claude_hold:Option<(u64,u64)>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
     // Only the latest request is visible. Older OpenCode prompts can still be open.
-    opencode_pending:Vec<(String,NeedsYouReason)>,
+    opencode_pending:Vec<OpenRequest>,
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
@@ -84,7 +89,7 @@ impl Instance {
         // disappeared after 30 minutes of a silent main session).
         if !matches!(self.view.state,S::NeedsYou|S::Limited) {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
-            else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
+            else if !child_waiting&&self.claude_dialog.is_none() {deadlines.push((self.last_signal+QUIET,None));}
         }
         // OpenCode repeats a live limit wait. When that repeat stops, the wait is not known to be live.
         if self.view.state==S::Limited&&self.view.tool==Tool::Opencode {deadlines.push((self.last_activity+180000,Some(S::Unknown)));}
@@ -102,7 +107,7 @@ fn is_codex_failure(e:&AgentEvent)->bool {
     e.agent==Tool::Codex&&e.source==EventSource::Log&&e.turn_id.is_some()&&matches!(e.kind,E::Error|E::LimitHit)
 }
 fn notice(kind:M,t:u64,i:Option<&Instance>)->Moment {
-    Moment{schema_version:Version,kind,t,agent:i.map(|i|i.view.id.clone()),tool:i.map(|i|i.view.tool),reason:None,
+    Moment{schema_version:Version,kind,t,order:None,agent:i.map(|i|i.view.id.clone()),tool:i.map(|i|i.view.tool),reason:None,
         turn_ms:None,provider:None,structure:None,stage:None,milestone:None,request_id:None}
 }
 /// What has been seen of one connector's hooks (see DECISIONS.md, INT-1).
@@ -158,13 +163,13 @@ pub struct Collector {
     /// The tools that have an adapter; `None` while unknown (the plain stdin collector).
     adapters:Option<BTreeSet<Tool>>,
     /// Connectors whose status was set by hand with `set_coverage`; coverage is not derived for these.
-    manual:BTreeSet<(Tool,String)>,
+    manual:BTreeSet<(Tool,String)>,last_order:Cell<u64>,
 }
 impl Collector {
     pub fn new(clock:Arc<dyn Clock>,seed:u32)->Self {Self::with_calendar(clock,seed,Arc::new(LocalCalendar))}
     pub fn with_calendar(clock:Arc<dyn Clock>,seed:u32,calendar:Arc<dyn Calendar>)->Self {
         let now=clock.now_ms(); let mono=clock.monotonic_ms();
-        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),usage_runouts:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new()}
+        Self {clock,instances:BTreeMap::new(),connectors:BTreeMap::new(),usage:UsageStore::default(),ledger:LedgerStore::new(seed,now,calendar),ordinals:BTreeMap::new(),completed:BTreeMap::new(),answered:BTreeMap::new(),failed:BTreeMap::new(),ended:BTreeMap::new(),silent:BTreeMap::new(),resumed_sessions:VecDeque::new(),last_accounted:mono,last_wall:now,last_snapshot:None,dirty:true,quick:0,invalid:0,rejected:0,usage_stale:Vec::new(),usage_runouts:Vec::new(),told:BTreeMap::new(),evidence:BTreeMap::new(),adapters:None,manual:BTreeSet::new(),last_order:Cell::new(0)}
     }
     fn validate(&mut self,e:&AgentEvent)->Result<(),CoreError> {
         if e.validate().is_err() || e.parent.as_ref()==Some(&e.instance)
@@ -186,6 +191,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
+            claude_dialog:None,claude_hold:None,
             opencode_pending:Vec::new(),
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
@@ -447,7 +453,13 @@ impl Collector {
         if stale!=self.usage_stale {self.usage_stale=stale;self.dirty=true;}
         let runouts=self.usage.runouts_at(wall,now);
         if runouts!=self.usage_runouts {self.usage_runouts=runouts;self.dirty=true;}
-        for i in self.instances.values_mut() {if i.reveal_at.is_some_and(|t|t<=now){i.reveal_at=None;self.dirty=true;}}
+        for i in self.instances.values_mut() {
+            if i.reveal_at.is_some_and(|t|t<=now){i.reveal_at=None;self.dirty=true;}
+            if i.claude_hold.is_some_and(|(_,until)|until<=now) {
+                i.claude_hold=None;
+                self.dirty|=i.claude_dialog.is_some();
+            }
+        }
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
@@ -457,8 +469,20 @@ impl Collector {
         while self.silent.len()>4096 {let key=self.silent.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.silent.remove(&key);}
         while self.ended.len()>4096 {let key=self.ended.iter().min_by_key(|(_,(t,_,_))|*t).unwrap().0.clone();self.ended.remove(&key);}
     }
+    /// Producer order that survives a wall-clock rollback. The monotonic milliseconds keep it tied to
+    /// this collector process; the low bits make copies in the same millisecond strictly ordered too.
+    fn next_order(&self)->u64 {
+        let base=self.clock.monotonic_ms().saturating_mul(1024);
+        let next=base.max(self.last_order.get().saturating_add(1));
+        self.last_order.set(next);next
+    }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
+        if claude_dialog::observation(&e) {
+            let moments=self.observe_dialog(&e,wall,mono)?;
+            if !moments.is_empty() {self.hold_dialog(&e.instance,wall,mono);}
+            return Ok(self.emit(moments));
+        }
         if e.kind==E::UsageSample {
             let sample=e.usage.clone().unwrap();
             let previous=self.usage.snapshot(wall).into_iter().find(|u|u.provider==sample.provider&&u.window==sample.window&&u.account_id==e.account_id&&u.root_id==e.root_id);
@@ -548,6 +572,14 @@ impl Collector {
             }
         }
         let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
+        if e.agent==Tool::Claude&&e.source==EventSource::Hook
+            &&e.detail.as_ref().and_then(|d|d.notification)==Some(Notification::PermissionPrompt) {
+            if let Some((reason,_))=self.instances[&e.instance].claude_dialog {
+                // Claude also calls the reminder of a question a permission. It carries no helper id.
+                if helper_waits {return Ok(self.emit(moments));}
+                if reason==NeedsYouReason::Question {e.kind=E::NeedsAnswer;}
+            }
+        }
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
         if late_failure {i.over=true;}else if matches!(e.kind,E::SessionStart|E::TurnStart|E::ProcessUp) {i.over=false;}
@@ -579,9 +611,10 @@ impl Collector {
         // Limited. A real new failure is still shown when it names the current turn or no turn is
         // known yet.
         let same_turn=e.turn_id.is_some()&&e.turn_id==i.view.turn_id;
-        // The watcher can catch up after the hook priority window. The rollout start
-        // of the very same Codex turn cannot be a new prompt answering its request.
-        if e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnStart&&same_turn&&i.view.state==S::NeedsYou {
+        // The watcher can catch up after the hook priority window, and a prompt hook itself can be
+        // posted late or twice. A start of the very same Codex turn cannot be a new prompt answering
+        // its request, whether it comes from the rollout or from a hook.
+        if e.agent==Tool::Codex&&e.kind==E::TurnStart&&i.view.state==S::NeedsYou&&e.turn_id.is_some()&&(same_turn||i.asked_turn==e.turn_id) {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         // The plugin of OpenCode posts concurrently. A start from before the request came is a late post, no answer to it.
@@ -592,8 +625,14 @@ impl Collector {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
-        // durable log record must not be rejected behind the hook's fresh authority (review Q1).
-        let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1). The Codex
+        // decoder gives a turn id to an exact log answer only when a CommandExecution item says declined.
+        // That answer is just as durable, but only for the turn that asked: a copy of another turn answers nothing.
+        let exact_log_answer=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        let declined_command=exact_log_answer&&e.agent==Tool::Codex&&e.turn_id.is_some();
+        let decline_turn_matches=e.turn_id.is_some()&&i.asked_turn.is_some()&&e.turn_id==i.asked_turn;
+        if declined_command&&!decline_turn_matches {self.rejected+=1;return Ok(self.emit(moments));}
+        let log_answers=exact_log_answer;
         // The hook of a limit names neither its window nor its end, the transcript does, and it is read moments later.
         if i.view.state==S::Limited&&e.kind==E::LimitHit&&i.limit.as_ref().is_some_and(|l|l.resets_at.is_none())&&e.limit.as_ref().is_some_and(|l|l.resets_at.is_some()) {
             i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;self.dirty=true;return Ok(self.emit(moments));
@@ -627,6 +666,8 @@ impl Collector {
         if e.session_id.is_some(){i.view.session_id=e.session_id.clone();}
         let main=i.view.parent.is_none();
         let idle_notification=e.detail.as_ref().is_some_and(|d|d.notification==Some(Notification::IdlePrompt));
+        let waiting_session=(e.agent==Tool::Claude&&i.view.state==S::NeedsYou)
+            .then(||i.view.session_id.clone().unwrap_or_else(||e.instance.clone()));
         let answering=i.view.state==S::NeedsYou&&matches!(e.kind,E::Answered|E::ToolEnd|E::TurnStart);
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
@@ -635,12 +676,14 @@ impl Collector {
         let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
-                i.opencode_pending.retain(|(other,_)|other!=id);
+                i.opencode_pending.retain(|other|other.request_id.as_str()!=id.as_str());
             }
             if matched_request {
-                if let Some((request,reason))=i.opencode_pending.pop() {
-                    // It already rang when it opened. Keep the agent waiting silently.
-                    i.view.request_id=Some(request);i.view.reason=Some(reason);
+                if let Some(request)=i.opencode_pending.pop() {
+                    // It already rang when it opened. Keep the agent waiting silently, with its own age.
+                    i.view.request_id=Some(request.request_id);i.view.reason=Some(request.reason);
+                    i.view.since=request.since.min(wall);i.view.started_at=i.view.started_at.min(request.since);
+                    i.confirmed_at=request.last_confirmed_at;i.alert_at=request.last_confirmed_at;
                     self.dirty=true;return Ok(self.emit(moments));
                 }
             }
@@ -733,10 +776,10 @@ impl Collector {
                     if !same {
                         if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
                             if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
-                                if i.opencode_pending.iter().any(|(id,_)|id==next) {return Ok(self.emit(moments));}
+                                if i.opencode_pending.iter().any(|open|open.request_id.as_str()==next.as_str()) {return Ok(self.emit(moments));}
                                 // Bound live request memory like the hook adapters in waits.rs.
                                 if i.opencode_pending.len()==63 {i.opencode_pending.remove(0);}
-                                i.opencode_pending.push((current.clone(),reason));
+                                i.opencode_pending.push(OpenRequest{agent:e.instance.clone(),request_id:current.clone(),reason,since:i.view.since,last_confirmed_at:i.confirmed_at});
                             }
                         }
                         // After a clock rollback the session must still start no later than this request.
@@ -796,6 +839,11 @@ impl Collector {
             }
             E::ProcessDown|E::UsageSample=>{}
         }
+        if let Some(session)=waiting_session {
+            if self.instances.get(&e.instance).is_none_or(|i|i.view.state!=S::NeedsYou) {
+                self.hold_dialog(&session,wall,mono);
+            }
+        }
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
         while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
@@ -804,7 +852,11 @@ impl Collector {
     fn emit(&mut self,moments:Vec<Moment>)->Vec<CollectorOutput> {
         // A keyed reply may have taken an early return while another request was visible.
         while self.answered.len()>4096 {let key=self.answered.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.answered.remove(&key);}
-        let mut output:Vec<_>=moments.into_iter().map(CollectorOutput::Moment).collect();let mono=self.clock.monotonic_ms();
+        let mut output=Vec::new();let mono=self.clock.monotonic_ms();
+        for mut m in moments {
+            m.order=Some(self.next_order());
+            output.push(CollectorOutput::Moment(m));
+        }
         if self.dirty&&self.last_snapshot.map_or(true,|last|mono.saturating_sub(last)>=250) {
             output.push(CollectorOutput::Snapshot(self.snapshot()));
             output.push(CollectorOutput::Runouts(self.usage.runouts_at(self.clock.now_ms(),mono)));
@@ -817,12 +869,19 @@ impl Collector {
         let now=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let mut agents:Vec<_>=self.instances.values().map(|i|{
             let mut a=i.view.clone();if i.reveal_at.is_some_and(|at|mono<at)&&matches!(a.state,S::Working|S::YourTurn|S::Idle){a.state=S::Starting;a.since=a.started_at;a.reason=None;a.activity=None;}
+            if let Some((reason,since))=i.claude_dialog.filter(|_|i.claude_hold.is_none_or(|(_,until)|mono>=until)) {
+                if a.state!=S::NeedsYou&&!self.child_in(&a.id,&[S::NeedsYou])
+                    &&self.connectors.get(&(a.tool,a.root_id.clone())).is_some_and(|c|c.hooks==HooksStatus::Installed) {
+                    a.state=S::NeedsYou;a.reason=Some(reason);a.since=since.max(a.started_at);
+                    a.confidence=Confidence::Inferred;a.activity=None;a.limited_until=None;
+                }
+            }
             a
         }).collect();agents.sort_by_key(|a|(a.tool,a.ordinal));
         let needs:Vec<_>=agents.iter().filter(|a|a.state==S::NeedsYou).collect();
         let attention=Attention{needs_you:needs.len() as u8,oldest_since:needs.iter().map(|a|a.since).min()};
         let tools=self.connectors.values().map(|t|{let mut t=t.clone();t.presence=if agents.iter().any(|a|a.tool==t.tool&&a.root_id==t.root_id){Presence::Present}else{Presence::Offline};t}).collect();
-        Snapshot{schema_version:Version,t:now,demo:false,agents,tools,limits:self.usage.snapshot(now),attention}
+        Snapshot{schema_version:Version,t:now,order:Some(self.next_order()),demo:false,agents,tools,limits:self.usage.snapshot(now),attention}
     }
     pub fn rebuild(&mut self,events:Vec<AgentEvent>)->Result<Vec<CollectorOutput>,CoreError> {
         for e in &events {self.validate(e)?;}
@@ -830,6 +889,8 @@ impl Collector {
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
         // The lines of a Codex log are in the order they happened, also when the clock was set back between them.
         let mut latest=BTreeMap::new();
+        // A file observation describes what is open now, regardless of transcript timestamps.
+        let (dialogs,events):(Vec<_>,Vec<_>)=events.into_iter().partition(claude_dialog::observation);
         let mut ordered:Vec<_>=events.into_iter().map(|e|{
             let mut at=e.et.unwrap_or(e.t);
             if e.agent==Tool::Codex&&e.source==EventSource::Log {
@@ -898,6 +959,7 @@ impl Collector {
             if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);}
             if state==S::Limited {i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;}
         }
+        for e in dialogs {self.observe_dialog(&e,wall,mono)?;}
         self.dirty=true;Ok(self.emit(Vec::new()))
     }
     pub fn ledger(&self)->&Ledger {&self.ledger.value}
@@ -929,6 +991,9 @@ impl Collector {
     /// statuses keep it, because a delivered hook event beats an inference from config files.
     pub fn set_hooks(&mut self,tool:Tool,status:HooksStatus) {
         let previous=self.told.insert(tool,status);
+        if tool==Tool::Claude&&status==HooksStatus::Installed&&previous!=Some(status) {
+            for i in self.instances.values_mut() {i.claude_hold=None;}
+        }
         for ev in self.evidence.iter_mut().filter(|(k,_)|k.0==tool).map(|(_,e)|e) {
             if matches!(status,HooksStatus::Missing|HooksStatus::Unsupported) {ev.verified_at=None;ev.hooked=false;ev.last_hook=None;ev.candidates.clear();ev.misses=0;}
             else if status==HooksStatus::Installed&&previous!=Some(HooksStatus::Installed) {ev.candidates.clear();ev.misses=0;}
@@ -985,12 +1050,48 @@ impl Collector {
         if !valid {return Err(CoreError::InvalidEvent);}
         self.resumed_sessions=ids;Ok(())
     }
-    pub fn pending_alerts(&self)->PendingAlerts {
-        // After the clock was set back, a confirmation can be later than now. It keeps its own time, so that nothing
-        // older can close the alert after a restart, and the file stays in order.
+    /// The write-generation time both persistence files share. After a clock rollback a confirmation can
+    /// be later than now. It keeps its own time, so that nothing older can close the alert after a restart,
+    /// and the file stays in order. This time is not part of the change comparison: rewriting is still
+    /// driven by the records. A clock rollback can make it go backwards, so startup never trusts it alone.
+    pub fn pending_saved_at(&self)->u64 {
+        self.instances.values().filter(|i|i.view.state==S::NeedsYou).map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max)
+    }
+    pub fn pending_alerts_at(&self,saved_at:u64)->PendingAlerts {
         let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
-        let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
         PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+    }
+    pub fn pending_alerts(&self)->PendingAlerts {
+        self.pending_alerts_at(self.pending_saved_at())
+    }
+    /// The complete keyed-request picture for the private file: every keyed visible request plus the
+    /// OpenCode prompts waiting behind it. The visible alert also stays in `pending_alerts` in the form
+    /// older versions read.
+    pub fn pending_open_at(&self,saved_at:u64)->PendingOpenRequests {
+        let mut visible=Vec::new();
+        let mut entries=Vec::new();
+        for i in self.instances.values().filter(|i|i.view.state==S::NeedsYou) {
+            if let (Some(request_id),Some(reason))=(&i.view.request_id,&i.view.reason) {
+                visible.push(OpenRequest{agent:i.view.id.clone(),request_id:request_id.clone(),reason:reason.clone(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at});
+                entries.extend(i.opencode_pending.iter().cloned());
+            }
+        }
+        PendingOpenRequests::new(saved_at,visible,entries)
+    }
+    pub fn pending_open(&self)->PendingOpenRequests {
+        self.pending_open_at(self.pending_saved_at())
+    }
+    /// Restores the sidecar after `restore_pending`. Prompts whose visible alert was not restored
+    /// (a file written by hand, or one part missing) are ignored; malformed ids reject the file.
+    pub fn restore_open(&mut self,pending:PendingOpenRequests)->Result<(),CoreError> {
+        pending.validate().map_err(|_|CoreError::InvalidEvent)?;
+        for request in pending.entries {
+            let Some(i)=self.instances.get_mut(&request.agent) else {continue};
+            if i.view.state!=S::NeedsYou||i.view.request_id.as_ref()==Some(&request.request_id) {continue;}
+            if i.opencode_pending.iter().any(|open|open.request_id==request.request_id) {continue;}
+            if i.opencode_pending.len()<63 {i.opencode_pending.push(request);}
+        }
+        self.dirty=true;Ok(())
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
@@ -1007,7 +1108,11 @@ impl Collector {
     pub fn next_wake_ms(&self)->u64 {
         let mono=self.clock.monotonic_ms();let wall=self.clock.now_ms();let mut due=Vec::new();
         if self.dirty {due.push(self.last_snapshot.map_or(mono,|last|last+250));}
-        for (id,i) in self.instances.iter(){if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
+        for (id,i) in self.instances.iter(){
+            if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}
+            if let Some(at)=i.reveal_at{due.push(at);}
+            if let Some((_,until))=i.claude_hold{due.push(until);}
+        }
         for ev in self.evidence.values() {for c in &ev.candidates {due.push(c+HOOK_GRACE_MS+1);}}
         if let Some(at)=self.usage.next_change_at(wall,mono){due.push(mono+at.saturating_sub(wall));}
         due.into_iter().min().map_or(30000,|at|at.saturating_sub(mono).min(30000))

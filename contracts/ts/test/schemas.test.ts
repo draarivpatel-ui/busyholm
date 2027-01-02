@@ -42,7 +42,7 @@ function withoutDescriptions(x: Json): Json {
 test("there are exactly ten schemas and each is wired into the validator", () => {
   assert.deepEqual(Object.keys(schemas), [
     "agent-event.v1", "choices.v1", "hit-rects.v1", "install-manifest.v1", "ledger.v1",
-    "moment.v1", "pending-alerts.v1", "settings.v1", "snapshot.v2", "world.v1",
+    "moment.v1", "pending-alerts.v1", "settings.v2", "snapshot.v2", "world.v1",
   ]);
   assert.deepEqual(Object.keys(T.CONTRACTS).sort(), Object.keys(SCHEMAS).sort());
   for (const [key, file] of Object.entries(T.CONTRACTS)) {
@@ -127,11 +127,11 @@ test("TypeScript const arrays equal the schema enums, in order", () => {
     ["STRUCTURE_STATUSES", "world.v1", "/$defs/structure/properties/status/enum"],
     ["STRUCTURE_VARIANTS", "world.v1", "/$defs/structure/properties/variant/enum"],
     ["TIERS", "world.v1", "/properties/tier/enum"],
-    ["SPECIES", "settings.v1", "/$defs/species/enum"],
-    ["LAYER_MODES", "settings.v1", "/properties/strip/properties/layer_mode/enum"],
-    ["SKY_MODES", "settings.v1", "/properties/sky/properties/mode/enum"],
-    ["HEMISPHERES", "settings.v1", "/properties/sky/properties/hemisphere/enum"],
-    ["REDUCED_MOTION_MODES", "settings.v1", "/properties/other/properties/reduced_motion/enum"],
+    ["SPECIES", "settings.v2", "/$defs/species/enum"],
+    ["LAYER_MODES", "settings.v2", "/properties/strip/properties/layer_mode/enum"],
+    ["SKY_MODES", "settings.v2", "/properties/sky/properties/mode/enum"],
+    ["HEMISPHERES", "settings.v2", "/properties/sky/properties/hemisphere/enum"],
+    ["REDUCED_MOTION_MODES", "settings.v2", "/properties/other/properties/reduced_motion/enum"],
     ["RECT_KINDS", "hit-rects.v1", "/$defs/rect/properties/kind/enum"],
     ["SURFACES", "hit-rects.v1", "/properties/surface/enum"],
     ["INSTALL_TOOLS", "install-manifest.v1", "/$defs/entry/properties/tool/anyOf/0/enum"],

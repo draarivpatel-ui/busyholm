@@ -29,6 +29,10 @@ This file lists every place where the contracts fill a gap in SPEC.md or depart 
 1. **An agent other than Claude or Codex can send a `limit_hit` without `limit`** (the OpenCode usage-limit repair). It says that the agent waits for a usage limit, not whose limit it is or when it ends. Every event that was valid before stays valid. The sentence in item 3 of AgentEvent v1 below is this change, written into the current shape as the versioning rule asks.
 2. **An OpenCode `limited` turns unknown after three minutes of silence.** While the wait is live the plugin repeats its sign; when the plugin goes silent the sign ends on the clock after all (collector `deadline`), unlike a limit of Claude or Codex. This amends what r1 item 10 states, and `limited_until` in snapshot.v2.schema.json says so. Both changes were reviewed.
 
+### 0.2.0 (settings v2)
+
+1. **`strip.only_when_needed` is added** (required, boolean, default false). Because every object is closed, the additive field bumps Settings to v2 under the versioning rule. The shell accepts a complete Settings v1 file, inserts `only_when_needed: false`, rewrites it as v2 and keeps every other value. A v2 file is not valid to a 0.1.16 binary.
+
 ## Conventions that apply to every contract
 
 1. **JSON Schema draft 2020-12**, one self-contained file per contract (no cross-file `$ref`), so any consumer can load a single file. Shared definitions (`ms`, `day`, `tool`, `host`, `instance` and others) are copied into each schema that needs them; a test holds the copies identical.
@@ -117,10 +121,10 @@ The spec gives only "at most 64 rectangles". Filled in:
 - `surface` is `strip` only in v0.1.
 - The core needs geometry only; `kind` and `agent` are optional diagnostics.
 
-## Settings v1 (6.9)
+## Settings v2 (6.9)
 
 - Every group in 6.9 is present and required, so a settings file is always complete; defaults are documented in the schema descriptions and written on first run.
-- **Added `strip.enabled`** (6.2 says the strip is present "while enabled").
+- **Added `strip.enabled`** (6.2 says the strip is present "while enabled") and, in v2, **`strip.only_when_needed`** (default false).
 - `strip.display` is `{ "mode": "auto" }` (the display with the Dock or taskbar, else the primary) or `{ "mode": "named", "name": ... }`.
 - Notification durations are fixed by the spec (re-notify after 5 min, long turn over 2 min), so they are booleans, not numbers.
 - `ambient.idle_minutes` is 5 to 60 or `null` for off; `ambient.shortcut` is an accelerator string or `null`.

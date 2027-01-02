@@ -31,6 +31,11 @@
     "t": {
       "$ref": "#/$defs/ms"
     },
+    "order": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional monotonic producer order. Consumers use it instead of wall time to order copies of this message after a clock rollback. Older producers omit it."
+    },
     "agent": {
       "$ref": "#/$defs/instance",
       "description": "Snapshot agent id. Always paired with tool."

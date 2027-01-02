@@ -170,6 +170,10 @@ pub struct Snapshot {
     /// Schema version, always 2.
     pub schema_version: Version<2>,
     pub t: Ms,
+    /// Monotonic producer order for this copy of the state. It is not wall time, so a clock rollback
+    /// cannot make an old open look newer than the close that followed it. Absent only in older messages.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present")]
+    pub order: Option<u64>,
     /// True while demo mode drives the snapshot.
     pub demo: bool,
     /// At most 64 agents.

@@ -393,7 +393,7 @@ def extra_strip_off():
     # A strip that is switched off costs nothing: no window and no page, also when the displays are checked every 5 s.
     data = OUT / "data-x-strip-off"
     data.mkdir(parents=True, exist_ok=True)
-    shutil.copy(APP_DIR.parent / "fixtures/contracts/settings.v1/valid/005-strip-disabled.json", data / "settings.json")
+    shutil.copy(APP_DIR.parent / "fixtures/contracts/settings.v2/valid/005-strip-disabled.json", data / "settings.json")
     app = App("x-strip-off", exit_after=30)
     try:
         said = app.wait(ev_is("strip_off"), 15)

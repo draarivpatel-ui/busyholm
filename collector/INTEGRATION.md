@@ -75,8 +75,10 @@ Path: `<app data folder>/runtime.json`. The folder is SPEC 6.8: `~/Library/Appli
 
 ## 4. Persistence
 
-`ledger.json` (Ledger v1), `pending-alerts.json`, `codex-resumed.json` (salted IDs for recent Codex resumes and reattachments), `coverage.json` (verified connectors, INT-1: DECISIONS.md), `salt`, `receiver-keys.json`, `runtime.json`: all 0600 in a 0700
+`ledger.json` (Ledger v1), `pending-alerts.json`, `pending-open.json` (earlier requests behind the visible one), `codex-resumed.json` (salted IDs for recent Codex resumes and reattachments), `coverage.json` (verified connectors, INT-1: DECISIONS.md), `salt`, `receiver-keys.json`, `runtime.json`: all 0600 in a 0700
 folder, written only by the collector (one writer per file), via temp file, fsync, rename, directory fsync.
+
+The app shell, not the collector, maintains `announced-requests.json` in the same folder. It writes before a bell rings and again when an answered request leaves the list. The file holds only the agent and request ids of requests Busyholm already alerted you about, also when the bell was off or quiet, so an older request does not ring again after a restart. It is 0600 and uses the same temp file, fsync and rename pattern.
 
 * A pending alert is written BEFORE its `needs_you` Moment is announced, and a counted turn BEFORE the ledger output, so
   anything a window was shown is already on disk. Pure time accrual (working seconds) is flushed every 30 s, so a kill

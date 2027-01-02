@@ -1,8 +1,8 @@
-// Settings window (WP-11): a native-feeling preferences page over Settings v1 (SPEC 6.9).
+// Settings window (WP-11): a native-feeling preferences page over Settings v2 (SPEC 6.9).
 //
 // Rules this file keeps (they are tested):
 //  - `saved` is the last Settings object the core accepted.
-//  - Every change sends a COMPLETE new Settings v1 object (a deep copy of `saved` plus the one
+//  - Every change sends a COMPLETE new Settings v2 object (a deep copy of `saved` plus the one
 //    change) through core.setSettings, never a partial patch. Changes are queued one after the
 //    other so two quick changes cannot overwrite each other.
 //  - On ok: saved = result.settings, controls re-render from it. On error: every control goes back
@@ -22,8 +22,8 @@ const ACCELERATOR = /^[A-Za-z0-9]+(\+[A-Za-z0-9]+)*$/;
 const HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
 const DEFAULTS = {
-  schema_version: 1,
-  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false },
+  schema_version: 2,
+  strip: { enabled: true, display: { mode: "auto" }, height: 112, layer_mode: "on_top", hover_fade: true, show_over_fullscreen: false, only_when_needed: false },
   sky: { mode: "usage_and_clock", hemisphere: "north" },
   sound: { bell: true, volume: 0.7, quiet_hours: null },
   notifications: { needs_you: true, renotify: true, long_turn: true, errors: true },
@@ -686,6 +686,7 @@ function buildStrip() {
 
   const rows = [
     switchRow("strip.enabled", "Show the island strip", "The strip of residents along the edge of your screen."),
+    switchRow("strip.only_when_needed", "Only when needed", "Hides the strip until an agent needs you, fails or hits a limit. A finished turn does not bring it back."),
     displayRow,
     rangeRow("strip.height", "Height", "How tall the strip is.", { min: 72, max: 160, step: 4, format: (v) => v + " px", round: (v) => Math.round(v) }),
     radioRow(
@@ -820,27 +821,61 @@ function renderHistory() {
           : HISTORY;
 }
 
+const DELETE_AGAIN = "Close this and choose Delete everything again.";
+
+/** A refused delete preview cannot be retried inside its own dialog: the token is already used. */
+function deleteAgainError(error) {
+  let text = error || "Busyholm could not delete its data folder.";
+  if (!/preview|changed/i.test(text) || text.includes(DELETE_AGAIN)) return text;
+  text = text.replace(/\s*Please preview again\.\s*$/, "");
+  if (!/[.!?]$/.test(text)) text += ".";
+  return text + " " + DELETE_AGAIN;
+}
+
+function deleteEverythingError(error, notes) {
+  const text = error || "Busyholm could not delete its data folder.";
+  if (notes.length && text === "install manifest: " + notes.join("; ")) {
+    return "Nothing was disconnected or deleted. " + DELETE_AGAIN;
+  }
+  return deleteAgainError(error);
+}
+
 function buildPrivacy() {
   const errEl = h("div.actions-error", { id: "delete-everything-error" });
   const delBtn = h("button.btn.danger", { type: "button", id: "delete-everything" }, icon("warning"), h("span", { text: "Delete everything" }));
-  delBtn.addEventListener("click", () => {
+  delBtn.addEventListener("click", async () => {
     errEl.replaceChildren();
+    if (previewBusy) return;
+    previewBusy = true;
+    let r;
+    try {
+      r = await core.disconnectPreview([]);
+    } finally {
+      previewBusy = false;
+    }
+    if (!r || !r.ok) {
+      fill(errEl, h("p.field-error", { role: "alert" }, icon("warning"), h("span", { text: (r && r.error) || "Busyholm could not check what would be disconnected." })));
+      return;
+    }
+    const notes = (r.preview && r.preview.notes) || [];
+    const token = r.preview && r.preview.token;
     openDialog({
       title: "Delete everything Busyholm keeps?",
       body: [
         h("p.dialog-text", {
-          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
+          text: "Busyholm will first disconnect its hooks and status line from your agents and restore your original settings. Then it will delete its app data folder: ledger.json, the list of requests it already alerted you about, backups/, coverage.json, logs and settings. Busyholm will close when it is done.",
         }),
+        ...notes.map((t) => h("p.file-note", { text: t })),
       ],
       okLabel: "Delete everything",
       okClass: "btn danger solid",
       opener: () => delBtn,
       onConfirm: async () => {
-        const res = await core.deleteEverything();
-        if (!res || !res.ok) return { ok: false, error: (res && res.error) || "Busyholm could not delete its data folder." };
+        const res = await core.deleteEverything(token);
+        if (!res || !res.ok) return { ok: false, error: deleteEverythingError((res && res.error) || "Busyholm could not delete its data folder.", notes) };
         if (res.status && Array.isArray(res.status.parts)) setConnect(res.status);
         else await refreshConnect();
-        announce("All hooks disconnected and Busyholm data folder deleted. Closing Busyholm.");
+        announce("Hooks disconnected and Busyholm's own data deleted. Closing Busyholm.");
         return { ok: true };
       },
     });

@@ -1,6 +1,6 @@
-//! Settings v1 store (SPEC 6.8, 6.9): `settings.json` in the app data folder. The core is the only
+//! Settings v2 store (SPEC 6.8, 6.9): `settings.json` in the app data folder. The core is the only
 //! writer; every write is atomic (temp file, then rename) and validated against the contract.
-//! Defaults follow the Settings v1 schema descriptions and SPEC Revision 1 (ambient is manual,
+//! Defaults follow the Settings v2 schema descriptions and SPEC Revision 1 (ambient is manual,
 //! so `ambient.idle_minutes` is null; autostart is off).
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use busyholm_contracts::settings::*;
 use busyholm_contracts::{Settings, Validate};
 
-/// Written once after the first load that can migrate the audible bell. Settings v1 is closed, so
+/// Written once after the first load that can migrate the audible bell. Settings v2 is closed, so
 /// this one-time migration state cannot be a settings field.
 const SOUND_BELL_MIGRATION: &str = ".sound-bell-migrated-v1";
 
@@ -30,6 +30,7 @@ pub fn defaults() -> Settings {
             layer_mode: LayerMode::OnTop,
             hover_fade: true,
             show_over_fullscreen: false,
+            only_when_needed: false,
         },
         sky: SkySettings { mode: SkyMode::UsageAndClock, hemisphere: Hemisphere::North },
         sound: SoundSettings { bell: true, volume: 0.7, quiet_hours: None },
@@ -71,6 +72,27 @@ fn encode(s: &Settings) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 
+/// Parse current settings, or migrate a complete Settings v1 file. v1 had no
+/// `strip.only_when_needed`; the migrated value starts at the documented default false.
+fn parse_settings(text: &str) -> Option<(Settings, bool)> {
+    if let Ok(s) = busyholm_contracts::from_json::<Settings>(text) {
+        return Some((s, false));
+    }
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("schema_version").and_then(|v| v.as_u64()) != Some(1) {
+        return None;
+    }
+    {
+        let strip = value.get_mut("strip")?.as_object_mut()?;
+        if strip.contains_key("only_when_needed") {
+            return None;
+        }
+        strip.insert("only_when_needed".to_owned(), serde_json::Value::Bool(false));
+    }
+    value["schema_version"] = serde_json::Value::from(2u64);
+    busyholm_contracts::from_value(value).ok().map(|s| (s, true))
+}
+
 impl SettingsStore {
     pub fn load(dir: &Path) -> Result<(SettingsStore, LoadNote), String> {
         let path = dir.join("settings.json");
@@ -97,9 +119,14 @@ impl SettingsStore {
             }
         };
         match std::fs::read(&path) {
-            Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(|text| busyholm_contracts::from_json::<Settings>(text).ok()) {
-                Some(mut s) => {
+            Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(|text| parse_settings(text)) {
+                Some((mut s, migrated)) => {
                     migrate(&mut s);
+                    if migrated {
+                        if let Ok(bytes) = encode(&s) {
+                            let _ = write_atomic(&path, &bytes);
+                        }
+                    }
                     Ok((SettingsStore { path, current: s }, LoadNote::Loaded))
                 }
                 None => {
@@ -143,7 +170,7 @@ impl SettingsStore {
         let mut merged = serde_json::to_value(self.get()).map_err(|e| e.to_string())?;
         let page = serde_json::to_value(edited).map_err(|e| e.to_string())?;
         for (group, fields) in page.as_object().ok_or("invalid settings")? {
-            // Settings v1 has one scalar (schema_version) and groups of fields.
+            // Settings v2 has one scalar (schema_version) and groups of fields.
             if let Some(fields) = fields.as_object() {
                 for (key, value) in fields {
                     if *value != base[group][key] {

@@ -21,6 +21,11 @@
     "t": {
       "$ref": "#/$defs/ms"
     },
+    "order": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional monotonic producer order. Consumers use it instead of wall time to order copies of this message after a clock rollback. Older producers omit it."
+    },
     "demo": {
       "type": "boolean",
       "description": "True while demo mode drives the snapshot. Surfaces show the Demo sign and send no OS notifications."

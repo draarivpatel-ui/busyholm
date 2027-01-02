@@ -34,7 +34,7 @@ test("fixtures exist for all ten contracts", () => {
     "ledger.v1",
     "moment.v1",
     "pending-alerts.v1",
-    "settings.v1",
+    "settings.v2",
     "snapshot.v2",
     "world.v1",
   ]);

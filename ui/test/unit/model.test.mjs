@@ -139,6 +139,16 @@ test('a live answer updates both windows after the clock moves back', () => {
   assert.equal(M.acceptSnapshot({ ...answered, t: now + 1 }, { ...answered, t: now - 100 }, now), false, 'older, after one a moment ahead');
 });
 
+
+test('producer order decides a rollback race even when wall time says otherwise', () => {
+  const t = 1791806400000;
+  const waiting = { t, order: 20, agents: [A({ state: 'needs_you', reason: 'permission' })] };
+  const answered = { t: t - 6000, order: 21, agents: [A({ state: 'working' })] };
+  assert.equal(M.acceptSnapshot(waiting, answered, answered.t + 50), true, 'the newer close is accepted');
+  assert.equal(M.acceptSnapshot(answered, { ...waiting, t: answered.t + 1000 }, answered.t + 50), false, 'the older open cannot reappear');
+  assert.equal(M.acceptSnapshot(waiting, { ...answered, order: 19 }, answered.t + 50), false, 'an older close does not replace a newer open');
+});
+
 test('the history import is shown as counts, and only when there is one', () => {
   assert.equal(M.historyCounts(null), null);
   assert.equal(M.historyCounts({ backfill: null }), null);

@@ -262,14 +262,18 @@ pub fn install_hooks(src: &str, doc: &Doc, st: &Style, tag: &str, groups: &[(Str
 // hooks: remove
 // ---------------------------------------------------------------------------------------------
 
-/// Compare the tagged group wherever it is now. Another tool may have inserted groups
-/// ahead of it or added its own handlers, which disconnect leaves alone.
-pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a [crate::OwnedEntry], written: &J, recorded: &[crate::OwnedEntry]) -> Vec<&'a str> {
+/// Compare a tagged group wherever it is now. Another tool may have inserted groups
+/// ahead of it or added its own handlers, which disconnect leaves alone. A copy moved to
+/// an event the manifest does not name is still Busyholm's entry when its owner tag and words are.
+pub(crate) fn edited_hook_events(src: &str, doc: &Doc, tag: &str, owned: &[crate::OwnedEntry], written: &J, recorded: &[crate::OwnedEntry]) -> Vec<String> {
     let Some(hooks) = doc.root.last("hooks").and_then(|(_, m)| m.value.as_obj()) else { return Vec::new() };
-    owned.iter().filter_map(|entry| {
-        let event = entry.event.as_deref()?;
-        let groups = hooks.last(event)?.1.value.as_arr()?;
-        groups.items.iter().any(|g| {
+    let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
+    let mut edited = Vec::new();
+    for member in &hooks.members {
+        let event = member.key.as_str();
+        let Some(groups) = member.value.as_arr() else { continue };
+        let specific: Vec<_> = owned.iter().filter(|entry| entry.event.as_deref() == Some(event)).collect();
+        let changed = groups.items.iter().any(|g| {
             if !group_has_ours(src, g, tag) {
                 return false;
             }
@@ -280,16 +284,26 @@ pub(crate) fn edited_hook_events<'a>(src: &str, doc: &Doc, tag: &str, owned: &'a
             if !takeable {
                 return false;
             }
-            let hash = |v: &Value| sha256_hex(canonical_json(v).as_bytes());
-            if hash(&group) == entry.sha256 {
+            let recorded_here = |v: &Value| {
+                if !specific.is_empty() {
+                    specific.iter().any(|entry| hash(v) == entry.sha256)
+                } else {
+                    owned.iter().any(|entry| hash(v) == entry.sha256)
+                }
+            };
+            if recorded_here(&group) {
                 return false;
             }
             if let Some(handlers) = group["hooks"].as_array_mut() {
                 handlers.retain(|h| value_is_ours(h, tag));
             }
-            hash(&group) != entry.sha256
-        }).then_some(event)
-    }).collect()
+            !recorded_here(&group)
+        });
+        if changed {
+            edited.push(member.key.clone());
+        }
+    }
+    edited
 }
 
 /// Remove every handler that carries `tag` and that `take` agrees to, and the matcher groups, event arrays and `hooks` object that

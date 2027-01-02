@@ -988,6 +988,28 @@ fn an_edited_hook_or_added_status_line_is_named_before_it_is_removed() {
     assert_eq!(parse(&sb.read_settings()), json!({}));
 }
 
+
+/// Copying a Busyholm group to another event does not put it outside the warning. The copied
+/// timeout is the user's edit, so Disconnect and Delete everything must name it before removal.
+#[test]
+fn an_edited_copy_under_another_event_is_named_before_it_is_removed() {
+    for delete in [false, true] {
+        let sb = sandbox();
+        sb.write_settings(b"{}\n");
+        sb.install(&[Component::ClaudeHooks]);
+        let mut v = parse(&sb.read_settings());
+        let mut copy = v["hooks"]["Stop"][0].clone();
+        copy["hooks"][0]["timeout"] = 23.into();
+        v["hooks"]["PreCompact"] = json!([copy]);
+        std::fs::write(sb.settings(), v.to_string()).unwrap();
+
+        let plan = sb.installer().plan_disconnect(&[]).unwrap();
+        assert!(plan.notes.iter().any(|n| n.contains("will remove") && n.contains("PreCompact")), "delete={delete}: {:?}", plan.notes);
+        if delete { sb.installer().delete_everything().unwrap(); } else { sb.installer().apply(&plan).unwrap(); }
+        assert_eq!(parse(&sb.read_settings()), json!({}), "delete={delete}");
+    }
+}
+
 /// Two handlers may share one event name. Removing the edited copy must not make the wrapped copy lose
 /// its manifest record or its explanatory note.
 #[test]

@@ -52,6 +52,55 @@ fn a_limit_survives_a_restart_until_its_reset() {
     assert_ne!(restart(NOW + 90 * MINUTE, &lines).1, AgentState::Limited, "after a finished turn");
 }
 
+
+#[test]
+fn a_restored_permission_is_not_cleared_by_another_calls_output_after_rebuild() {
+    let wall = NOW + 3_000;
+    let clock = Arc::new(FakeClock::new(wall));
+    let ctx = AdapterContext { clock: clock.clone(), identities: IdentityHasher::new(collector::private_io::random().unwrap()) };
+    let mut adapter = CodexAdapter::new();
+    let agent = ctx.instance(Tool::Codex, "main");
+    let saved = json!({
+        "schema_version": 1, "privacy": {"containsText": false}, "saved_at": NOW,
+        "alerts": [{
+            "agent": agent, "tool": "codex", "host": "cli",
+            "root_id": adapter.root_id(&ctx), "account_id": null,
+            "session_id": ctx.instance(Tool::Codex, "main"),
+            "request_id": null, "reason": "permission", "since": NOW,
+            "last_confirmed_at": NOW,
+        }],
+    });
+    let mut core = Collector::new(clock, 1);
+    core.restore_pending(serde_json::from_value(saved).unwrap()).unwrap();
+
+    let lines = [
+        session(NOW),
+        (NOW + 1_000, "response_item", json!({"type": "function_call", "name": "exec_command", "call_id": "other"})),
+        (NOW + 2_000, "response_item", json!({"type": "function_call_output", "call_id": "other", "output": "done"})),
+    ];
+    let mut stream = RolloutStream::default();
+    let mut history = Vec::new();
+    for (at, kind, payload) in lines {
+        let line = serde_json::to_vec(&json!({"timestamp": at, "type": kind, "payload": payload})).unwrap();
+        history.extend(adapter.decode_record(&mut stream, &line, &ctx).unwrap());
+    }
+    core.rebuild(history).unwrap();
+    let id = ctx.instance(Tool::Codex, "main");
+    let state = core.snapshot().agents.iter().find(|a| a.id == id).expect("known thread").state;
+    assert_eq!(state, AgentState::NeedsYou, "a copied output cannot answer a permission this run never saw open");
+}
+
+#[test]
+fn copied_outputs_in_a_fork_do_not_make_a_restarted_chat_working() {
+    let lines = [
+        session(NOW),
+        (NOW + 500, "session_meta", json!({"id": "parent", "source": "cli", "timestamp": NOW})),
+        (NOW + 1_000, "response_item", json!({"type": "function_call", "name": "exec_command", "call_id": "copied"})),
+        (NOW + 2_000, "response_item", json!({"type": "function_call_output", "call_id": "copied", "output": "done"})),
+    ];
+    assert_ne!(restart(NOW + 3_000, &lines).1, AgentState::Working, "the fork did not run that command in this Busyholm run");
+}
+
 #[test]
 fn a_clock_set_back_does_not_reorder_the_log() {
     let back = NOW - 5 * MINUTE;

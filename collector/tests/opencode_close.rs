@@ -196,3 +196,51 @@ fn a_restored_opencode_wait_does_not_hide_a_new_limit_but_a_confirmed_one_does()
         assert_eq!(c.snapshot().agents[0].state, expected, "confirmed={confirmed}");
     }
 }
+
+/// Two overlapping requests survive a collector restart. The visible one stays in the v1 file an
+/// older Busyholm can read; the one behind it comes back from the sidecar.
+#[test]
+fn a_restart_brings_back_every_open_opencode_request() {
+    let clock = Arc::new(FakeClock::new(NOW));
+    let mut original = Collector::new(clock.clone(), 7);
+    original.ingest(event("session_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("turn_start", 1, None, clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("needs_permission", 1, Some(70), clock.now_ms())).unwrap();
+    clock.advance(1000);
+    original.ingest(event("needs_answer", 1, Some(71), clock.now_ms())).unwrap();
+    assert_eq!(original.snapshot().agents[0].request_id, Some(hex(71)));
+
+    let visible = original.pending_alerts();
+    visible.validate().unwrap();
+    assert_eq!(visible.alerts.len(), 1, "the older file format keeps one visible alert for the session");
+    let open = original.pending_open();
+    open.validate().unwrap();
+    assert_eq!(open.entries.len(), 1);
+    assert_eq!(open.entries[0].request_id, hex(70));
+
+    let wire = serde_json::to_string(&visible).unwrap();
+    assert!(!wire.contains(&hex(70)), "the hidden prompt is not written into the v1 file older versions read");
+    let disk_visible: collector::contracts::pending_alerts::PendingAlerts = serde_json::from_str(&wire).unwrap();
+    assert!(disk_visible.open.is_empty());
+    let mut disk = Collector::new(clock.clone(), 7);
+    disk.restore_pending(disk_visible).unwrap();
+    disk.restore_open(open).unwrap();
+    assert_eq!(disk.pending_open().entries.len(), 1, "the sidecar restores what the v1 file cannot hold");
+
+    let mut c = Collector::new(clock.clone(), 7);
+    c.restore_pending(visible).unwrap();
+    assert_eq!(c.snapshot().attention.needs_you, 1);
+    clock.advance(1000);
+    c.ingest(event("answered", 1, Some(71), clock.now_ms())).unwrap();
+    let snap = c.snapshot();
+    assert_eq!(snap.attention.needs_you, 1, "the older request is still open after the newer answer");
+    assert_eq!(snap.agents[0].state, AgentState::NeedsYou);
+    assert_eq!(snap.agents[0].request_id, Some(hex(70)));
+    clock.advance(1000);
+    c.ingest(event("answered", 1, Some(70), clock.now_ms())).unwrap();
+    let snap = c.snapshot();
+    assert_eq!(snap.attention.needs_you, 0);
+    assert_eq!(snap.agents[0].state, AgentState::Working);
+}

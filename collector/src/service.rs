@@ -1,6 +1,6 @@
 use std::{io,path::{Path,PathBuf},sync::Arc,time::Duration};
 use busyholm_contracts::{Ledger,Validate,pending_alerts::PendingAlerts};
-use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,origin::OriginSink,
+use crate::{CoverageFile,AdapterContext,AdapterRouter,Clock,Collector,CollectorInput,CollectorOutput,EventBus,HookMapper,IdentityHasher,Receiver,ReceiverCredentials,private_io,origin::OriginSink,pending::{self,PendingOpenRequests},
     ledger::{Calendar,LocalCalendar}};
 
 pub struct ServiceConfig {
@@ -138,6 +138,11 @@ pub fn run_service(
             .map(|mut p|{p.alerts.retain(|a|config.booted_at.map_or(true,|at|a.last_confirmed_at>=at));p}).and_then(|p|core.restore_pending(p).ok());
         if loaded.is_none() {quarantine(&pending_path);}
     }
+    let open_path=config.data_dir.join(pending::FILE_NAME);
+    if std::fs::symlink_metadata(&open_path).is_ok() {
+        let loaded=private_io::read_json::<PendingOpenRequests>(&open_path,256*1024).ok().and_then(|p|core.restore_open(p).ok());
+        if loaded.is_none() {quarantine(&open_path);}
+    }
     let resumed_path=config.data_dir.join("codex-resumed.json");
     if std::fs::symlink_metadata(&resumed_path).is_ok() {
         let loaded=private_io::read_json(&resumed_path,64*1024).ok().and_then(|ids|core.restore_resumed_sessions(ids).ok());
@@ -160,6 +165,9 @@ pub fn run_service(
     }
     rebuild_outputs.extend(core.tick());
     // What is on disk; `None` when it could not be saved. As in the live loop, saving comes before announcing.
+    // The sidecar goes first: it is meaningless without its visible alert, never the other way round.
+    let first_open=core.pending_open();first_open.validate().map_err(|_|io::ErrorKind::InvalidData)?;
+    let mut open_entries=save(&open_path,&first_open,&mut failing).then_some(first_open.entries);
     let first=core.pending_alerts();first.validate().map_err(|_|io::ErrorKind::InvalidData)?;
     let mut pending=save(&pending_path,&first,&mut failing).then_some(first.alerts);
     let first=core.coverage_record();
@@ -208,6 +216,8 @@ pub fn run_service(
             if &resumed!=core.resumed_sessions()&&save(&resumed_path,core.resumed_sessions(),&mut failing) {
                 resumed=core.resumed_sessions().clone();
             }
+            let current_open=core.pending_open();
+            if open_entries.as_ref()!=Some(&current_open.entries)&&save(&open_path,&current_open,&mut failing) {open_entries=Some(current_open.entries);}
             let current=core.pending_alerts();
             if pending.as_ref()!=Some(&current.alerts)&&save(&pending_path,&current,&mut failing) {pending=Some(current.alerts);}
             let current=core.coverage_record();
@@ -229,10 +239,11 @@ pub fn run_service(
         // Every file gets its try, also when an earlier one failed.
         let ledger=private_io::atomic_json(&ledger_path,core.ledger());
         roll_backup(&config.data_dir,clock.as_ref(),core.ledger(),&mut backed_up);
+        let open=private_io::atomic_json(&open_path,&core.pending_open());
         let alerts=private_io::atomic_json(&pending_path,&core.pending_alerts());
         let record=private_io::atomic_json(&coverage_path,&core.coverage_record());
         let resumed=private_io::atomic_json(&resumed_path,core.resumed_sessions());
-        ledger.and(alerts).and(record).and(resumed)?;
+        ledger.and(open).and(alerts).and(record).and(resumed)?;
         for o in outputs {let _=output(o);}
         let _=output(CollectorOutput::Ledger(core.ledger().clone()));
     }

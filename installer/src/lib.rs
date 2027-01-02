@@ -1752,6 +1752,8 @@ const KNOWN_TOP_FILES: &[&str] = &[
     "ledger.json.corrupt",
     "pending-alerts.json",
     "pending-alerts.json.corrupt",
+    "pending-open.json",
+    "pending-open.json.corrupt",
     "coverage.json",
     "coverage.json.corrupt",
     "codex-resumed.json",

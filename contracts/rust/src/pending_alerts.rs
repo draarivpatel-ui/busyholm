@@ -33,6 +33,23 @@ pub struct PendingAlert {
     pub last_confirmed_at: Ms,
 }
 
+
+/// One keyed OpenCode prompt hidden behind the visible alert of `agent`. This is not part of the
+/// v1 file: serde skips it there so the file stays readable by older Busyholm versions. The collector
+/// carries it in memory for a restart-shaped handoff and writes it to its private sidecar for disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenRequest {
+    /// Snapshot agent id whose visible alert this prompt waits behind.
+    pub agent: String,
+    pub request_id: String,
+    pub reason: NeedsYouReason,
+    /// When the prompt started waiting.
+    pub since: u64,
+    /// The last time a fresh signal confirmed it.
+    pub last_confirmed_at: u64,
+}
+
 /// The pending-alerts file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +60,9 @@ pub struct PendingAlerts {
     pub saved_at: Ms,
     /// One record per agent waiting on the user (at most 64, unique by agent).
     pub alerts: Vec<PendingAlert>,
+    /// OpenCode prompts behind those visible alerts. Never written to this v1 file.
+    #[serde(skip)]
+    pub open: Vec<OpenRequest>,
 }
 
 impl Validate for PendingAlerts {

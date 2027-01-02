@@ -4,7 +4,7 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
-use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT}};
+use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT},pending::{OpenRequest,PendingOpenRequests}};
 use jiff::ToSpan;
 // A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
 fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
@@ -34,7 +34,7 @@ struct Instance {
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
     // Only the latest request is visible. Older OpenCode prompts can still be open.
-    opencode_pending:Vec<(String,NeedsYouReason)>,
+    opencode_pending:Vec<OpenRequest>,
     /// The turn counts as over only because the agent was silent for 90 s: when that turn started. A long command
     /// or a long thought is silent too, so the next sign of life opens the turn again.
     silent_turn:Option<u64>,
@@ -609,12 +609,13 @@ impl Collector {
         let matched_request=i.view.request_id.is_none()||e.request_id==i.view.request_id||matches_restored_codex_question(i,&e)||(e.request_id.is_none()&&e.kind!=E::ToolEnd);
         if answering&&e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&e.kind==E::Answered {
             if let Some(id)=&e.request_id {
-                i.opencode_pending.retain(|(other,_)|other!=id);
+                i.opencode_pending.retain(|other|other.request_id.as_str()!=id.as_str());
             }
             if matched_request {
-                if let Some((request,reason))=i.opencode_pending.pop() {
-                    // It already rang when it opened. Keep the agent waiting silently.
-                    i.view.request_id=Some(request);i.view.reason=Some(reason);
+                if let Some(request)=i.opencode_pending.pop() {
+                    // It already rang when it opened. Keep the agent waiting silently, with its own age.
+                    i.view.request_id=Some(request.request_id);i.view.reason=Some(request.reason);
+                    i.view.since=request.since.min(wall);i.confirmed_at=request.last_confirmed_at;i.alert_at=request.last_confirmed_at;
                     self.dirty=true;return Ok(self.emit(moments));
                 }
             }
@@ -707,10 +708,10 @@ impl Collector {
                     if !same {
                         if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
                             if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
-                                if i.opencode_pending.iter().any(|(id,_)|id==next) {return Ok(self.emit(moments));}
+                                if i.opencode_pending.iter().any(|open|open.request_id.as_str()==next.as_str()) {return Ok(self.emit(moments));}
                                 // Bound live request memory like the hook adapters in waits.rs.
                                 if i.opencode_pending.len()==63 {i.opencode_pending.remove(0);}
-                                i.opencode_pending.push((current.clone(),reason));
+                                i.opencode_pending.push(OpenRequest{agent:e.instance.clone(),request_id:current.clone(),reason,since:i.view.since,last_confirmed_at:i.confirmed_at});
                             }
                         }
                         // After a clock rollback the session must still start no later than this request.
@@ -964,7 +965,29 @@ impl Collector {
         // older can close the alert after a restart, and the file stays in order.
         let waiting=||self.instances.values().filter(|i|i.view.state==S::NeedsYou);
         let saved_at=waiting().map(|i|i.confirmed_at).fold(self.clock.now_ms(),u64::max);
-        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+        PendingAlerts{schema_version:Version,privacy:Privacy::default(),saved_at,open:self.pending_open().entries,alerts:waiting().map(|i|PendingAlert{agent:i.view.id.clone(),tool:i.view.tool,host:i.view.host,root_id:i.view.root_id.clone(),account_id:i.view.account_id.clone(),session_id:i.view.session_id.clone(),request_id:i.view.request_id.clone(),reason:i.view.reason.unwrap(),since:i.view.since.min(i.confirmed_at),last_confirmed_at:i.confirmed_at}).collect()}
+    }
+    /// The keyed OpenCode prompts waiting behind the visible one, for the private sidecar.
+    /// The visible alert of each agent stays in `pending_alerts` in the form older versions read.
+    pub fn pending_open(&self)->PendingOpenRequests {
+        let mut entries=Vec::new();
+        for i in self.instances.values().filter(|i|i.view.state==S::NeedsYou) {
+            entries.extend(i.opencode_pending.iter().cloned());
+        }
+        let saved_at=entries.iter().map(|r|r.last_confirmed_at).fold(self.clock.now_ms(),u64::max);
+        PendingOpenRequests::new(saved_at,entries)
+    }
+    /// Restores the sidecar after `restore_pending`. Prompts whose visible alert was not restored
+    /// (a file written by hand, or one part missing) are ignored; malformed ids reject the file.
+    pub fn restore_open(&mut self,pending:PendingOpenRequests)->Result<(),CoreError> {
+        pending.validate().map_err(|_|CoreError::InvalidEvent)?;
+        for request in pending.entries {
+            let Some(i)=self.instances.get_mut(&request.agent) else {continue};
+            if i.view.state!=S::NeedsYou||i.view.request_id.as_ref()==Some(&request.request_id) {continue;}
+            if i.opencode_pending.iter().any(|open|open.request_id==request.request_id) {continue;}
+            if i.opencode_pending.len()<63 {i.opencode_pending.push(request);}
+        }
+        self.dirty=true;Ok(())
     }
     pub fn restore_pending(&mut self,pending:PendingAlerts)->Result<(),CoreError> {
         pending.validate().map_err(|_|CoreError::InvalidEvent)?;let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();
@@ -974,6 +997,9 @@ impl Collector {
             let mut a=a;a.since=a.since.min(a.last_confirmed_at).min(wall);
             let e=AgentEvent{v:Version,agent:a.tool,instance:a.agent.clone(),parent:None,root_id:a.root_id,account_id:a.account_id,session_id:a.session_id,turn_id:None,request_id:a.request_id,host:a.host,kind:E::NeedsPermission,source:EventSource::Hook,confidence:Confidence::Inferred,t:wall,et:None,detail:None,usage:None,limit:None,tokens_delta:None};
             self.ensure(&e,wall,mono,false)?;let i=self.instances.get_mut(&a.agent).unwrap();i.view.started_at=a.since;i.state(S::NeedsYou,a.since,mono,Confidence::Inferred);i.view.reason=Some(a.reason);i.view.request_id=e.request_id;i.restored=true;i.confirmed_at=a.last_confirmed_at;i.alert_at=a.last_confirmed_at;i.waiting_earned=false;
+        }
+        if !pending.open.is_empty() {
+            self.restore_open(PendingOpenRequests::new(wall,pending.open))?;
         }
         self.dirty=true;Ok(())
     }

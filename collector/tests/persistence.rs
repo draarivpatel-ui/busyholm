@@ -15,6 +15,12 @@ fn event(kind:&str,turn:&str)->String {
         "session_id":null,"turn_id":format!("{:032x}",turn.bytes().fold(0u128,|a,b|a*31+b as u128)),"request_id":null,
         "host":"cli","kind":kind,"source":"hook","confidence":"exact","t":1791806400000_u64}).to_string()
 }
+
+fn opencode_event(kind:&str,request:Option<u64>)->String {
+    json!({"v":1,"agent":"opencode","instance":format!("{:032x}",1),"parent":null,"root_id":format!("{:032x}",3),"account_id":null,
+        "session_id":null,"turn_id":null,"request_id":request.map(|r|format!("{r:032x}")),
+        "host":"cli","kind":kind,"source":"plugin","confidence":"exact","t":1791806400000_u64}).to_string()
+}
 struct Sidecar {child:Child,lines:mpsc::Receiver<Value>}
 impl Sidecar {
     fn start(data:&Path)->Sidecar {
@@ -97,15 +103,71 @@ fn files_stay_valid_whenever_the_process_is_killed() {
         }
         std::thread::sleep(Duration::from_millis(round*4));
         s.kill9();
-        for name in ["ledger.json","pending-alerts.json"] {
+        for name in ["ledger.json","pending-alerts.json","pending-open.json"] {
             let path=data.join(name);if !path.exists() {continue;}
             let bytes=std::fs::read(&path).unwrap();
             if name=="ledger.json" {let l:Ledger=serde_json::from_slice(&bytes).expect("ledger torn");l.validate().unwrap();}
-            else {let p:PendingAlerts=serde_json::from_slice(&bytes).expect("pending torn");p.validate().unwrap();}
+            else if name=="pending-alerts.json" {let p:PendingAlerts=serde_json::from_slice(&bytes).expect("pending torn");p.validate().unwrap();}
+            else {let p:collector::PendingOpenRequests=serde_json::from_slice(&bytes).expect("open sidecar torn");p.validate().unwrap();}
             assert_eq!(mode(&path),0o600);
         }
     }
     assert!(turns(&data)>=1);
+}
+
+
+#[test]
+fn two_opencode_prompts_survive_a_sigkill_restart_on_disk() {
+    let data=scratch("kill-opencode-open");
+    let id70=format!("{:032x}",70);let id71=format!("{:032x}",71);
+    let mut s=Sidecar::start(&data);
+    s.send(&opencode_event("session_start",None));
+    s.send(&opencode_event("turn_start",None));
+    s.send(&opencode_event("needs_permission",Some(70)));
+    s.wait_moment("needs_you");
+    s.send(&opencode_event("needs_answer",Some(71)));
+    s.wait_moment("needs_you");
+    s.kill9();
+
+    let pending:PendingAlerts=serde_json::from_slice(&std::fs::read(data.join("pending-alerts.json")).unwrap()).unwrap();
+    pending.validate().unwrap();
+    assert_eq!(pending.alerts.len(),1,"the v1 file still holds only the visible prompt");
+    assert_eq!(pending.alerts[0].request_id.as_deref(),Some(id71.as_str()));
+    let wire=std::fs::read_to_string(data.join("pending-alerts.json")).unwrap();
+    assert!(!wire.contains(&id70),"the older prompt is not in the v1 file");
+    let open:collector::PendingOpenRequests=serde_json::from_slice(&std::fs::read(data.join("pending-open.json")).unwrap()).unwrap();
+    open.validate().unwrap();
+    assert_eq!(open.entries.len(),1);
+    assert_eq!(open.entries[0].request_id,id70);
+    assert_eq!(mode(&data.join("pending-open.json")),0o600);
+
+    let mut s=Sidecar::start(&data);
+    let end=Instant::now()+Duration::from_secs(5);let mut restored=false;
+    while Instant::now()<end&&!restored {
+        if let Ok(v)=s.lines.recv_timeout(Duration::from_millis(50)) {
+            restored=v["type"]=="snapshot"&&v["data"]["attention"]["needs_you"]==1&&v["data"]["agents"][0]["request_id"].as_str()==Some(id71.as_str());
+        }
+    }
+    assert!(restored,"restart did not restore the visible prompt");
+    std::thread::sleep(Duration::from_millis(300));
+    s.send(&opencode_event("answered",Some(71)));
+    let end=Instant::now()+Duration::from_secs(5);let mut older_visible=false;
+    while Instant::now()<end&&!older_visible {
+        if let Ok(bytes)=std::fs::read(data.join("pending-alerts.json")) {
+            if let Ok(p)=serde_json::from_slice::<PendingAlerts>(&bytes) {
+                older_visible=p.alerts.len()==1&&p.alerts[0].request_id.as_deref()==Some(id70.as_str());
+            }
+        }
+        if !older_visible {std::thread::sleep(Duration::from_millis(10));}
+    }
+    assert!(older_visible,"the older prompt did not become visible after the newer answer");
+    s.send(&opencode_event("answered",Some(70)));
+    s.wait_moment("answered");
+    s.finish();
+    let pending:PendingAlerts=serde_json::from_slice(&std::fs::read(data.join("pending-alerts.json")).unwrap()).unwrap();
+    assert!(pending.alerts.is_empty());
+    let open:collector::PendingOpenRequests=serde_json::from_slice(&std::fs::read(data.join("pending-open.json")).unwrap()).unwrap();
+    assert!(open.entries.is_empty());
 }
 
 #[test]
@@ -128,7 +190,7 @@ fn torn_or_foreign_files_are_moved_aside_and_stale_temp_files_removed() {
     assert!(fresh.exists(),"a recent temp file may belong to a live writer");
     s.finish();
     assert_eq!(turns(&data),0,"the service starts a fresh valid ledger");
-    for name in ["ledger.json","pending-alerts.json","runtime.json","receiver-keys.json","salt"] {
+    for name in ["ledger.json","pending-alerts.json","pending-open.json","runtime.json","receiver-keys.json","salt"] {
         let p=data.join(name);if p.exists() {assert_eq!(mode(&p),0o600,"{name}");}
     }
     assert_eq!(mode(&data),0o700);

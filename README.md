@@ -107,6 +107,8 @@ One renderer test drives headless Chrome and fails with "Playwright not found" u
 
 ## Privacy
 
+While a wait is open, `pending-alerts.json` and OpenCode's `pending-open.json` hold only ids, the kind of wait and times, so a restart can bring the wait back. They hold no prompt, reply, code or path text, are readable only by your user account and are removed with Busyholm's data.
+
 `npm run privacy:check -- <dir>` fails if any privacy canary appears in a file name or file content under `<dir>`. The agent-side fixtures plant a canary in every content field (prompts, replies, tool input, paths, ids, account fields), so a leak anywhere in the pipeline is caught. `python3 tools/verify/run.py all` additionally scans the source for networking APIs, samples real sockets while the shim and collector run, and checks third-party licences. See [`tools/verify/README.md`](tools/verify/README.md).
 
 ## License

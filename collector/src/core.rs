@@ -33,6 +33,8 @@ struct Instance {
     asked_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
     // Only projected into the snapshot. Never a pending alert or a ledger event.
     claude_dialog:Option<(NeedsYouReason,u64)>,
+    // Wall time of the answer, monotonic deadline to show an unchanged file again.
+    claude_hold:Option<(u64,u64)>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
@@ -189,7 +191,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
-            claude_dialog:None,
+            claude_dialog:None,claude_hold:None,
             opencode_pending:Vec::new(),
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
@@ -451,7 +453,13 @@ impl Collector {
         if stale!=self.usage_stale {self.usage_stale=stale;self.dirty=true;}
         let runouts=self.usage.runouts_at(wall,now);
         if runouts!=self.usage_runouts {self.usage_runouts=runouts;self.dirty=true;}
-        for i in self.instances.values_mut() {if i.reveal_at.is_some_and(|t|t<=now){i.reveal_at=None;self.dirty=true;}}
+        for i in self.instances.values_mut() {
+            if i.reveal_at.is_some_and(|t|t<=now){i.reveal_at=None;self.dirty=true;}
+            if i.claude_hold.is_some_and(|(_,until)|until<=now) {
+                i.claude_hold=None;
+                self.dirty|=i.claude_dialog.is_some();
+            }
+        }
         // Bounded privacy-safe dedup memory, retained for a full day.
         self.completed.retain(|_,t|now.saturating_sub(*t)<86400000);
         self.answered.retain(|_,t|now.saturating_sub(*t)<86400000);
@@ -472,6 +480,7 @@ impl Collector {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
         if claude_dialog::observation(&e) {
             let moments=self.observe_dialog(&e,wall,mono)?;
+            if !moments.is_empty() {self.hold_dialog(&e.instance,wall,mono);}
             return Ok(self.emit(moments));
         }
         if e.kind==E::UsageSample {
@@ -657,6 +666,8 @@ impl Collector {
         if e.session_id.is_some(){i.view.session_id=e.session_id.clone();}
         let main=i.view.parent.is_none();
         let idle_notification=e.detail.as_ref().is_some_and(|d|d.notification==Some(Notification::IdlePrompt));
+        let waiting_session=(e.agent==Tool::Claude&&i.view.state==S::NeedsYou)
+            .then(||i.view.session_id.clone().unwrap_or_else(||e.instance.clone()));
         let answering=i.view.state==S::NeedsYou&&matches!(e.kind,E::Answered|E::ToolEnd|E::TurnStart);
         // A tool result answers a keyed request only with the same id: an idless one may be a parallel tool's (r1
         // H4c, at the collector boundary for every adapter). An unkeyed alert, a new prompt or an inferred answer
@@ -678,11 +689,6 @@ impl Collector {
             }
         }
         if answering&&matched_request {
-            // A helper's result cannot answer the main session's dialog.
-            if e.agent==Tool::Claude&&e.request_id.is_some()&&e.request_id==i.view.request_id
-                &&i.claude_dialog.is_some_and(|(reason,_)|Some(reason)==i.view.reason) {
-                i.claude_dialog=None;
-            }
             let mut m=notice(M::Answered,wall,Some(i));m.request_id=i.view.request_id.clone().or(e.request_id.clone());
             if i.waiting_earned&&i.waiting_at.is_some_and(|at|mono.saturating_sub(at)<=60000) {self.quick=self.quick.saturating_add(1);}
             if let Some(r)=i.view.request_id.as_ref().or(e.request_id.as_ref()) {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}
@@ -833,6 +839,11 @@ impl Collector {
             }
             E::ProcessDown|E::UsageSample=>{}
         }
+        if let Some(session)=waiting_session {
+            if self.instances.get(&e.instance).is_none_or(|i|i.view.state!=S::NeedsYou) {
+                self.hold_dialog(&session,wall,mono);
+            }
+        }
         self.dirty=true;
         while self.completed.len()>4096 {let key=self.completed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.completed.remove(&key);}
         while self.failed.len()>4096 {let key=self.failed.iter().min_by_key(|(_,t)|*t).unwrap().0.clone();self.failed.remove(&key);}
@@ -858,7 +869,7 @@ impl Collector {
         let now=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let mut agents:Vec<_>=self.instances.values().map(|i|{
             let mut a=i.view.clone();if i.reveal_at.is_some_and(|at|mono<at)&&matches!(a.state,S::Working|S::YourTurn|S::Idle){a.state=S::Starting;a.since=a.started_at;a.reason=None;a.activity=None;}
-            if let Some((reason,since))=i.claude_dialog {
+            if let Some((reason,since))=i.claude_dialog.filter(|_|i.claude_hold.is_none_or(|(_,until)|mono>=until)) {
                 if a.state!=S::NeedsYou&&!self.child_in(&a.id,&[S::NeedsYou])
                     &&self.connectors.get(&(a.tool,a.root_id.clone())).is_some_and(|c|c.hooks==HooksStatus::Installed) {
                     a.state=S::NeedsYou;a.reason=Some(reason);a.since=since.max(a.started_at);
@@ -980,6 +991,9 @@ impl Collector {
     /// statuses keep it, because a delivered hook event beats an inference from config files.
     pub fn set_hooks(&mut self,tool:Tool,status:HooksStatus) {
         let previous=self.told.insert(tool,status);
+        if tool==Tool::Claude&&status==HooksStatus::Installed&&previous!=Some(status) {
+            for i in self.instances.values_mut() {i.claude_hold=None;}
+        }
         for ev in self.evidence.iter_mut().filter(|(k,_)|k.0==tool).map(|(_,e)|e) {
             if matches!(status,HooksStatus::Missing|HooksStatus::Unsupported) {ev.verified_at=None;ev.hooked=false;ev.last_hook=None;ev.candidates.clear();ev.misses=0;}
             else if status==HooksStatus::Installed&&previous!=Some(HooksStatus::Installed) {ev.candidates.clear();ev.misses=0;}
@@ -1094,7 +1108,11 @@ impl Collector {
     pub fn next_wake_ms(&self)->u64 {
         let mono=self.clock.monotonic_ms();let wall=self.clock.now_ms();let mut due=Vec::new();
         if self.dirty {due.push(self.last_snapshot.map_or(mono,|last|last+250));}
-        for (id,i) in self.instances.iter(){if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}if let Some(at)=i.reveal_at{due.push(at);}}
+        for (id,i) in self.instances.iter(){
+            if let Some((at,_))=i.deadline(self.child_waiting(id)){due.push(at);}
+            if let Some(at)=i.reveal_at{due.push(at);}
+            if let Some((_,until))=i.claude_hold{due.push(until);}
+        }
         for ev in self.evidence.values() {for c in &ev.candidates {due.push(c+HOOK_GRACE_MS+1);}}
         if let Some(at)=self.usage.next_change_at(wall,mono){due.push(mono+at.saturating_sub(wall));}
         due.into_iter().min().map_or(30000,|at|at.saturating_sub(mono).min(30000))

@@ -579,13 +579,19 @@ impl Core {
                     return;
                 }
                 let enabled = me2.settings().strip.only_when_needed;
-                let should_hide = enabled && {
-                    let st = me2.strip.lock().unwrap();
-                    st.attention_known && !st.needed && st.only_hide_at == Some(at)
+                // Check and hide under one lock: a need that arrives in between must find the reason
+                // set and take it away again, never see "not hidden yet" and then be hidden.
+                let hide = enabled && {
+                    let mut st = me2.strip.lock().unwrap();
+                    let calm = st.attention_known && !st.needed && st.only_hide_at == Some(at);
+                    if calm {
+                        st.only_hide_at = None;
+                        st.hidden.insert(Hide::OnlyWhenNeeded);
+                    }
+                    calm
                 };
-                if should_hide {
-                    me2.strip.lock().unwrap().only_hide_at = None;
-                    me2.set_hidden(Hide::OnlyWhenNeeded, true);
+                if hide {
+                    me2.apply_visibility();
                 }
             });
         });

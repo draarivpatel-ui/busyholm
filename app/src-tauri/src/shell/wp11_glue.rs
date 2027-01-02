@@ -191,8 +191,9 @@ fn write_announced_requests(data_dir: &Path, entries: &[(String, String)]) -> Re
 }
 
 fn persist_announced(st: &tauri::State<'_, Wp11>) {
-    let entries = st.notifier.lock().unwrap().announced_requests();
+    // The saved lock comes first, so of two callers the later write always has the newer list.
     let mut saved = st.announced_saved.lock().unwrap();
+    let entries = st.notifier.lock().unwrap().announced_requests();
     if *saved == entries {
         return;
     }

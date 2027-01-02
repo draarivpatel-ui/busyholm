@@ -1,0 +1,51 @@
+name: Desktop behavior comparison
+on:
+  push:
+    branches: [proof/ast-bus14-1]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: cases
+          sparse-checkout: proof-cases
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: base
+          ref: 35b0751853370454d782052e4f8a97205fa32ca8
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: head
+          ref: 366e3f2875f87db011c8e23b09f7d6e70f08c7d9
+          persist-credentials: false
+      - name: Check settings and Details
+        run: |
+          set -eu
+          cases=$PWD/cases/proof-cases
+          mkdir -p "$RUNNER_TEMP/fake"
+          export CARGO_PROFILE_TEST_DEBUG=0
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="env -i PATH=$PATH HOME=$RUNNER_TEMP/fake"
+          failed=0
+          for version in base head; do
+            pushd "$version"
+            echo "CHECK installer $version $(git rev-parse HEAD)"
+            cp "$cases/files.rs" installer/tests/cases.rs
+            timeout -s KILL 180 cargo test --locked -p busyholm-installer --test cases -- --nocapture --test-threads=1 || failed=1
+            popd
+          done
+          timeout -s KILL 90 npm install --prefix "$RUNNER_TEMP/harness" --no-audit --no-fund playwright-core@1.64.0
+          for version in base head; do
+            pushd "$version"
+            echo "CHECK browser $version $(git rev-parse HEAD)"
+            cp "$cases/details.mjs" ui/test/browser/cases.mjs
+            timeout -s KILL 90 npm ci --prefix world/art --no-audit --no-fund
+            timeout -s KILL 90 env -i HOME="$RUNNER_TEMP/fake" PATH="$PATH" PLAYWRIGHT_PATH="$RUNNER_TEMP/harness/node_modules/playwright-core" node ui/test/browser/cases.mjs || failed=1
+            popd
+          done
+          exit "$failed"

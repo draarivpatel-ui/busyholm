@@ -6,7 +6,6 @@
 - When 64 agent rows are present, a new open request replaces only the oldest finished row. Working, waiting, limited and unseen-error rows are never chosen.
 - A late or repeated Codex prompt of the same turn no longer closes the question that turn is still asking.
 - The strip and Details use the collector's message order rather than the clock, so moving the clock back cannot make an old open hide a newer answer.
-- Overlapping Connect operations use one local install lock, so a stale preview is refused instead of losing track of hooks.
 - Delete everything now shows the same edited-entry warnings as disconnect before you confirm, and those warnings say when your changes to a Busyholm hook or status line will be removed.
 - The privacy text now says exactly which local install undo records exist and when they are removed.
 

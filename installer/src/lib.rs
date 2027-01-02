@@ -37,7 +37,6 @@ pub enum InstallError {
     NotUtf8 { path: PathBuf },
     ChangedSincePreview { path: PathBuf },
     ChangedDuringApply { path: PathBuf },
-    Busy { path: PathBuf },
     Symlink { path: PathBuf },
     NotRegularFile { path: PathBuf },
     TooLarge { path: PathBuf },
@@ -64,7 +63,6 @@ impl std::fmt::Display for InstallError {
             NotUtf8 { path } => write!(f, "{} is not valid UTF-8; nothing was changed", path.display()),
             ChangedSincePreview { path } => write!(f, "{} changed after the preview; nothing was written", path.display()),
             ChangedDuringApply { path } => write!(f, "{} changed while applying the plan. This file was left alone. Earlier changes may have been saved. Please preview again.", path.display()),
-            Busy { path } => write!(f, "another Busyholm install operation is still using {}; try again when it finishes", path.display()),
             Symlink { path } => write!(f, "{} is a symbolic link, and Busyholm does not follow links here; replace the link with the real file or folder, then try again", path.display()),
             NotRegularFile { path } => write!(f, "{} is not a regular file", path.display()),
             TooLarge { path } => write!(f, "{} is unusually large; nothing was changed", path.display()),
@@ -317,53 +315,6 @@ fn path_string(p: &Path) -> String {
 
 fn io_err(path: &Path, source: std::io::Error) -> InstallError {
     InstallError::Io { path: path.to_path_buf(), source }
-}
-
-struct ApplyLock {
-    dir: PathBuf,
-    owner: PathBuf,
-    token: String,
-}
-
-impl Drop for ApplyLock {
-    fn drop(&mut self) {
-        if std::fs::read(&self.owner).ok().as_deref() == Some(self.token.as_bytes()) {
-            let _ = std::fs::remove_file(&self.owner);
-            let _ = std::fs::remove_dir(&self.dir);
-        }
-    }
-}
-
-fn clear_stale_apply_lock(dir: &Path) -> Result<(), InstallError> {
-    let meta = match std::fs::symlink_metadata(dir) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_err(dir, e)),
-    };
-    if meta.file_type().is_symlink() {
-        return Err(InstallError::Symlink { path: dir.to_path_buf() });
-    }
-    if !meta.file_type().is_dir() {
-        return Err(InstallError::Foreign { path: dir.to_path_buf(), detail: "this is not Busyholm's install lock".into() });
-    }
-    let stale = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= std::time::Duration::from_secs(120));
-    if !stale {
-        return Ok(());
-    }
-    for entry in std::fs::read_dir(dir).map_err(|e| io_err(dir, e))? {
-        let path = entry.map_err(|e| io_err(dir, e))?.path();
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| io_err(&path, e))?;
-        if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
-            return Err(InstallError::Foreign { path, detail: "unexpected folder in Busyholm's install lock".into() });
-        }
-        std::fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
-    }
-    match std::fs::remove_dir(dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_err(dir, e)),
-    }
-    Ok(())
 }
 
 const CLAUDE_EVENTS: [&str; 13] = [
@@ -1267,42 +1218,8 @@ impl Installer {
 
     /// Write a plan. Every file is re-read first and must still be exactly what the plan saw.
     pub fn apply(&self, plan: &Plan) -> Result<InstallManifest, InstallError> {
-        if plan.is_noop() {
-            self.prepare(plan)?;
-            return self.write_files(plan);
-        }
-        let _lock = self.apply_lock()?;
         self.prepare(plan)?;
         self.write_files(plan)
-    }
-
-    fn apply_lock(&self) -> Result<ApplyLock, InstallError> {
-        self.check_installer_paths()?;
-        fsio::ensure_dir(&self.layout.data_dir)?;
-        let dir = self.layout.data_dir.join("install.lock");
-        let owner = dir.join("owner");
-        let token = random_tag();
-        let start = std::time::Instant::now();
-        loop {
-            match std::fs::create_dir(&dir) {
-                Ok(()) => {
-                    if let Err(e) = fsio::write_atomic(&owner, token.as_bytes(), 0o600) {
-                        let _ = std::fs::remove_dir(&dir);
-                        return Err(e);
-                    }
-                    return Ok(ApplyLock { dir, owner, token });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    clear_stale_apply_lock(&dir)?;
-                    if start.elapsed() >= std::time::Duration::from_secs(30) {
-                        return Err(InstallError::Busy { path: dir });
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => fsio::ensure_dir(&self.layout.data_dir)?,
-                Err(e) => return Err(io_err(&dir, e)),
-            }
-        }
     }
 
     fn prepare(&self, plan: &Plan) -> Result<(), InstallError> {

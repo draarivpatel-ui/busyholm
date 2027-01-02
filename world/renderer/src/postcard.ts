@@ -52,8 +52,8 @@ export interface ComposeInput {
   renderPanel: (p: PanelSpec, unit: number) => Promise<PanelBitmap> | PanelBitmap;
 }
 
-/** Ambient world scale used for postcards. At 4:3 it shows 480 canonical units across. */
-export const POSTCARD_WORLD_SCALE = 3;
+/** Ambient world scale used for postcards: the ambient view's own close papercut scale. */
+export const POSTCARD_WORLD_SCALE = 4.6;
 
 export function visibleUnits(w: number, h: number): number {
   return (1080 / POSTCARD_WORLD_SCALE) * (w / h);
@@ -70,13 +70,11 @@ function panelBoxes(shape: PostcardShape): Omit<PanelSpec, 'cameraX' | 'kind'>[]
       { x: 180, y: 138, w, h, rot: -0.25 },
     ];
   }
-  const w = 120;
-  const h = 90;
   return [
-    { x: 12, y: 58, w, h, rot: -0.35 },
-    { x: 138, y: 58, w, h, rot: 0.25 },
-    { x: 12, y: 154, w, h, rot: 0.3 },
-    { x: 138, y: 154, w, h, rot: -0.25 },
+    { x: 12, y: 96, w: 120, h: 84, rot: -0.35 },
+    { x: 138, y: 96, w: 120, h: 84, rot: 0.25 },
+    { x: 12, y: 186, w: 120, h: 84, rot: 0.3 },
+    { x: 138, y: 186, w: 120, h: 84, rot: -0.25 },
   ];
 }
 
@@ -214,7 +212,7 @@ export function messageFont(message: string): string {
   for (const ch of message) {
     const cp = ch.codePointAt(0) ?? 0;
     const ok = (cp >= 0x20 && cp <= 0x7e) || cp === 0x2019 || cp === 0x00b7 || cp === 0x2026;
-    if (!ok) return FONTS.ui;
+    if (!ok) return `"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans CJK JP", "Noto Sans CJK", ${FONTS.ui}`;
   }
   return FONTS.display;
 }

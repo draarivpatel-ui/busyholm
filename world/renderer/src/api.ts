@@ -48,6 +48,8 @@ export interface AmbientParams {
   startX?: number;
   /** capture/postcard mode: keep the camera exactly at startX instead of panning or following alerts */
   holdCamera?: boolean;
+  /** postcard collage mode: place the sun and moon in the far world rather than repeating them on every panel */
+  celestialWorldLock?: boolean;
 }
 
 /** The settings the renderer applies while it runs. */

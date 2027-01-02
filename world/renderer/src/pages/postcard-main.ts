@@ -188,6 +188,7 @@ function rendererOptions(width: number, height: number, startX: number, now: num
       resScale: 1,
       startX,
       holdCamera: true,
+      celestialWorldLock: true,
     },
   };
 }

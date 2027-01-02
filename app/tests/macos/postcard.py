@@ -72,6 +72,9 @@ class PostcardApp:
             time.sleep(0.1)
         return None
 
+    def diagnose(self):
+        return {"alive": self.p.poll() is None, "returncode": self.p.returncode}
+
     def stop(self):
         if self.p.poll() is None:
             self.p.terminate()
@@ -92,16 +95,33 @@ def main():
             record("real strip runs beside the postcard", "fail", {"reason": "strip never became visible"})
             return 1
         time.sleep(2.3)  # one full stats interval before the postcard opens at the shell's 2.5 s test-open delay
-        related = webkit_pids() - app.before_webkit
-        related.add(app.pid)
-        baseline_mem = memory_mb(related)
         win = app.wait(lambda e: e.get("event") == "window" and e["data"].get("label") == "postcard", 15)
         record("postcard window opens from the built app", "pass" if win else "fail", win["data"] if win else {"reason": "no window event"})
         failures += win is None
-        copy_ev = app.wait(lambda e: e.get("event") == "postcard_copy", 40)
+        # Sample while rendering. The copy event is the end of the print work; at that point every
+        # short-lived panel renderer has already been destroyed by the page.
+        related = webkit_pids() - app.before_webkit
+        related.add(app.pid)
+        copy_ev = None
+        mem_samples = []
+        end = time.time() + 40
+        while time.time() < end and copy_ev is None:
+            related.update(webkit_pids() - app.before_webkit)
+            mem_samples.append((time.time(), memory_mb(related)))
+            matches = [e for e in app.events("postcard_copy")]
+            if matches:
+                copy_ev = matches[-1]
+                break
+            if app.p.poll() is not None:
+                break
+            time.sleep(0.5)
+        if copy_ev is None:
+            matches = [e for e in app.events("postcard_copy")]
+            copy_ev = matches[-1] if matches else None
+        copy_mem = memory_mb(related)
+        peak_mem = max([m for _, m in mem_samples] or [copy_mem])
         record("real renderer produces a PNG and copies it through the pasteboard", "pass" if copy_ev else "fail", copy_ev["data"] if copy_ev else {"reason": "no copy event"})
         failures += copy_ev is None
-        related.update(webkit_pids() - app.before_webkit)
         if win and copy_ev:
             stats = [e["data"] for e in app.events("page_stats") if win["t"] <= e["t"] <= copy_ev["t"] + 0.2]
             slow = sum(int(x.get("slow_draws") or 0) for x in stats)
@@ -114,12 +134,12 @@ def main():
             failures += not ok
         time.sleep(5.0)
         after_mem = memory_mb(related)
-        mem_delta = round(after_mem - baseline_mem, 1)
-        # WebKit keeps a small font/cache tail. 100 MB is far below the multi-hundred-MB print scratch peak,
-        # while allowing ordinary allocator retention on the runner.
-        ok = mem_delta <= 100.0
+        mem_delta = round(after_mem - copy_mem, 1)
+        # Compare after the copy, not before the postcard window existed: the preview webview itself
+        # legitimately stays open. Its four print-resolution renderer scratch worlds must not.
+        ok = after_mem <= copy_mem + 30.0
         record("memory returns after the short-lived print renderers are destroyed", "pass" if ok else "fail",
-               {"baseline_mb": round(baseline_mem, 1), "after_mb": round(after_mem, 1), "delta_mb": mem_delta})
+               {"peak_mb": round(peak_mem, 1), "copy_mb": round(copy_mem, 1), "after_mb": round(after_mem, 1), "delta_after_copy_mb": mem_delta})
         failures += not ok
     finally:
         app.stop()

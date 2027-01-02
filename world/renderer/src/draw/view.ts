@@ -22,6 +22,7 @@ import type { RendererOptions } from '../api.ts';
 import type { View } from '../renderer.ts';
 import type { DisplayList } from '../model.ts';
 import { mapX, type ViewXf } from '../viewxf.ts';
+import { CANON_W } from '../layout.ts';
 import { buildPlanes, type Planes, type Job } from './planes.ts';
 import { canvas, ctx2d, frameFor, releaseScratch, scratchBytes, type AnyCanvas, type Light } from './compose.ts';
 import { LitSprites } from './sprites.ts';
@@ -396,7 +397,7 @@ export class CanvasView implements View {
   private skyAtPhase: { key: string; sky: SkySample } | null = null;
 
   /**
-   * The sun and moon at the current phase, fixed to the screen, drawn the way the art kit's
+   * The sun and moon at the current phase, fixed to the screen except in a postcard collage, drawn the way the art kit's
    * drawSunMoonStars draws them (stacked paper discs and glow; a cut paper crescent).
    */
   private celestial(g: Ctx2D, dl: DisplayList, P: Planes): void {
@@ -410,8 +411,10 @@ export class CanvasView implements View {
     g.save();
     g.setTransform(k, 0, 0, k, 0, -xf.y0 * k);
     const Pp = new Paper(g, k, 7);
+    const worldLocked = !strip && xf.ambient?.celestialWorldLock === true;
+    const celestialX = (x: number) => worldLocked ? (x * CANON_W - dl.camX) / xf.W : x;
     if (sky.sun.alpha > 0.01 && sky.sun.elevation > -6) {
-      const [x, y] = celestialPos(F, sky.sun.x, sky.sun.elevation);
+      const [x, y] = celestialPos(F, celestialX(sky.sun.x), sky.sun.elevation);
       const lowness = 1 - Math.min(1, Math.max(0, sky.sun.elevation / 40));
       const r = strip ? 6.5 : 15;
       const warm = mix(tok('lampGlow'), tok('flame'), lowness * 0.55);
@@ -421,7 +424,7 @@ export class CanvasView implements View {
       Pp.piece(ellipse(x, y, r, r, 40), mix(tok('speciesHighlight'), warm, 0.12 + lowness * 0.18), { shadow: 0, alpha: sky.sun.alpha, rim: 0 });
     }
     if (sky.moon.alpha > 0.01) {
-      const [x, y] = celestialPos(F, sky.moon.x, sky.moon.elevation);
+      const [x, y] = celestialPos(F, celestialX(sky.moon.x), sky.moon.elevation);
       const r = strip ? 5.5 : 12;
       Pp.glow(x, y, r * 4, tok('cream'), 0.14 * sky.moon.alpha);
       if (!this.moonSprite || this.moonSprite.k !== k) {

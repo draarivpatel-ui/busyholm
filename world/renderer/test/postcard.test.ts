@@ -34,7 +34,7 @@ test('the fixed postcard camera is exact and does not follow alerts', () => {
 
 test('camera collage covers every structure of a grown island whole in at least one panel', () => {
   const dl = capture();
-  const visible = 488;
+  const visible = panelWorldWidth('wide');
   const starts = chooseCameraStarts(dl, visible, 4);
   assert.equal(starts.length, 4);
   assert.deepEqual([...starts].sort((a, b) => a - b), starts, 'reading order stays west to east');
@@ -78,7 +78,7 @@ test('the optional line is grapheme safe and the postmark has only month and yea
 
 test('privacy: invented names in a loaded state are not postcard text inputs', () => {
   const dl = capture();
-  const text = JSON.stringify({ starts: chooseCameraStarts(dl, 488, 4), stamp: stampCamera(dl, stampWorldWidth('wide')) });
+  const text = JSON.stringify({ starts: chooseCameraStarts(dl, panelWorldWidth('wide'), 4), stamp: stampCamera(dl, stampWorldWidth('wide')) });
   assert.ok(!text.includes('BHCANARY_project_name'));
   assert.ok(!text.includes('BHCANARY_agent_folder'));
   assert.ok(!text.includes('account'));

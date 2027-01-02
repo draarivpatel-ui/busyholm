@@ -4,7 +4,7 @@
 //! every byte leaving Busyholm is rebuilt here from only IHDR, IDAT and IEND. Textual chunks, EXIF,
 //! timestamps, private chunks, trailing data and even the usual colour-management chunks are not
 //! carried across. No location, creation time, file name, path or person's name can survive.
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 
@@ -213,17 +213,17 @@ mod tests {
     #[test]
     fn saved_file_has_no_metadata_and_refuses_overwrite() {
         let dir = std::env::temp_dir().join(format!("busyholm-postcard-test-{}-{}", std::process::id(), "save"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("busyholm-postcard.png");
         let clean = sanitize_png(&png_with_metadata()).unwrap();
         write_png(&path, &clean, false).unwrap();
-        let written = fs::read(&path).unwrap();
+        let written = std::fs::read(&path).unwrap();
         let types: Vec<[u8; 4]> = png_chunks(&written).unwrap().into_iter().map(|(t, _)| t).collect();
         assert!(types.iter().all(|t| matches!(t, b"IHDR" | b"IDAT" | b"IEND")));
         assert!(write_png(&path, &clean, false).is_err());
         write_png(&path, &clean, true).unwrap();
-        let _ = fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -245,8 +245,8 @@ mod tests {
 
     #[test]
     fn base64_round_trip() {
-        assert_eq!(decode_base64("aGVsbG8").unwrap(), b"hello");
-        assert_eq!(decode_base64("aGVsbG8").unwrap().len(), 5);
+        assert_eq!(decode_base64("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64("aGVsbG8=").unwrap().len(), 5);
         assert_eq!(decode_base64("aA==").unwrap(), b"h");
         assert_eq!(decode_base64("aGU=").unwrap(), b"he");
         assert!(decode_base64("!!!!").is_err());

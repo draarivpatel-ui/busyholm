@@ -203,6 +203,10 @@ jobs:
           key: app-v2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/src-tauri/Cargo.lock', 'Cargo.lock', 'collector-codex/Cargo.lock') }}
       - name: Make the checked out files newer than the restored build
         run: git ls-files -z | xargs -0 touch -c
+      - name: Install pinned npm dependencies
+        run: |
+          npm ci
+          npm ci --prefix world/art
       - name: Run app script tests
         run: npm run test:scripts
         working-directory: app
@@ -258,6 +262,8 @@ jobs:
           npm ci
           npm ci --prefix world/art
           npm ci --ignore-scripts --prefix ui/test/browser/tools
+      - name: Install system CJK fonts for the Japanese fallback check
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk fonts-noto-color-emoji
       - name: Render the fixed postcard states in Chrome
         run: node tools/build.mjs && node tools/postcard-shots.mjs "$RUNNER_TEMP/postcard-cards"
         working-directory: world/renderer

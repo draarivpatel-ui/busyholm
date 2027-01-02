@@ -465,6 +465,8 @@ export class WorldModel {
 
   private raise(al: AlertRec): void {
     const fresh = !this.alerts.has(al.agent);
+    const prev = this.alerts.get(al.agent);
+    if (prev) al.since = Math.min(prev.since, al.since);
     this.alerts.set(al.agent, al);
     if (fresh) {
       if (this.flagRaisedAt === null || this.alerts.size === 1) this.flagRaisedAt = al.at;

@@ -438,6 +438,26 @@ test('a newer current request replaces the kept strip reason and age without rin
   }
 });
 
+
+test('a new request in the oldest chat keeps its waiting time and place', () => {
+  const m = model();
+  const first = snapshot([
+    agent(1, { state: 'needs_you', reason: 'permission', since: T0 }),
+    agent(2, { state: 'needs_you', reason: 'permission', since: T0 + 300000 }),
+  ], { t: T0 + 300001 });
+  m.setSnapshot(first, 1);
+  assert.deepEqual(m.waiting().map((a) => a.id), [hexId(1), hexId(2)]);
+
+  const next = snapshot([
+    agent(1, { state: 'needs_you', reason: 'question', since: T0 + 600000 }),
+    agent(2, { state: 'needs_you', reason: 'permission', since: T0 + 300000 }),
+  ], { t: T0 + 600001 });
+  m.setSnapshot(next, 2);
+  assert.deepEqual(m.waiting().map((a) => a.id), [hexId(1), hexId(2)], 'the oldest chat stays first');
+  assert.equal(m.waiting()[0].reason, 'question', 'the new request is the one shown');
+  assert.equal(m.waiting()[0].since, T0, 'the chat keeps the age of its first unanswered request');
+});
+
 test('producer order, not wall time, decides a rollback race on the strip', () => {
   const m = model();
   const waiting = agent(81, { state: 'needs_you', since: T0 - 3000 });

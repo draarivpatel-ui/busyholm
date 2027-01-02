@@ -4,7 +4,7 @@
 //! `ownerOrganizationUuid` and everything else is ignored by the parser, and the owner
 //! account id is hashed before it leaves this module.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use busyholm_contracts::agent_event::{EndReason, EventKind, EventSource};
 use busyholm_contracts::common::{Confidence, Host, InstanceId};
@@ -27,6 +27,10 @@ pub fn registry_file_pid(name: &str) -> Option<u32> {
 pub enum WaitKind {
     Permission,
     Question,
+    // Current Claude Code describes the dialog for the whole session, without a call id.
+    PermissionPrompt,
+    InputNeeded,
+    DialogOpen,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,9 @@ pub fn parse_registry_entry(bytes: &[u8]) -> Result<RegistryEntry, MapError> {
         Some("busy") | Some("working") | Some("running") => RegStatus::Busy,
         Some("idle") | Some("done") => RegStatus::Idle,
         Some("waiting") | Some("blocked") => RegStatus::Waiting(match raw.waiting_for.as_deref() {
+            Some("dialog open") => Some(WaitKind::DialogOpen),
+            Some("permission prompt") => Some(WaitKind::PermissionPrompt),
+            Some("input needed") => Some(WaitKind::InputNeeded),
             Some("permission") => Some(WaitKind::Permission),
             Some("question") | Some("input") | Some("answer") | Some("elicitation") => Some(WaitKind::Question),
             _ => None,
@@ -135,6 +142,8 @@ pub struct RegistryTracker {
     tracked: HashMap<u32, Tracked>,
     /// Pids that run another program now, by the latest process snapshot.
     other_programs: HashSet<u32>,
+    // Last published file observation per session, including sessions in several terminals.
+    dialogs: BTreeMap<InstanceId, (EventKind, Option<u64>)>,
 }
 
 impl std::fmt::Debug for RegistryTracker {
@@ -175,6 +184,56 @@ impl RegistryTracker {
         self.tracked.iter()
             .filter(|(pid, t)| !t.ended && t.listed && &t.instance == instance && !self.other_programs.contains(*pid))
             .count()
+    }
+
+    /// Current dialogs are a display hint, separate from the ordered history of tool calls.
+    /// Without a positive process match a crash leftover looks just like a live prompt.
+    pub(crate) fn dialogs(
+        &mut self,
+        entries: &[RegistryEntry],
+        processes: &[crate::process::ProcInfo],
+        env: &Env,
+        rebuild: bool,
+    ) -> Vec<PendingEvent> {
+        let mut current = BTreeMap::new();
+        let mut closed = BTreeMap::new();
+        for e in entries {
+            if e.proc_start.is_empty() || !processes.iter().any(|p| p.pid == e.pid && p.start == e.proc_start
+                && !p.exe.is_empty() && crate::process::may_be_claude(&p.exe)) {
+                continue;
+            }
+            let Some(id) = self.instance_for(e.pid, &e.proc_start) else { continue };
+            let kind = match e.status {
+                RegStatus::Waiting(Some(WaitKind::PermissionPrompt)) => EventKind::NeedsPermission,
+                RegStatus::Waiting(Some(WaitKind::InputNeeded)) => EventKind::NeedsAnswer,
+                _ => {
+                    if matches!(e.status, RegStatus::Idle | RegStatus::Busy | RegStatus::Waiting(Some(WaitKind::DialogOpen))) {
+                        closed.insert(id, e.status_updated_at);
+                    }
+                    continue;
+                }
+            };
+            current.insert(id, (kind, e.status_updated_at));
+        }
+        let mut changes = Vec::new();
+        let event = |id: &InstanceId, kind| {
+            Draft::new(env, kind, EventSource::Poll, Confidence::Inferred, id.clone(), env.host(id))
+        };
+        for (id, observation) in &current {
+            if rebuild || self.dialogs.get(id) != Some(observation) {
+                changes.push(event(id, observation.0).et(observation.1).done());
+            }
+        }
+        for id in self.dialogs.keys() {
+            closed.entry(id.clone()).or_insert(None);
+        }
+        for (id, at) in closed {
+            if !current.contains_key(&id) && (rebuild || self.dialogs.contains_key(&id)) {
+                changes.push(event(&id, EventKind::Answered).et(at).done());
+            }
+        }
+        self.dialogs = current;
+        changes
     }
 
     fn end(&self, env: &Env, t: &Tracked, reason: EndReason) -> PendingEvent {

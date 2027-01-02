@@ -236,7 +236,8 @@ impl ClaudeCore {
             if copy {
                 self.waits.observe(&mut ev, None, mono_ms);
             }
-            if ev.kind == EventKind::TurnStart {
+            if ev.kind == EventKind::TurnStart || (ev.source == EventSource::Hook
+                && matches!(ev.kind, EventKind::NeedsPermission | EventKind::NeedsAnswer)) {
                 self.left_busy.remove(&ev.instance);
             }
             out.push(ev);
@@ -323,12 +324,10 @@ impl ClaudeCore {
         let Ok(items) = self.fsx.read_dir(&dir) else { return Vec::new() };
         let mut entries = Vec::new();
         for item in items.into_iter().filter(|i| i.is_file) {
-            if registry_file_pid(&item.name).is_none() {
-                continue;
-            }
+            let Some(pid) = registry_file_pid(&item.name) else { continue };
             match self.fsx.read_small(&dir.join(&item.name), REGISTRY_MAX_BYTES).ok().and_then(|b| parse_registry_entry(&b).ok()) {
-                Some(e) => entries.push(e),
-                None => self.stats.registry_unreadable += 1,
+                Some(e) if pid == e.pid => entries.push(e),
+                _ => self.stats.registry_unreadable += 1,
             }
         }
         entries.sort_by_key(|e| e.pid);
@@ -436,6 +435,10 @@ impl ClaudeCore {
         let account_of = |i: &InstanceId| dir.account.get(i).cloned();
         let env = Env { now_ms, id, host_of: &host_of, account_of: &account_of, root_id: &root };
 
+        // Read the same bounded scan once. A session dialog is neither a tool call nor
+        // its answer, so it must never enter Waits or consume a hook in Dedup.
+        let dialogs = self.registry.dialogs(&entries, procs.as_deref().unwrap_or_default(), &env, rebuild);
+
         // 2. Processes. A registered pid is known by the start string the registry holds, so a scanner that prints
         // the same start differently does not look like a new process (a ghost resident plus a process_down).
         if let Some(list) = &procs {
@@ -517,6 +520,16 @@ impl ClaudeCore {
                     self.admit_all(vec![ev], &mut out, mono_ms);
                 }
             }
+        }
+        for dialog in dialogs {
+            if dialog.kind != EventKind::Answered {
+                self.left_busy.remove(&dialog.instance);
+            } else if dialog.et.is_some() && !rebuild {
+                // A positive close (including Escape) also ends the reminder in Dedup.
+                // The next PermissionRequest can arrive before the idle grace timer.
+                self.dedup.admit_at(&dialog, mono_ms);
+            }
+            out.push(dialog);
         }
         out
     }

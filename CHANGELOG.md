@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On a Mac, the strip now shows a permission or question already open in Claude Code when Busyholm starts or you connect its hooks. It appears quietly until Claude sends an alert.
+
 ## 0.1.16
 
 - After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits on the release page).

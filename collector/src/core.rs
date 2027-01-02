@@ -6,6 +6,7 @@ use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapsho
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT},pending::{OpenRequest,PendingOpenRequests}};
 use jiff::ToSpan;
+mod claude_dialog;
 // A saved 0.1.8 Codex question may use the parent-scoped ID for this exact answer.
 fn matches_restored_codex_question(i:&Instance,e:&AgentEvent)->bool {
     i.restored&&i.view.reason==Some(NeedsYouReason::Question)&&i.view.root_id==e.root_id
@@ -30,6 +31,8 @@ struct Instance {
     authority:(u8,u64), authority_turn:Option<String>,
     /// The turn that the open request named.
     asked_turn:Option<String>, reveal_at:Option<u64>, alive:Option<bool>, gone_at:Option<u64>,
+    // Only projected into the snapshot. Never a pending alert or a ledger event.
+    claude_dialog:Option<(NeedsYouReason,u64)>,
     registry_busy:bool, codex_open:bool, turn_started:Option<u64>, error_pending:bool,
     limit:Option<EventLimit>, waiting_at:Option<u64>, waiting_earned:bool,
     confirmed_at:u64, restored:bool, placeholder:bool,
@@ -84,7 +87,7 @@ impl Instance {
         // disappeared after 30 minutes of a silent main session).
         if !matches!(self.view.state,S::NeedsYou|S::Limited) {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
-            else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
+            else if !child_waiting&&self.claude_dialog.is_none() {deadlines.push((self.last_signal+QUIET,None));}
         }
         // OpenCode repeats a live limit wait. When that repeat stops, the wait is not known to be live.
         if self.view.state==S::Limited&&self.view.tool==Tool::Opencode {deadlines.push((self.last_activity+180000,Some(S::Unknown)));}
@@ -186,6 +189,7 @@ impl Collector {
         let starting=matches!(e.kind,E::SessionStart|E::ProcessUp)&&!placeholder;
         self.instances.insert(e.instance.clone(),Instance {
             view:SnapshotAgent{id:e.instance.clone(),tool:e.agent,host:e.host,ordinal:*ordinal,parent:e.parent.clone(),root_id:e.root_id.clone(),account_id:e.account_id.clone(),session_id:e.session_id.clone(),turn_id:e.turn_id.clone(),request_id:None,state:if starting{S::Starting}else{S::Unknown},reason:None,activity:None,confidence:e.confidence,since:wall,started_at:wall,limited_until:None,project_label:None},
+            claude_dialog:None,
             opencode_pending:Vec::new(),
             state_at:mono,last_signal:mono,last_activity:mono,authority:(0,mono),authority_turn:None,asked_turn:None,reveal_at:starting.then_some(mono+2000),alive:None,gone_at:None,registry_busy:false,codex_open:false,turn_started:None,error_pending:false,limit:None,waiting_at:None,waiting_earned:false,confirmed_at:wall,restored:false,placeholder,alert_at:wall,main_session_at:None,silent_turn:None,end_inferred:false,went_on:false,over:false,
         }); self.ended.remove(&e.instance); self.dirty=true;
@@ -466,6 +470,10 @@ impl Collector {
     }
     pub fn ingest(&mut self,mut e:AgentEvent)->Result<Vec<CollectorOutput>,CoreError> {
         self.validate(&e)?;self.advance();let wall=self.clock.now_ms();let mono=self.clock.monotonic_ms();e.t=wall;
+        if claude_dialog::observation(&e) {
+            let moments=self.observe_dialog(&e,wall,mono)?;
+            return Ok(self.emit(moments));
+        }
         if e.kind==E::UsageSample {
             let sample=e.usage.clone().unwrap();
             let previous=self.usage.snapshot(wall).into_iter().find(|u|u.provider==sample.provider&&u.window==sample.window&&u.account_id==e.account_id&&u.root_id==e.root_id);
@@ -554,7 +562,23 @@ impl Collector {
                 if let Some(p)=self.instances.get_mut(parent) {p.last_signal=mono;p.last_activity=mono;}
             }
         }
+        // A keyed answer takes the corresponding display hint with it, also for a
+        // restored helper. A parallel tool with a different id cannot do that.
+        if e.agent==Tool::Claude&&matches!(e.kind,E::Answered|E::ToolEnd)&&e.request_id.is_some()
+            &&self.instances[&e.instance].view.request_id==e.request_id {
+            if let Some(parent)=e.session_id.as_ref().and_then(|id|self.instances.get_mut(id)) {
+                parent.claude_dialog=None;
+            }
+        }
         let helper_waits=self.child_in(&e.instance,&[S::NeedsYou]);
+        if e.agent==Tool::Claude&&e.source==EventSource::Hook
+            &&e.detail.as_ref().and_then(|d|d.notification)==Some(Notification::PermissionPrompt) {
+            if let Some((reason,_))=self.instances[&e.instance].claude_dialog {
+                // Claude also calls the reminder of a question a permission. It carries no helper id.
+                if helper_waits {return Ok(self.emit(moments));}
+                if reason==NeedsYouReason::Question {e.kind=E::NeedsAnswer;}
+            }
+        }
         let i=self.instances.get_mut(&e.instance).unwrap();
         i.last_signal=mono;
         if late_failure {i.over=true;}else if matches!(e.kind,E::SessionStart|E::TurnStart|E::ProcessUp) {i.over=false;}
@@ -837,6 +861,13 @@ impl Collector {
         let now=self.clock.now_ms();let mono=self.clock.monotonic_ms();
         let mut agents:Vec<_>=self.instances.values().map(|i|{
             let mut a=i.view.clone();if i.reveal_at.is_some_and(|at|mono<at)&&matches!(a.state,S::Working|S::YourTurn|S::Idle){a.state=S::Starting;a.since=a.started_at;a.reason=None;a.activity=None;}
+            if let Some((reason,since))=i.claude_dialog {
+                if a.state!=S::NeedsYou&&!self.child_in(&a.id,&[S::NeedsYou])
+                    &&self.connectors.get(&(a.tool,a.root_id.clone())).is_some_and(|c|c.hooks==HooksStatus::Installed) {
+                    a.state=S::NeedsYou;a.reason=Some(reason);a.since=since.max(a.started_at);
+                    a.confidence=Confidence::Inferred;a.activity=None;a.limited_until=None;
+                }
+            }
             a
         }).collect();agents.sort_by_key(|a|(a.tool,a.ordinal));
         let needs:Vec<_>=agents.iter().filter(|a|a.state==S::NeedsYou).collect();
@@ -850,6 +881,8 @@ impl Collector {
         let alive:BTreeSet<_>=events.iter().filter(|e|e.kind==E::ProcessUp).map(|e|e.instance.clone()).collect();
         // The lines of a Codex log are in the order they happened, also when the clock was set back between them.
         let mut latest=BTreeMap::new();
+        // A file observation describes what is open now, regardless of transcript timestamps.
+        let (dialogs,events):(Vec<_>,Vec<_>)=events.into_iter().partition(claude_dialog::observation);
         let mut ordered:Vec<_>=events.into_iter().map(|e|{
             let mut at=e.et.unwrap_or(e.t);
             if e.agent==Tool::Codex&&e.source==EventSource::Log {
@@ -918,6 +951,7 @@ impl Collector {
             if state==S::NeedsYou {i.view.reason=Some(if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question});i.view.request_id=e.request_id;i.waiting_at=Some(mono);i.waiting_earned=false;i.alert_at=at.min(wall);}
             if state==S::Limited {i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;}
         }
+        for e in dialogs {self.observe_dialog(&e,wall,mono)?;}
         self.dirty=true;Ok(self.emit(Vec::new()))
     }
     pub fn ledger(&self)->&Ledger {&self.ledger.value}

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.15
+
+- The new file tag stays on one line beside a long path.
+
 ## 0.1.14
 
 - The Details window wraps long project names and status lines instead of cutting them off.

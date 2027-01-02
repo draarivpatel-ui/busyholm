@@ -832,11 +832,11 @@ function deleteAgainError(error) {
 }
 
 function deleteEverythingError(error, notes) {
-  const text = deleteAgainError(error);
+  const text = error || "Busyholm could not delete its data folder.";
   if (notes.length && text === "install manifest: " + notes.join("; ")) {
     return "Nothing was disconnected or deleted. " + DELETE_AGAIN;
   }
-  return text;
+  return deleteAgainError(error);
 }
 
 function buildPrivacy() {

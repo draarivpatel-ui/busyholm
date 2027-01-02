@@ -147,7 +147,7 @@ test('Delete everything says to close and start again after a changed file refus
 
 
 test('Delete everything does not repeat a refusal already shown in the question', async () => {
-  const lead = 'The Claude settings differ from the copy Busyholm wrapped.';
+  const lead = 'The Claude settings changed after Busyholm wrapped them.';
   const long = 'The entry in the shell integration file differs from the copy Busyholm added, so Busyholm will not remove it.';
   const { ids } = await openSettings('delete-note-once', async (cmd) => {
     if (cmd === 'bh_connect_status') return { parts: [] };

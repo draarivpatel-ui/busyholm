@@ -1,9 +1,10 @@
 mod common;
 use busyholm_contracts::{agent_event::{EventKind, EventSource, ErrorClass, StopReason}, common::{Activity, Confidence, Host, Tool}};
-use collector::AdapterError;
-use collector_wp06::{map_wire, sha256_hex};
+use collector::{Adapter, AdapterContext, AdapterError, FakeClock, IdentityHasher};
+use collector_wp06::{map_wire, sha256_hex, OpenCodeAdapter};
 use common::*;
 use serde_json::json;
+use std::{collections::BTreeSet, sync::Arc};
 
 const NOW: u64 = 1_791_806_400_000;
 const ROOT: &str = "/Users/u/.local/share/opencode";
@@ -30,6 +31,8 @@ fn lifecycle_events_map_to_the_contract_kinds() {
     assert_eq!((e.t, e.et), (NOW, Some(NOW - 5)));
 
     assert_eq!(one(base("session.busy")).kind, EventKind::TurnStart);
+    let limited = one(base("session.limited"));
+    assert_eq!((limited.kind, limited.limit), (EventKind::LimitHit, None), "whose limit it is stays unknown");
     let idle = one(base("session.idle"));
     assert_eq!(idle.kind, EventKind::TurnEnd);
     assert_eq!(idle.detail.unwrap().stop_reason, Some(StopReason::EndTurn));
@@ -56,6 +59,26 @@ fn subagent_events_after_the_first_keep_the_parent_link_and_the_parent_session()
     let e = one(v);
     assert_eq!(e.parent, Some(FakeIds_instance(&sid(2))));
     assert_eq!(e.session_id, Some(FakeIds_instance(&sid(2))), "a subagent carries its parent session's session_id");
+}
+
+
+#[test]
+fn process_end_batches_end_helpers_before_their_parents() {
+    for parent_first in [true, false] {
+        let clock = Arc::new(FakeClock::new(NOW));
+        let ctx = AdapterContext { clock, identities: IdentityHasher::new([5; 32]) };
+        let mut adapter = OpenCodeAdapter::new(ROOT.to_string());
+        let mut parent = base("session.created"); parent["pid"] = json!(7);
+        let mut child = base("session.created"); child["sid"] = json!(sid(2)); child["psid"] = json!(sid(1)); child["pid"] = json!(7);
+        let inputs = if parent_first { vec![parent, child] } else { vec![child, parent] };
+        for input in inputs { adapter.map_hook(&body(input), &ctx).unwrap(); }
+        let ends = adapter.processes_gone(&BTreeSet::from([7]), &ctx);
+        check_events(&ends);
+        assert_eq!(ends.len(), 2);
+        assert!(ends[0].parent.is_some(), "the helper end comes first, parent_first={parent_first}");
+        assert_eq!(ends[0].parent.as_ref(), Some(&ends[1].instance), "parent_first={parent_first}");
+        assert!(ends[1].parent.is_none(), "parent_first={parent_first}");
+    }
 }
 
 #[test]
@@ -119,6 +142,8 @@ fn strict_allowlist_unknown_keys_raw_ids_and_bad_shapes_are_refused() {
         ("activity on wrong type", { let mut v = base("session.idle"); v["activity"] = json!("shell"); v }),
         ("activity not an enum", { let mut v = base("tool.after"); v["activity"] = json!("BHCANARY_tool"); v }),
         ("et in seconds", { let mut v = base("session.idle"); v["et"] = json!(1_791_806_400u64); v }),
+        ("pid zero", { let mut v = base("session.idle"); v["pid"] = json!(0); v }),
+        ("pid text", { let mut v = base("session.idle"); v["pid"] = json!("7"); v }),
         ("et float", { let mut v = base("session.idle"); v["et"] = json!(1791806400000.5); v }),
         ("tok negative", { let mut v = base("tokens"); v["tok"] = json!(-1); v }),
         ("rid on a session event", { let mut v = base("session.idle"); v["rid"] = json!(sid(2)); v }),

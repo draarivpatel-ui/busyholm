@@ -13,6 +13,7 @@
 //   error     class derived from the error NAME only: aborted | auth | server_error | ...
 //   tok       a token count (integer)
 //   et        this machine's clock in ms
+//   pid       the number of this OpenCode process, so its questions go when it is gone
 //
 // Prompts, replies, tool arguments and output, file paths, titles, commands, error
 // messages and the project directory are never read into the posted object.
@@ -128,6 +129,7 @@ function wire(type, fields) {
   if (fields.error) body.error = fields.error;
   if (fields.tok) body.tok = fields.tok;
   body.et = Date.now();
+  body.pid = process.pid;
   return body;
 }
 
@@ -224,6 +226,14 @@ function errorClassOf(error) {
   return "unknown";
 }
 
+// OpenCode 1 waits for a usage limit as it waits after a broken stream or a busy provider: as a retry.
+// Only its own word for a spent plan, or a message that says "usage limit", is one. The message goes nowhere.
+function isUsageLimit(status) {
+  if (status.type !== "retry") return false;
+  const reason = isObj(status.action) ? status.action.reason : null;
+  return reason === "free_tier_limit" || reason === "account_rate_limit" || /\busage[ _]limits?(?![a-z])/i.test(str(status.message) ?? "");
+}
+
 // Map one OpenCode bus event to zero or one wire bodies. OpenCode 1 envelopes carry
 // properties; OpenCode 2 envelopes carry data. Both are read here so the legacy server()
 // hook keeps working while setup(ctx) subscribes to the OpenCode 2 names.
@@ -264,8 +274,9 @@ function fromEvent(event, state) {
       const id = str(props.sessionID);
       if (!id || sessionWasDeleted(state, id)) return null;
       if (event.type === "session.execution.started") return wire("session.busy", ids(state, id));
-      const kind = isObj(props.status) ? props.status.type : null;
-      return kind === "busy" ? wire("session.busy", ids(state, id)) : null;
+      const status = isObj(props.status) ? props.status : {};
+      if (isUsageLimit(status)) return wire("session.limited", ids(state, id));
+      return status.type === "busy" ? wire("session.busy", ids(state, id)) : null;
     }
     case "session.execution.succeeded":
     case "session.idle":
@@ -418,6 +429,7 @@ function startRuntime(options, onRecovery, previous) {
   if (previous?.running) for (const [sid, turn] of previous.running) running.set(sid, { ...turn });
   const active = new Set();
   const aliveMs = Number.isFinite(options?.aliveMs) ? options.aliveMs : ALIVE_MS;
+  const aliveRoundGapMs = Number.isFinite(options?.aliveRoundGapMs) ? options.aliveRoundGapMs : ALIVE_ROUND_GAP_MS;
   let aliveTimer = null, aliveNext = null, stopping = false;
   // Cached primitives only: the hooks never touch the file system.
   let runtime = null, runtimeAt = 0, refreshing = null, retryTimer = null, inFlight = 0, quietInFlight = 0;
@@ -433,7 +445,7 @@ function startRuntime(options, onRecovery, previous) {
   const isReply = (body) => body?.type === "permission.replied" || body?.type === "question.replied";
   const isDeletion = (body) => body?.type === "session.deleted";
   const isEnding = (body) => body?.type === "session.idle" || body?.type === "session.error";
-  const isEphemeral = (body) => body?.type === "session.created" || body?.type === "session.busy" || isEnding(body);
+  const isEphemeral = (body) => ["session.created", "session.busy", "session.limited"].includes(body?.type) || isEnding(body);
   const isLaneBody = (body) => isAsk(body) || isReply(body) || isDeletion(body) || isEphemeral(body);
   function scheduleLanePump(delay = 0) {
     if (stopping) return;
@@ -693,6 +705,9 @@ function startRuntime(options, onRecovery, previous) {
         const heard = Math.max(turn.at, turn.aliveAt ?? 0);
         // A question is no work, and a turn heard of a moment ago needs no second word.
         if (!runtime || waiting.has(sid) || now - heard < aliveMs / 2) continue;
+        // A turn that waits for a usage limit does not work. Saying so again also tells a Busyholm that came back.
+        // This repeat goes through post, so noteTurn renews the turn and the two-hour border does not end a real limit wait.
+        if (turn.limited) { post(wire("session.limited", { sid, psid: turn.psid })); continue; }
         const body = { ...wire("tokens", { sid, psid: turn.psid }), tok: 0 };
         if (!sendVolume(body)) {
           aliveNext = sid;
@@ -703,7 +718,9 @@ function startRuntime(options, onRecovery, previous) {
         sent += 1;
       }
     }
-    watchTurns(more ? Math.min(ALIVE_ROUND_GAP_MS, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
+    clearTimeout(aliveTimer);
+    aliveTimer = null;
+    watchTurns(more ? Math.min(aliveRoundGapMs, Math.max(1, aliveMs / 4)) : runtime ? aliveMs : Math.max(20, aliveMs / 8));
   }
   // One unref'd timer, and only while a turn runs.
   function watchTurns(delay = aliveMs) {
@@ -713,9 +730,10 @@ function startRuntime(options, onRecovery, previous) {
     if (typeof aliveTimer?.unref === "function") aliveTimer.unref();
   }
   function noteTurn(body) {
-    if (body.type === "session.busy" || running.has(body.sid)) {
+    if (body.type === "session.limited" || body.type === "session.busy" || running.has(body.sid)) {
       const prior = running.get(body.sid);
-      running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0 });
+      const limited = body.type === "session.limited" || ((isAsk(body) || isReply(body)) && prior?.limited === true);
+      running.set(body.sid, { psid: body.psid, at: mono(), aliveAt: prior?.aliveAt ?? 0, limited });
     }
     if (isEnding(body) || body.type === "session.deleted") running.delete(body.sid);
     if (running.size > SEEN_CAP) running.delete(running.keys().next().value);
@@ -930,7 +948,9 @@ async function setup(ctx) {
   const registrations = [];
   const unwatchEnd = watchEnd();
   const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const locationKey = digest(str(ctx?.location?.directory) ?? "");
+  const directoryKey = str(ctx?.location?.directory) ?? "";
+  const workspaceKey = str(ctx?.location?.workspaceID);
+  const locationKey = digest(workspaceKey ? `${directoryKey}\0${workspaceKey}` : directoryKey);
   // One light timer, unref'd, rebuilt when its inputs change, 5 s growing to 60 s. While Busyholm
   // is away it only re-reads the runtime file, never OpenCode. With nothing due there is no timer.
   function updateLight() {

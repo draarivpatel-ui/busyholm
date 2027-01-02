@@ -176,6 +176,7 @@ export function valid() {
     fx("root-id-second-connector", "A heartbeat from a second connector: the same agent with a different root_id.", ev({ kind: "heartbeat", root_id: ROOT_B })),
     fx("usage-sample-with-account-id", "A usage_sample whose limits are kept under the salted account id.", ev({ kind: "usage_sample", account_id: ACCOUNT, usage: usageOf() })),
     fx("usage-sample-without-account-id", "A weekly claude usage_sample from a source that does not name the account.", ev({ kind: "usage_sample", usage: usageOf({ window: "weekly", used_pct: 12 }) })),
+    fx("limit-hit-opencode-without-limit", "An opencode limit_hit: it waits for a usage limit, and does not say whose limit it is.", ev({ agent: "opencode", kind: "limit_hit", source: "plugin" })),
   ];
 }
 

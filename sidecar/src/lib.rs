@@ -13,7 +13,7 @@ use collector_codex::CodexAdapter;
 use collector_wp06::{paths::opencode_data_dir, procscan::classify, OpenCodeAdapter, ProcessSource};
 pub mod history;
 
-use std::{io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::{Path, PathBuf}, sync::Arc, time::SystemTime};
 
 /// A process start time (ms since the epoch) the way `ps -o lstart` prints it in local time, which is what Claude
 /// Code writes as `procStart` in its session registry.
@@ -206,17 +206,20 @@ impl Adapter for CodexWithProcesses {
 /// so the adapter watches every live session rather than only an unanswered alert. The evidence rule is the
 /// same conservative one as Codex: scan only while a session exists, believe absence only after a recognized
 /// OpenCode process was seen during that live-session period, require two missing scans, and never treat a
-/// failed scan as evidence.
+/// failed scan as evidence. The plugin names its process, so the same rule ends the sessions of one OpenCode
+/// while others run on.
 pub struct OpenCodeWithProcesses {
     inner: OpenCodeAdapter,
     source: Option<Box<dyn ProcessSource>>,
     scanned_at: Option<u64>,
     seen: bool,
     missing: u8,
+    /// Of every process that speaks for a live session: was it seen as an OpenCode, and how many scans missed it since.
+    named: BTreeMap<u32, (bool, u8)>,
 }
 
 pub fn opencode_adapter(inner: OpenCodeAdapter, source: Option<Box<dyn ProcessSource>>) -> OpenCodeWithProcesses {
-    OpenCodeWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0 }
+    OpenCodeWithProcesses { inner, source, scanned_at: None, seen: false, missing: 0, named: BTreeMap::new() }
 }
 
 impl OpenCodeWithProcesses {
@@ -233,7 +236,11 @@ impl OpenCodeWithProcesses {
         if self.scanned_at.is_some_and(|at| now.saturating_sub(at) < SCAN_MS) { return false; }
         self.scanned_at = Some(now);
         let Ok(procs) = source.snapshot() else { return false };
-        if procs.iter().any(|p| classify(p).is_some_and(|m| m.tool == Tool::Opencode)) {
+        let running: BTreeSet<u32> = procs.iter().filter(|p| classify(p).is_some_and(|m| m.tool == Tool::Opencode)).map(|p| p.pid).collect();
+        for (pid, (seen, missing)) in &mut self.named {
+            if running.contains(pid) { (*seen, *missing) = (true, 0); } else if *seen { *missing += 1; }
+        }
+        if !running.is_empty() {
             self.seen = true;
             self.missing = 0;
         } else if self.seen {
@@ -253,7 +260,14 @@ impl Adapter for OpenCodeWithProcesses {
             self.seen = false;
             self.missing = 0;
         }
-        self.inner.map_hook(body, ctx)
+        let events = self.inner.map_hook(body, ctx);
+        let named = self.inner.pids();
+        self.named.retain(|pid, _| named.contains(pid));
+        for pid in named {
+            // Look at a new one at once: it may be gone before the next scan is due.
+            self.named.entry(pid).or_insert_with(|| { self.scanned_at = None; (false, 0) });
+        }
+        events
     }
     fn rebuild(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> { self.inner.rebuild(ctx) }
     fn poll(&mut self, ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
@@ -261,6 +275,11 @@ impl Adapter for OpenCodeWithProcesses {
         if self.gone(ctx) {
             self.missing = 0;
             events.extend(self.inner.all_gone(ctx));
+        }
+        let gone: BTreeSet<u32> = self.named.iter().filter(|(_, (_, missing))| *missing >= 2).map(|(pid, _)| *pid).collect();
+        if !gone.is_empty() {
+            self.named.retain(|pid, _| !gone.contains(pid));
+            events.extend(self.inner.processes_gone(&gone, ctx));
         }
         Ok(events)
     }

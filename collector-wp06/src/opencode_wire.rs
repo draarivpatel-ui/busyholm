@@ -11,13 +11,13 @@ use busyholm_contracts::{
     AgentEvent,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::build::{detail, Builder};
 use crate::ident::Identity;
 
 const MAX_BODY: usize = 4096;
-const ALLOWED_KEYS: &[&str] = &["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et"];
+const ALLOWED_KEYS: &[&str] = &["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et", "pid"];
 const ET_MIN: u64 = 946_684_800_000;
 const ET_MAX: u64 = 4_102_444_800_000;
 const TOK_MAX: u64 = 1_000_000_000;
@@ -25,6 +25,11 @@ const TOK_MAX: u64 = 1_000_000_000;
 fn is_digest(v: &Value) -> Option<&str> {
     let s = v.as_str()?;
     (s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(s)
+}
+
+/// The process that speaks for the session. It never leaves this adapter.
+fn pid_of(body: &Value) -> Option<u32> {
+    body.get("pid")?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
 }
 
 fn activity(s: &str) -> Option<Activity> {
@@ -106,6 +111,10 @@ pub fn map_wire(body: &[u8], ids: &dyn Identity, now_ms: u64, root: &str) -> Res
         }
     };
 
+    if obj.contains_key("pid") && pid_of(&v).is_none() {
+        return Err(BAD);
+    }
+
     // Which optional keys each type may carry; anything else is refused.
     let allows = |key: &str| -> bool {
         match key {
@@ -124,6 +133,7 @@ pub fn map_wire(body: &[u8], ids: &dyn Identity, now_ms: u64, root: &str) -> Res
         "session.created" => (EventKind::SessionStart, None, None),
         "session.deleted" => (EventKind::SessionEnd, Some(EventDetail { end_reason: Some(EndReason::Other), ..detail() }), None),
         "session.busy" => (EventKind::TurnStart, None, None),
+        "session.limited" => (EventKind::LimitHit, None, None),
         "session.idle" => (EventKind::TurnEnd, Some(EventDetail { stop_reason: Some(StopReason::EndTurn), ..detail() }), None),
         "session.error" => match err.ok_or(BAD)? {
             None => (EventKind::TurnInterrupted, Some(EventDetail { stop_reason: Some(StopReason::Interrupted), ..detail() }), None),
@@ -156,6 +166,9 @@ struct LiveSession {
     root_id: String,
     session_id: Option<String>,
     host: Host,
+    /// The OpenCode processes that spoke for this session: two can have the same one open.
+    pids: BTreeSet<u32>,
+    unnumbered_sender: bool,
 }
 
 /// OpenCode as a collector adapter: plugin bodies through `map_hook`, SQLite poll through
@@ -194,7 +207,12 @@ impl OpenCodeAdapter {
         !self.sessions.is_empty()
     }
 
-    fn observe(&mut self, events: &[AgentEvent]) {
+    /// Every process that speaks for a live session.
+    pub fn pids(&self) -> BTreeSet<u32> {
+        self.sessions.values().flat_map(|s| s.pids.iter().copied()).collect()
+    }
+
+    fn observe(&mut self, events: &[AgentEvent], pid: Option<u32>, plugin_sender: bool) {
         for e in events {
             if e.kind == EventKind::SessionEnd {
                 self.sessions.remove(&e.instance);
@@ -210,22 +228,44 @@ impl OpenCodeAdapter {
                 let first = self.sessions.keys().next().cloned();
                 if let Some(first) = first { self.sessions.remove(&first); }
             }
+            let old = self.sessions.remove(&e.instance);
+            let mut pids = old.as_ref().map(|s| s.pids.clone()).unwrap_or_default();
+            let unnumbered_sender = old.as_ref().is_some_and(|s| s.unnumbered_sender) || plugin_sender && pid.is_none();
+            if pids.len() < 16 { pids.extend(pid); }
             self.sessions.insert(e.instance.clone(), LiveSession {
                 instance: e.instance.clone(),
                 parent: e.parent.clone(),
                 root_id: e.root_id.clone(),
                 session_id: e.session_id.clone(),
                 host: e.host,
+                pids,
+                unnumbered_sender,
             });
         }
     }
 
     /// End every live session because process evidence says no recognized OpenCode remains.
-    /// Parent rows go first, as for Codex; the collector's tree removal then closes children too.
+    /// Helper rows go first, so a closing parent cannot make its closing helpers main rows for a moment.
     pub fn all_gone(&mut self, ctx: &AdapterContext) -> Vec<AgentEvent> {
-        let mut sessions: Vec<LiveSession> = self.sessions.values().cloned().collect();
-        sessions.sort_by_key(|s| (s.parent.is_some(), s.instance.clone()));
-        self.sessions.clear();
+        let sessions = std::mem::take(&mut self.sessions).into_values().collect();
+        Self::end(sessions, ctx)
+    }
+
+    /// End the sessions whose every process is among `gone`. A session that never named its process stays.
+    pub fn processes_gone(&mut self, gone: &BTreeSet<u32>, ctx: &AdapterContext) -> Vec<AgentEvent> {
+        let mut over = Vec::new();
+        self.sessions.retain(|_, s| {
+            let named = !s.pids.is_empty();
+            s.pids.retain(|pid| !gone.contains(pid));
+            let stays = s.unnumbered_sender || !named || !s.pids.is_empty();
+            if !stays { over.push(s.clone()); }
+            stays
+        });
+        Self::end(over, ctx)
+    }
+
+    fn end(mut sessions: Vec<LiveSession>, ctx: &AdapterContext) -> Vec<AgentEvent> {
+        sessions.sort_by_key(|s| (s.parent.is_none(), s.instance.clone()));
         let now = ctx.now_ms();
         sessions.into_iter().map(|s| AgentEvent {
             v: Default::default(),
@@ -257,7 +297,7 @@ impl Adapter for OpenCodeAdapter {
     }
     fn map_hook(&mut self, body: &[u8], ctx: &AdapterContext) -> Result<Vec<AgentEvent>, AdapterError> {
         let events = map_wire(body, ctx, ctx.now_ms(), &self.root)?;
-        self.observe(&events);
+        self.observe(&events, serde_json::from_slice(body).ok().as_ref().and_then(pid_of), true);
         Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
@@ -266,7 +306,7 @@ impl Adapter for OpenCodeAdapter {
             Some(p) => p.rebuild_at(ctx, ctx.now_ms())?,
             None => Vec::new(),
         };
-        self.observe(&events);
+        self.observe(&events, None, false);
         Ok(events)
     }
     #[cfg(feature = "opencode-poll")]
@@ -275,7 +315,7 @@ impl Adapter for OpenCodeAdapter {
             Some(p) => p.poll_at(ctx, ctx.now_ms())?,
             None => Vec::new(),
         };
-        self.observe(&events);
+        self.observe(&events, None, false);
         Ok(events)
     }
 }

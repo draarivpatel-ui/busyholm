@@ -78,7 +78,7 @@ impl Instance {
             _=>{}
         }
         // Pending alerts need positive evidence that the session disappeared.
-        // A limited state needs a good signal, never a clock-only recovery.
+        // A limited state of another tool needs a good signal, never a clock-only recovery.
         // A quiet session whose child still waits (or is limited) is not removed either: remove() takes every
         // child with it, also one in needs_you, and its alert would be lost (review: a waiting Codex subagent
         // disappeared after 30 minutes of a silent main session).
@@ -86,6 +86,8 @@ impl Instance {
             if self.alive==Some(true) {if self.view.state!=S::Idle {deadlines.push((self.last_signal+QUIET,Some(S::Idle)));}}
             else if !child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         }
+        // OpenCode repeats a live limit wait. When that repeat stops, the wait is not known to be live.
+        if self.view.state==S::Limited&&self.view.tool==Tool::Opencode {deadlines.push((self.last_activity+180000,Some(S::Unknown)));}
         // Nobody can go on in a session that is over, so its limit is only news.
         if self.view.state==S::Limited&&self.over&&!child_waiting {deadlines.push((self.last_signal+QUIET,None));}
         deadlines.into_iter().min_by_key(|x|x.0)
@@ -371,6 +373,29 @@ impl Collector {
         })
     }
     fn remove(&mut self,id:&str) {self.remove_tree(id,self.instances.get(id).is_none_or(|i|i.view.parent.is_none()),true);}
+    fn remove_process_session(&mut self,id:&str) {
+        let had_row=self.instances.contains_key(id);
+        let children:Vec<_>=self.instances.iter().filter_map(|(child,i)|{
+            let explicit=i.view.parent.as_deref()==Some(id);
+            let same_session=had_row&&i.restored&&i.view.id!=id&&i.view.session_id.as_deref()==Some(id);
+            (explicit||same_session).then_some((child.clone(),explicit))
+        }).collect();
+        let gone=self.instances.remove(id);
+        let failed=gone.as_ref().is_some_and(|i|matches!(i.view.state,S::Error|S::Limited));
+        self.ended.insert(id.to_string(),(self.clock.monotonic_ms(),self.clock.now_ms(),failed));
+        self.silent.remove(id);
+        let above=gone.map(|i|i.view.parent);
+        for (child,explicit) in children {
+            if explicit {
+                if let Some(above)=&above {
+                    if let Some(i)=self.instances.get_mut(&child) {i.view.parent=above.clone();}
+                }
+            } else {
+                self.remove_tree(&child,false,true);
+            }
+        }
+        self.dirty=true;
+    }
     /// `all`: a main session takes every helper below it along, also one that waits, because they run in its process.
     /// `ended`: the end is known. Silence is no proof of an end.
     fn remove_tree(&mut self,id:&str,all:bool,ended:bool) {
@@ -459,7 +484,9 @@ impl Collector {
         // A leftover of a session that was never shown, or a process that goes after its session ended. Only a helper
         // can be left, when the list had no place for its main session.
         if new&&matches!(e.kind,E::SessionEnd|E::ProcessDown)&&matches!(e.source,EventSource::Registry|EventSource::Process) {
-            if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
+            let opencode_process_end=e.agent==Tool::Opencode&&e.kind==E::SessionEnd&&e.source==EventSource::Process;
+            if opencode_process_end {self.remove_process_session(&e.instance);}
+            else if e.kind==E::SessionEnd&&self.instances.values().any(|i|i.view.parent.as_deref()==Some(e.instance.as_str())) {self.remove(&e.instance);}
             return Ok(self.emit(Vec::new()));
         }
         // An OpenCode answer is only a close for a resident the collector already knows. After a
@@ -488,6 +515,7 @@ impl Collector {
         }
         // Not known and not ended: Busyholm was started in the middle of its turn.
         let unseen=new&&!self.ended.contains_key(&e.instance);
+        if e.agent==Tool::Opencode&&e.parent.as_ref().is_some_and(|p|!self.instances.contains_key(p)&&self.ended.contains_key(p)) {e.parent=None;}
         self.reconcile_resume(&mut e,wall,true);
         self.place_parent(&e,wall,mono)?;
         self.ensure(&e,wall,mono,false)?;
@@ -576,7 +604,8 @@ impl Collector {
         // A hook of the next turn can be there before that line is read. It is newer, so the line must not undo it.
         let stopped=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnInterrupted&&same_turn&&i.authority_turn==e.turn_id
             &&(i.view.state!=S::NeedsYou||i.asked_turn==e.turn_id);
-        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped {
+        let codex_log_end=e.agent==Tool::Codex&&e.source==EventSource::Log&&e.kind==E::TurnEnd&&same_turn;
+        if rank(&e)<i.authority.0&&mono.saturating_sub(i.authority.1)<FRESH&&e.kind!=E::SessionEnd&&!first_turn&&!closes_alert&&!(codex_failure&&same_turn)&&!log_answers&&!stopped&&!codex_log_end {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         if codex_failure {
@@ -633,6 +662,8 @@ impl Collector {
         let answered_retry=match e.kind {
             E::Heartbeat=>!idle_notification&&e.source!=EventSource::Process,
             E::ToolEnd|E::Answered|E::NeedsPermission|E::NeedsAnswer|E::TurnEnd=>true,
+            // The wait of OpenCode is a part of its turn, so stopping the turn ends it.
+            E::TurnInterrupted=>e.agent==Tool::Opencode,
             _=>false,
         };
         if i.view.state==S::Limited&&i.turn_started.is_some()&&answered_retry {
@@ -691,6 +722,14 @@ impl Collector {
                     if e.agent==Tool::Codex&&i.view.turn_id.is_none() {i.view.turn_id=e.turn_id.clone();}
                     let reason=if e.kind==E::NeedsPermission{NeedsYouReason::Permission}else{NeedsYouReason::Question};
                     let same=i.view.state==S::NeedsYou&&i.view.request_id==e.request_id;
+                    // Claude's reminder names every request a permission and carries no call id. When an
+                    // alert is already open it can be the copy of that request, so it must not replace what
+                    // was saved. That holds only where the wait was already told. One found at the start in
+                    // the session file was shown without a sound, so its reminder must make it exact, which
+                    // is what rings. A request with no open alert still goes through as new below.
+                    let weak_copy=e.request_id.is_none()&&i.view.state==S::NeedsYou&&(i.restored||i.view.confidence==Confidence::Exact)
+                        &&matches!(e.detail.as_ref().and_then(|d|d.notification),Some(Notification::PermissionPrompt|Notification::ElicitationDialog|Notification::ElicitationUrlDialog|Notification::AgentNeedsInput));
+                    let same=same||weak_copy;
                     if !same {
                         if e.agent==Tool::Opencode&&e.source==EventSource::Plugin&&i.view.state==S::NeedsYou {
                             if let (Some(next),Some(current),Some(reason))=(&e.request_id,&i.view.request_id,i.view.reason) {
@@ -703,7 +742,9 @@ impl Collector {
                         // After a clock rollback the session must still start no later than this request.
                         i.view.started_at=i.view.started_at.min(wall);
                         i.state(S::NeedsYou,wall,mono,e.confidence);i.view.since=wall;i.state_at=mono;i.waiting_at=Some(mono);i.waiting_earned=true;if main{self.ledger.count(e.agent,wall,Counter::NeedsYou);}let mut m=notice(M::NeedsYou,wall,Some(i));m.reason=Some(reason);m.request_id=e.request_id.clone();moments.push(m);}
-                    i.view.reason=Some(reason);i.view.request_id=e.request_id.clone();i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;
+                    if !same||i.view.reason.is_none() {i.view.reason=Some(reason);}
+                    if !weak_copy {i.view.request_id=e.request_id.clone();i.alert_at=wall;i.restored=false;i.view.confidence=e.confidence;}
+                    i.asked_turn=e.turn_id.clone();i.confirmed_at=wall;
                 }
             }
             E::Answered|E::ToolEnd=> {
@@ -719,10 +760,19 @@ impl Collector {
                 let late_end=matches!(i.view.state,S::YourTurn|S::Idle)&&i.end_inferred
                     &&i.view.confidence==Confidence::Inferred&&e.kind==E::TurnEnd&&!i.codex_open;
                 if late_end&&(e.turn_id.is_none()||i.view.turn_id.is_none()||e.turn_id==i.view.turn_id) {i.view.state=S::Working;i.turn_started=i.turn_started.or(i.silent_turn);}
-                if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&i.turn_started.is_some()) {
+                // Codex sends start, prompt and stop of its first turn in one moment when its hooks have just been trusted,
+                // and the stop can come first. It names its turn, so that turn is over, and its late start opens nothing.
+                // The same crossing happens when a chat that was exited is resumed: a copy of a stop that already
+                // counted is rejected above, so the stop of a turn that is not finished yet is real news here too.
+                let stop_first=new&&e.agent==Tool::Codex&&e.source==EventSource::Hook&&e.turn_id.is_some();
+                // In a resumed chat the next Stop can cross with its prompt too. The chat is already at
+                // rest, so a stop that names another turn is that turn's end even though nothing of it was shown.
+                let resumed_stop_first=e.agent==Tool::Codex&&e.source==EventSource::Hook&&e.turn_id.is_some()
+                    &&matches!(i.view.state,S::YourTurn|S::Idle)&&e.turn_id!=i.view.turn_id;
+                if matches!(i.view.state,S::Working|S::NeedsYou|S::Starting)||(i.view.state==S::Unknown&&(i.turn_started.is_some()||stop_first))||resumed_stop_first {
                     // The request this turn was waiting on is over with it; a late copy must not raise it again.
+                    if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id&&!resumed_stop_first {self.rejected+=1;return Ok(self.emit(moments));}
                     if i.view.state==S::NeedsYou {if let Some(r)=i.view.request_id.as_ref() {self.answered.insert((e.root_id.clone(),e.instance.clone(),r.clone()),mono);}}
-                    if e.turn_id.is_some()&&i.view.turn_id.is_some()&&e.turn_id!=i.view.turn_id {self.rejected+=1;return Ok(self.emit(moments));}
                     if let Some(key)=turn_key {self.completed.insert(key,mono);}
                     if e.kind==E::TurnEnd {let mut m=notice(M::TurnEnd,wall,Some(i));m.turn_ms=i.turn_started.map(|start|mono.saturating_sub(start).min(604800000) as u32);moments.push(m);self.ledger.count(e.agent,wall,if main{Counter::Turns}else{Counter::SubagentTurns});}
                     else if main{self.ledger.count(e.agent,wall,Counter::Interrupted);}
@@ -733,11 +783,17 @@ impl Collector {
                 if i.view.state!=S::Error {moments.push(notice(M::Error,wall,Some(i)));if main{self.ledger.count(e.agent,wall,Counter::Errors);}}
                 i.error_pending=true;i.turn_started=None;i.codex_open=false;i.registry_busy=false;i.state(S::Error,wall,mono,e.confidence);
             }
+            E::LimitHit if e.agent==Tool::Opencode&&i.view.state==S::NeedsYou&&!i.restored=> {self.rejected+=1;}
             E::LimitHit=> {
-                if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);moments.push(m);if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
-                i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.turn_started=None;i.codex_open=false;i.registry_busy=false;
+                if i.view.state!=S::Limited {let mut m=notice(M::LimitHit,wall,Some(i));m.provider=e.limit.as_ref().map(|l|l.provider);if m.provider.is_some(){moments.push(m);}if main{self.ledger.count(e.agent,wall,Counter::LimitHits);}}
+                i.state(S::Limited,wall,mono,e.confidence);i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit.clone();i.codex_open=false;i.registry_busy=false;
+                // OpenCode waits for its limit in the middle of the turn and then goes on by itself.
+                if e.agent==Tool::Opencode {i.turn_started.get_or_insert(mono);}else{i.turn_started=None;}
             }
-            E::SessionEnd=> {self.remove(&e.instance);}
+            E::SessionEnd=> {
+                if e.agent==Tool::Opencode&&e.source==EventSource::Process {self.remove_process_session(&e.instance);}
+                else {self.remove(&e.instance);}
+            }
             E::ProcessDown|E::UsageSample=>{}
         }
         self.dirty=true;
@@ -818,6 +874,7 @@ impl Collector {
                     &&(e.kind==E::ToolEnd||(e.kind==E::Answered&&e.request_id.is_some()));
                 if at<=i.alert_at||other_request {continue;}
             }
+            if e.agent==Tool::Opencode&&e.kind==E::LimitHit&&i.view.state==S::NeedsYou {continue;}
             // A limit holds until its reset, however old its line is. A prompt before then does not end it (r1 M1).
             let holds=|limit:Option<&EventLimit>|limit.and_then(|l|l.resets_at).is_some_and(|reset|reset>wall);
             let limited=e.kind==E::LimitHit&&holds(e.limit.as_ref())||e.kind==E::TurnStart&&i.view.state==S::Limited&&holds(i.limit.as_ref());

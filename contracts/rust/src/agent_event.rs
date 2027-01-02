@@ -253,20 +253,20 @@ impl Validate for AgentEvent {
             kind == EventKind::UsageSample,
             "kind is usage_sample",
         )?;
-        // limit is present exactly when kind is limit_hit.
-        check::presence(
-            "",
-            "limit",
-            self.limit.is_some(),
-            kind == EventKind::LimitHit,
-            "kind is limit_hit",
-        )?;
-        // Only Claude and Codex report limits, and the provider is the reporting agent.
+        // Only Claude and Codex report limits, and the provider is the reporting agent. The limit_hit of another
+        // agent carries no limit, because it is not known whose limit it is or when it ends.
         let provider = match self.agent {
             Tool::Claude => Some(Provider::Claude),
             Tool::Codex => Some(Provider::Codex),
             _ => None,
         };
+        check::presence(
+            "",
+            "limit",
+            self.limit.is_some(),
+            kind == EventKind::LimitHit && provider.is_some(),
+            "kind is limit_hit and agent is claude or codex",
+        )?;
         match provider {
             Some(p) => {
                 if let Some(u) = &self.usage {

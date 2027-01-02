@@ -268,6 +268,12 @@ impl Dedup {
                     self.stats.late_notifications += 1;
                     return false;
                 }
+                // Claude Code reminds of an open question with the notification of a permission.
+                if weak && kind == ReqKind::Permission && ev.source == EventSource::Hook
+                    && st.reqs.iter().any(|r| r.kind == ReqKind::Question && r.answered_at.is_none() && !r.inferred) {
+                    self.stats.request_dupes += 1;
+                    return false;
+                }
                 let existing = st.reqs.iter_mut().find(|r| r.kind == kind);
                 match existing {
                     Some(r) if r.answered_at.is_none() => {

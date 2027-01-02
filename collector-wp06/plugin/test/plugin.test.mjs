@@ -13,9 +13,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "..", "..", "..");
 const mod = await import("../busyholm.js");
 
-const ALLOWED_KEYS = new Set(["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et"]);
+const ALLOWED_KEYS = new Set(["v", "agent", "type", "sid", "psid", "rid", "activity", "error", "tok", "et", "pid"]);
 const TYPES = new Set([
-  "session.created", "session.deleted", "session.busy", "session.idle", "session.error",
+  "session.created", "session.deleted", "session.busy", "session.limited", "session.idle", "session.error",
   "permission.asked", "permission.replied", "question.asked", "question.replied", "tool.after", "tokens",
 ]);
 const ACTIVITIES = new Set(["shell", "edit", "read", "web", "delegate", "other"]);
@@ -350,6 +350,105 @@ test("OpenCode 2 a window's own server ends without a signal when the window is 
     if (process.argv.at(-1) === "--stdio") process.argv.pop();
     Object.defineProperty(process, "stdin", stdin);
   }
+});
+
+test("OpenCode 1 waiting for a usage limit is limited, a short retry is work", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const hooks = await start(options);
+  const status = (value) => hooks.event({ event: { type: "session.status", properties: { sessionID: SID, status: value } } });
+  const retry = (message, reason) => status({ type: "retry", attempt: 1, message, next: 1, ...(reason ? { action: { reason } } : {}) });
+  const count = (type) => posts.filter((p) => p.body.type === type).length;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick();
+  await status({ type: "busy" });
+  await retry("Provider is overloaded");
+  await retry("Rate limit reached, slow down");
+  await retry("terminated");
+  await retry("Rate limit reached, try again in 1.2s");
+  await pause(20);
+  assert.equal(count("session.limited"), 0, "a short retry or an ordinary rate limit of seconds is no usage limit");
+  for (const [message, reason] of [["The usage limit has been reached"], ["You have reached your specified API usage limits"], ["usage_limit_reached"], ["Free usage exceeded, subscribe to Go", "free_tier_limit"], ["Limit BHCANARY_x", "account_rate_limit"]]) {
+    await status({ type: "busy" });
+    const before = count("session.limited");
+    await retry(message, reason);
+    await pause(20);
+    assert.ok(count("session.limited") > before, message);
+  }
+  const limited = count("session.limited"), alive = count("tokens");
+  await pause(150);
+  assert.equal(count("tokens"), alive, "the wait is no work");
+  assert.ok(count("session.limited") > limited, "a Busyholm that came back hears of the wait");
+  await status({ type: "busy" });
+  await pause(150);
+  assert.ok(count("tokens") > alive, "the next attempt is work again");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
+  await pause(20);
+  const ended = count("session.limited");
+  await pause(150);
+  assert.equal(count("session.limited"), ended, "nothing after the end");
+  assert.ok(!posts.some((p) => /usage|CANARY|slow/i.test(p.raw)), "the message goes nowhere");
+});
+
+test("an OpenCode 1 usage-limit wait is named again after its permission is answered", async () => {
+  const { posts, options } = recorder();
+  options.aliveMs = 40;
+  const hooks = await start(options);
+  const count = (type) => posts.filter((p) => p.body.type === type).length;
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  await tick();
+  const status = (value) => hooks.event({ event: { type: "session.status", properties: { sessionID: SID, status: value } } });
+  await status({ type: "busy" });
+  await status({ type: "retry", attempt: 1, message: "The usage limit has been reached", next: 1 });
+  await pause(90);
+  assert.ok(count("session.limited") >= 2, "the live wait is repeated before the question");
+  await hooks.event({ event: { type: "permission.asked", properties: { sessionID: SID, id: "per_limit_wait", action: "proof", resources: ["proof"] } } });
+  await pause(20);
+  const whileOpen = count("session.limited");
+  await pause(100);
+  assert.equal(count("session.limited"), whileOpen, "an open permission is no work and needs no repeat");
+  await hooks.event({ event: { type: "permission.replied", properties: { sessionID: SID, requestID: "per_limit_wait", reply: "once" } } });
+  await pause(20);
+  const answered = count("session.limited");
+  await pause(120);
+  assert.ok(count("session.limited") > answered, "the same limit wait is repeated again after the answer");
+  await hooks.event({ event: { type: "session.idle", properties: { sessionID: SID } } });
+});
+
+test("a repeated limit does not slow the quiet signs of nine working turns", async () => {
+  const { options } = recorder();
+  options.aliveMs = 400;
+  options.aliveRoundGapMs = 1;
+  const now = () => Number(process.hrtime.bigint() / 1000000n);
+  const signs = new Map();
+  const transport = options.transport;
+  options.transport = (url, init) => {
+    const body = JSON.parse(init.body);
+    if (body.type === "session.busy" || (body.type === "tokens" && body.tok === 0)) {
+      const rows = signs.get(body.sid) ?? [];
+      rows.push(now());
+      signs.set(body.sid, rows);
+    }
+    return transport(url, init);
+  };
+  const hooks = await start(options);
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const say = (sessionID, status) => hooks.event({ event: { type: "session.status", properties: { sessionID, status } } });
+  await tick();
+  const limitedSession = "ses_limit_timer";
+  await say(limitedSession, { type: "busy" });
+  await say(limitedSession, { type: "retry", attempt: 1, message: "The usage limit has been reached", next: 1 });
+  await pause(210);
+  const workers = Array.from({ length: 9 }, (_, i) => `ses_limit_timer_work_${i}`);
+  for (const sessionID of workers) await say(sessionID, { type: "busy" });
+  await pause(1600);
+  for (const sessionID of workers) {
+    const rows = signs.get(sha(sessionID)) ?? [];
+    assert.ok(rows.length >= 2, `${sessionID} was never named again`);
+    assert.ok(rows[1] - rows[0] <= 900, `${sessionID} waited ${rows[1] - rows[0]} ms for its first quiet sign`);
+  }
+  await say(limitedSession, { type: "idle" });
+  for (const sessionID of workers) await say(sessionID, { type: "idle" });
 });
 
 for (const version of [1, 2]) {
@@ -902,6 +1001,7 @@ test("every posted body has only allowlisted keys with closed, well-typed values
     }
     assert.equal(p.body.v, 1);
     assert.equal(p.body.agent, "opencode");
+    assert.equal(p.body.pid, process.pid, "every body names the OpenCode process that speaks");
     assert.ok(TYPES.has(p.body.type), p.body.type);
     if ("activity" in p.body) assert.ok(ACTIVITIES.has(p.body.activity));
     if ("error" in p.body) assert.ok(ERRORS.has(p.body.error));
@@ -1754,6 +1854,51 @@ test("round2 a reload hands over which quiet turn is running", async () => {
   const second = await mod.default.setup(fixedScanCtx({ ...options, aliveMs: 180 }, secondStream));
   await new Promise((resolve) => setTimeout(resolve, 550));
   assert.ok(posts.some((post) => post.body.type === "tokens"), "the reloaded plugin forgot the running quiet turn");
+  await second?.();
+});
+
+test("a running turn survives a reconnect from the key of 0.1.12", async () => {
+  const { posts, options } = recorder();
+  const directory = "/invented/reconnect-from-0112";
+  const handoffs = globalThis.__busyholmLanesV1 ??= new Map();
+  const key = sha(directory);
+  const sid = sha("running-from-0112");
+  const now = Number(process.hrtime.bigint() / 1000000n);
+  handoffs.set(key, {
+    state: {
+      parents: new Map(), sessions: new Map(), deletedSessions: new Map(),
+      waits: new Map(), closing: new Map(), closedRequests: new Map(), requestEvents: 0,
+      lanes: new Map(), running: new Map([[sid, { psid: undefined, at: now, aliveAt: 0 }]]),
+      temporary: 0, deletions: 0,
+    },
+  });
+  const stream = eventStream();
+  const cleanup = await mod.default.setup(emptyScanCtx({ ...options, aliveMs: 60 }, {
+    location: { directory },
+    event: { subscribe: () => stream.iterable },
+  }));
+  try {
+    await waitForBody(posts, "the quiet turn of the old plugin", (body) => body.type === "tokens" && body.sid === sid);
+  } finally {
+    await cleanup?.();
+    handoffs.delete(key);
+  }
+});
+
+test("a second workspace with the same folder does not take over the running turns of the first", async () => {
+  const { posts, options } = recorder();
+  const place = (workspaceID, stream) => fixedScanCtx({ ...options, aliveMs: 60 }, stream, { location: { directory: "/invented/twice", workspaceID } });
+  const firstStream = eventStream(), secondStream = eventStream();
+  const first = await mod.default.setup(place("one", firstStream));
+  pushHostEvent(firstStream, "session.execution.started", "works-in-one");
+  await waitForBody(posts, "the running turn", (body) => body.type === "session.busy");
+  const second = await mod.default.setup(place("two", secondStream));
+  pushHostEvent(firstStream, "session.execution.succeeded", "works-in-one");
+  await waitForBody(posts, "its end", (body) => body.type === "session.idle");
+  const ended = posts.length;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(posts.length, ended, "the second workspace went on with a turn that is over");
+  await first?.();
   await second?.();
 });
 

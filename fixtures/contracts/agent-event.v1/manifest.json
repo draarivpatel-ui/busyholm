@@ -352,6 +352,9 @@
     },
     "117-usage-sample-without-account-id.json": {
       "note": "A weekly claude usage_sample from a source that does not name the account."
+    },
+    "118-limit-hit-opencode-without-limit.json": {
+      "note": "An opencode limit_hit: it waits for a usage limit, and does not say whose limit it is."
     }
   },
   "invalid": {

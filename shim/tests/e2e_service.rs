@@ -217,7 +217,7 @@ fn a_real_statusline_sample_writes_the_numeric_runout_handoff() {
         if let Ok(text) = std::fs::read_to_string(&handoff) {
             if let Ok(read) = serde_json::from_str::<Value>(&text) {
                 v = read;
-                if v["claude"]["five_hour"]["used_pct"].is_number() { break; }
+                if v["claude"]["five_hour"]["used_pct"].is_number() && v["claude"]["seven_day"]["used_pct"].is_number() { break; }
             }
         }
         std::thread::sleep(Duration::from_millis(20));

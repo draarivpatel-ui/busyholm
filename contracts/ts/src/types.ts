@@ -233,7 +233,8 @@ export type ChoiceKind = (typeof CHOICE_KINDS)[number];
 /**
  * One normalised agent event.
  * Conditional rules (documented, not enforced by the type):
- * - usage is present exactly when kind is usage_sample; limit is present exactly when kind is limit_hit.
+ * - usage is present exactly when kind is usage_sample; limit is present exactly when kind is limit_hit
+ *   and agent is claude or codex (the limit_hit of another agent carries no limit).
  * - usage and limit appear only for agent claude or codex, and their provider equals that agent.
  * - detail.activity appears only on tool_end and heartbeat.
  * - detail.error_class appears only on error.

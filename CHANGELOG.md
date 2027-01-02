@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.15
+
+- On a Mac, Busyholm finds OpenCode's plugin folder when a shell profile moves it with `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` and the app is opened from the Dock or at login. A plugin in the old folder is shown there, so you can disconnect it first.
+- A login shell that stops at the first failed command, as Nushell does, no longer hides a moved Claude Code or Codex folder when only one of them is moved.
+- The new file tag stays on one line beside a long path.
+
+## 0.1.14
+
+- The Details window wraps long project names and status lines instead of cutting them off.
+- A narrow Settings window stacks menus, sliders, fields and buttons under their text, so they no longer run off the side.
+- First run fits a narrow window, including the buttons at the bottom and the three strip sizes. Very long file paths wrap instead of running off their cards.
+
 ## 0.1.13
 
 - OpenCode questions and alerts clear when the OpenCode process that opened them is gone, even while another OpenCode runs (not yet for OpenCode Desktop on a Mac or Linux). They stay while another running OpenCode also speaks for the session, and a question from a helper that another server still runs stays.

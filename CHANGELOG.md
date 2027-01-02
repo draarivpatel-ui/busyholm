@@ -2,7 +2,7 @@
 
 ## 0.1.16
 
-- After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits).
+- After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits on the release page).
 - After you answer the newest OpenCode request, the strip, card and waiting list follow the older request still waiting without ringing again.
 - If Codex reports the same message twice, Busyholm no longer drops a question that is still waiting. If you say no to a command, its alert clears once Busyholm can tell which command it was.
 - If you move your Mac's clock back while Busyholm is open, old news no longer brings back a request you already dealt with. If Busyholm is closed then, it can.

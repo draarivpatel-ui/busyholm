@@ -245,7 +245,7 @@ impl OpenCodeAdapter {
     }
 
     /// End every live session because process evidence says no recognized OpenCode remains.
-    /// Parent rows go first, as for Codex; the collector's tree removal then closes children too.
+    /// Helper rows go first, so a closing parent cannot make its closing helpers main rows for a moment.
     pub fn all_gone(&mut self, ctx: &AdapterContext) -> Vec<AgentEvent> {
         let sessions = std::mem::take(&mut self.sessions).into_values().collect();
         Self::end(sessions, ctx)
@@ -265,7 +265,7 @@ impl OpenCodeAdapter {
     }
 
     fn end(mut sessions: Vec<LiveSession>, ctx: &AdapterContext) -> Vec<AgentEvent> {
-        sessions.sort_by_key(|s| (s.parent.is_some(), s.instance.clone()));
+        sessions.sort_by_key(|s| (s.parent.is_none(), s.instance.clone()));
         let now = ctx.now_ms();
         sessions.into_iter().map(|s| AgentEvent {
             v: Default::default(),

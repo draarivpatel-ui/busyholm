@@ -232,6 +232,10 @@ fn a_working_child_kept_by_another_opencode_outlives_its_parents_server() {
     let agents = w.core.snapshot().agents;
     assert_eq!(agents.len(), 1, "the working child stays listed");
     assert_eq!(agents[0].state, AgentState::Working);
+    w.opencode_wire("session.busy", "worker", json!({"pid": 8, "psid": parent}));
+    let agents = w.core.snapshot().agents;
+    assert_eq!(agents.len(), 1, "the next sign of life keeps it listed");
+    assert_eq!(agents[0].parent, None, "it does not hook back to the ended parent");
 }
 
 #[test]

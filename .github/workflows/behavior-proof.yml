@@ -27,7 +27,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - name: Compare update, storage and relaunch
+      - name: Replay synthetic events
         run: |
           set -eu
           cases=$PWD/cases/proof-cases
@@ -37,23 +37,21 @@ jobs:
           failed=0
           for version in base head; do
             pushd "$version"
-            echo "CHECK follow $version $(git rev-parse HEAD)"
-            cat "$cases/files.rs" "$cases/extras.rs" > installer/tests/proof.rs
-            cat collector/tests/full_disk.rs "$cases/pressure.rs" > collector/tests/proof.rs
-            timeout -s KILL 15 sudo mkdir -p /pressure
-            timeout -s KILL 15 sudo mount -t tmpfs -o size=4m,mode=1777 tmpfs /pressure
-            timeout -s KILL 180 cargo test --locked --no-fail-fast -p busyholm-installer -p busyholm-collector --test proof check_ -- --nocapture --test-threads=1 || failed=1
-            timeout -s KILL 15 sudo umount /pressure
-            mkdir -p collector/tests/harness
-            sed '/^#\[cfg(test)\]/,$d' app/src-tauri/src/notify.rs > collector/tests/harness/notify.rs
-            sed '/^#\[test\]/,$d' collector/tests/random_event_orders.rs > collector/tests/short.rs
-            cat "$cases/lives.rs" "$cases/focused.rs" >> collector/tests/short.rs
-            cp "$cases/focused.mjs" .
-            timeout -s KILL 90 cargo test --locked -p busyholm-collector --test short check_short -- --nocapture || failed=1
-            timeout -s KILL 45 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node focused.mjs || failed=1
-            sed '/^let scanCtxCount/,$d' collector-wp06/plugin/test/plugin.test.mjs > collector-wp06/plugin/test/oc2.mjs
-            cat "$cases/oc2.mjs" >> collector-wp06/plugin/test/oc2.mjs
-            timeout -s KILL 15 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node collector-wp06/plugin/test/oc2.mjs || failed=1
+            sed '/^function eventStream/,$d' collector-wp06/plugin/test/plugin.test.mjs > collector-wp06/plugin/test/proof.mjs
+            cat "$cases/traffic.mjs" >> collector-wp06/plugin/test/proof.mjs
+            timeout -s KILL 30 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node collector-wp06/plugin/test/proof.mjs > sidecar/local.json
+            popd
+          done
+          for version in base head; do
+            pushd "$version"
+            echo "CHECK replay $version $(git rev-parse HEAD)"
+            cp ../base/sidecar/local.json sidecar/released.json
+            cp ../head/sidecar/local.json sidecar/candidate.json
+            cat sidecar/tests/gone_agents.rs "$cases/behavior.rs" > sidecar/tests/proof.rs
+            cat "$cases/continuation.rs" >> sidecar/tests/proof.rs
+            cp "$cases/continuation.mjs" .
+            timeout -s KILL 200 cargo test --locked -p busyholm-sidecar --test proof recover_worker -- --nocapture --test-threads=1 || failed=1
+            timeout -s KILL 20 env -i PATH="$PATH" HOME="$RUNNER_TEMP/fake" node continuation.mjs || failed=1
             popd
           done
           exit "$failed"

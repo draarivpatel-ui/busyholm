@@ -1,7 +1,7 @@
 use std::{cell::Cell,collections::{BTreeMap,BTreeSet,VecDeque},sync::Arc};
 use busyholm_contracts::{ledger::{Backfill,LedgerDays},AgentEvent,Ledger,Snapshot,Moment,Validate,
     agent_event::{EventKind as E,EventSource,EventLimit,Notification},
-    common::{Confidence,NeedsYouReason,Tool,Version,Privacy},
+    common::{Activity,Confidence,NeedsYouReason,Tool,Version,Privacy},
     snapshot::{AgentState as S,SnapshotAgent,ToolStatus,HooksStatus,Presence,Attention,Coverage,CoverageReason},
     moment::MomentKind as M,pending_alerts::{PendingAlerts,PendingAlert}};
 use crate::{Clock,CollectorOutput,UsageRunout,UsageStore,ledger::{LedgerStore,Counter,Calendar,LocalCalendar},coverage::{CoverageEntry,CoverageFile,HOOK_GRACE_MS,MAX_ENTRIES,MISS_LIMIT},pending::{OpenRequest,PendingOpenRequests}};
@@ -600,8 +600,13 @@ impl Collector {
             self.rejected+=1;return Ok(self.emit(moments));
         }
         // A rollout function_call_output for the exact call id closes a question a hook opened; the
-        // durable log record must not be rejected behind the hook's fresh authority (review Q1).
-        let log_answers=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        // durable log record must not be rejected behind the hook's fresh authority (review Q1). A declined
+        // command is just as durable, but only for the turn that asked: a copy of another turn answers nothing.
+        let exact_log_answer=i.view.state==S::NeedsYou&&e.source==EventSource::Log&&e.kind==E::Answered&&e.request_id.is_some();
+        let declined_command=exact_log_answer&&e.detail.as_ref().and_then(|d|d.activity)==Some(Activity::Shell);
+        let decline_turn_matches=e.turn_id.is_some()&&i.asked_turn.is_some()&&e.turn_id==i.asked_turn;
+        if declined_command&&!decline_turn_matches {self.rejected+=1;return Ok(self.emit(moments));}
+        let log_answers=exact_log_answer;
         // The hook of a limit names neither its window nor its end, the transcript does, and it is read moments later.
         if i.view.state==S::Limited&&e.kind==E::LimitHit&&i.limit.as_ref().is_some_and(|l|l.resets_at.is_none())&&e.limit.as_ref().is_some_and(|l|l.resets_at.is_some()) {
             i.view.limited_until=e.limit.as_ref().and_then(|l|l.resets_at);i.limit=e.limit;self.dirty=true;return Ok(self.emit(moments));

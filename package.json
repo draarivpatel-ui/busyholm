@@ -14,7 +14,7 @@
     "ui"
   ],
   "scripts": {
-    "test": "tsc -p contracts/ts && node --test \"contracts/ts/test/*.test.ts\" \"tools/privacy/test/*.test.mjs\"",
+    "test": "tsc -p contracts/ts && node --test \"contracts/ts/test/*.test.ts\" \"tools/privacy/test/*.test.mjs\" \"ui/test/unit/*.test.mjs\"",
     "privacy:check": "node tools/privacy/check.mjs",
     "fixtures:generate": "node tools/fixtures/generate.mjs",
     "typecheck": "tsc -p contracts/ts",

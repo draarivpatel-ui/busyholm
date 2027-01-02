@@ -401,6 +401,43 @@ test('the ambient card refreshes when a snapshot identifies a waiting resident',
   assert.notEqual(cardKey(m.waiting()), initial);
 });
 
+
+test('a newer current request replaces the kept strip reason and age without ringing again', () => {
+  const cases = [
+    { firstReason: 'permission' as const, firstSince: T0 + 60000, nextReason: 'question' as const, nextSince: T0 },
+    { firstReason: 'permission' as const, firstSince: T0 + 60000, nextReason: 'question' as const, nextSince: T0 + 60000 },
+    { firstReason: 'question' as const, firstSince: T0 + 60000, nextReason: 'question' as const, nextSince: T0 },
+  ];
+  for (const [n, c] of cases.entries()) {
+    const m = model();
+    const first = snapshot([agent(1, { state: 'needs_you', reason: c.firstReason, since: c.firstSince })], { t: c.firstSince + 1000 });
+    (first as any).order = 100 + n * 10;
+    m.setSnapshot(first, 1);
+    const ring = (m as unknown as { ringStart: number }).ringStart;
+    const flagAt = (m as unknown as { flagRaisedAt: number | null }).flagRaisedAt;
+
+    // OpenCode reveals the older request silently after the visible one is answered: no close moment reaches the strip.
+    const next = snapshot([agent(1, { state: 'needs_you', reason: c.nextReason, since: c.nextSince })], { t: c.firstSince + 2000 });
+    (next as any).order = 101 + n * 10;
+    m.setSnapshot(next, 2);
+    assert.equal(m.waiting().length, 1, `case ${n}`);
+    assert.equal(m.waiting()[0].reason, c.nextReason, `case ${n} reason`);
+    assert.equal(m.waiting()[0].since, c.nextSince, `case ${n} age`);
+    assert.equal(m.step(2, false).flag.icon, c.nextReason, `case ${n} flag`);
+    assert.equal((m as unknown as { ringStart: number }).ringStart, ring, `case ${n} must not ring again`);
+    assert.equal((m as unknown as { flagRaisedAt: number | null }).flagRaisedAt, flagAt, `case ${n} flag age`);
+
+    const late = model();
+    late.setSnapshot(next, 2);
+    assert.deepEqual(
+      late.waiting().map((a) => [a.id, a.reason, a.since]),
+      m.waiting().map((a) => [a.id, a.reason, a.since]),
+      `case ${n} late window`,
+    );
+    assert.equal(cardKey(late.waiting()), cardKey(m.waiting()), `case ${n} card`);
+  }
+});
+
 test('producer order, not wall time, decides a rollback race on the strip', () => {
   const m = model();
   const waiting = agent(81, { state: 'needs_you', since: T0 - 3000 });

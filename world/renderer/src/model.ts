@@ -348,7 +348,7 @@ export class WorldModel {
     for (const a of s.agents) {
       const r = this.res.get(a.id)!;
       if (a.state === 'needs_you' && (this.inputOrder(s) ?? s.t) > r.answeredOrder) {
-        if (!this.alerts.has(a.id)) this.raise({ agent: a.id, tool: a.tool, reason: a.reason ?? 'permission', since: a.since, t: s.t, order: this.inputOrder(s) ?? s.t, at: t });
+        this.raise({ agent: a.id, tool: a.tool, reason: a.reason ?? 'permission', since: a.since, t: s.t, order: this.inputOrder(s) ?? s.t, at: t });
       }
     }
     // limited residents bring a shower over their provider's workshops
@@ -465,8 +465,6 @@ export class WorldModel {
 
   private raise(al: AlertRec): void {
     const fresh = !this.alerts.has(al.agent);
-    const prev = this.alerts.get(al.agent);
-    if (prev) al.since = Math.min(prev.since, al.since);
     this.alerts.set(al.agent, al);
     if (fresh) {
       if (this.flagRaisedAt === null || this.alerts.size === 1) this.flagRaisedAt = al.at;

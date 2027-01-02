@@ -2,11 +2,11 @@
 
 ## 0.1.16
 
-- Restarting Busyholm can bring back older OpenCode requests behind the newest one in the same chat when those requests have names. A request without a name, or going back to an older Busyholm in between, can still hide earlier requests.
+- After a restart, Busyholm can now remember earlier OpenCode requests in the same chat that you have not answered. It cannot always do this (see Known limits).
 - After you answer the newest OpenCode request, the strip, card and waiting list follow the older request still waiting without ringing again.
-- When Busyholm recognizes the same Codex turn, a repeated prompt no longer closes its open question. A command you decline in that turn ends its permission when Busyholm can tell it is that command.
-- While Busyholm is running, older information that arrives late no longer brings back a cleared request after a clock change. An answer recorded while Busyholm is closed can still be missed if the clock moves back.
-- Delete everything now warns you before it removes edited or left-over Busyholm entries, including copies under other event names. If your agents' settings files change while that question is open, nothing is stopped or deleted.
+- If Codex reports the same message twice, Busyholm no longer drops a question that is still waiting. If you say no to a command, its alert clears once Busyholm can tell which command it was.
+- If you move your Mac's clock back while Busyholm is open, old news no longer brings back a request you already dealt with. If Busyholm is closed then, it can.
+- Delete everything now warns you before it removes edited Busyholm entries, including edited copies under other event names. If your agents' settings files change while that question is open, nothing is stopped or deleted.
 
 ## 0.1.15
 
